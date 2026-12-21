@@ -46,12 +46,42 @@ def _wait_for_port(port, proc, timeout=15.0):
     raise AssertionError(f'API subprocess did not listen on port {port} within {timeout}s')
 
 
+#: Closed local port used as the HTTP(S) proxy: outbound release lookups fail
+#: immediately and deterministically instead of reaching GitHub from CI.
+_DEAD_PROXY = 'http://127.0.0.1:9'
+
+
 def _api_env():
     env = r21_guard.subprocess_env()
     port = _free_port()
     env['API_PORT'] = str(port)
     env['API_WS_PORT'] = str(_free_port())
+    for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+        env[key] = _DEAD_PROXY
+    for key in ('NO_PROXY', 'no_proxy'):
+        env.pop(key, None)
     return env, port
+
+
+def _start_api(extra_env, attempts=3, popen=subprocess.Popen):
+    """Start the API subprocess; retry with fresh ports if it loses the port race.
+
+    A free port can be taken between probing and binding. An early exit or a
+    readiness timeout restarts the server on new ports (Copilot review on PR #97).
+    """
+    last_error = None
+    for _ in range(attempts):
+        env, port = _api_env()
+        env.update(extra_env)
+        proc = popen([sys.executable, 'main.py'], cwd=os.path.dirname(__file__), env=env,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            _wait_for_port(port, proc)
+            return proc, port
+        except AssertionError as exc:
+            last_error = exc
+            _stop(proc)
+    raise AssertionError(f'API subprocess failed to start after {attempts} attempts: {last_error}')
 
 
 def _stop(proc):
@@ -64,24 +94,54 @@ def _stop(proc):
         proc.wait(timeout=5)
 
 
+def test_api_env_is_offline():
+    """Subprocess servers never reach the internet from tests (CI included)."""
+    env, _ = _api_env()
+    for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+        assert env[key] == _DEAD_PROXY
+    assert 'NO_PROXY' not in env and 'no_proxy' not in env
+
+
+def test_start_api_retries_after_lost_port_race():
+    """An early exit (port taken between probe and bind) is retried on new ports."""
+    class EarlyExit:
+        returncode = 1
+
+        def poll(self):
+            return 1
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 1
+
+        def kill(self):
+            pass
+
+    calls = []
+
+    def fake_popen(*args, **kwargs):
+        calls.append(kwargs['env']['API_PORT'])
+        return EarlyExit()
+
+    try:
+        _start_api({}, attempts=3, popen=fake_popen)
+    except AssertionError as exc:
+        assert 'after 3 attempts' in str(exc)
+    else:
+        raise AssertionError('expected failure after retries')
+    assert len(calls) == 3
+
+
 def test_updates_check_endpoint():
     """Test the /updates/check endpoint"""
     print("Testing /updates/check endpoint...")
     
-    # Start API server
-    env, port = _api_env()
-    env['VERSION'] = '0.1.0'
-    
-    api_process = subprocess.Popen(
-        [sys.executable, 'main.py'],
-        cwd=os.path.dirname(__file__),
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL
-    )
+    # Start API server (offline: release lookups go to a dead local proxy)
+    api_process, port = _start_api({'VERSION': '0.1.0'})
     
     try:
-        _wait_for_port(port, api_process)
         # Make request to /updates/check
         conn = http.client.HTTPConnection('localhost', port, timeout=5)
         conn.request('GET', '/updates/check')
@@ -111,20 +171,9 @@ def test_updates_apply_endpoint():
     
     try:
         # Start API server with temp trigger directory
-        env, port = _api_env()
-        env['VERSION'] = '0.1.0'
-        env['TRIGGER_DIR'] = temp_dir  # Use temp dir for trigger file
-        
-        api_process = subprocess.Popen(
-            [sys.executable, 'main.py'],
-            cwd=os.path.dirname(__file__),
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL
-        )
+        api_process, port = _start_api({'VERSION': '0.1.0', 'TRIGGER_DIR': temp_dir})
         
         try:
-            _wait_for_port(port, api_process)
             # Make POST request to /updates/apply
             conn = http.client.HTTPConnection('localhost', port, timeout=5)
             conn.request('POST', '/updates/apply', headers={'Origin': 'http://localhost:8081'})
