@@ -177,8 +177,15 @@ def _guard_hal_class(cls) -> None:
             board = kw["board"] if "board" in kw else (a[1] if len(a) > 1 else None)
             if board is None:
                 _record(f"non-sim backend init: {name} (no injected board)")
-                raise HardwareAccessBlocked(f"[R21] {name} without an injected test board blocked in tests")
-            _record(f"non-sim backend init: {name} {FAKE_BOARD_TAG}")
+
+                def _blocked_board(*_a, **_kw):
+                    raise HardwareAccessBlocked(f"[R21] {name} vendor board construction blocked in tests")
+
+                # Instance attribute shadows the method: the HAL's own validation still
+                # runs first, but a real board can never be built (thread-safe, no class mutation).
+                self._build_vendor_board = _blocked_board
+            else:
+                _record(f"non-sim backend init: {name} {FAKE_BOARD_TAG}")
             orig_init(self, *a, **kw)
 
         cls.__init__ = __init__

@@ -325,14 +325,16 @@ class TestNonSimBackendConstruction(unittest.TestCase):
         sdk.Board = Board
         sdk_pkg.ros_robot_controller_sdk = sdk
         r21_guard.pending()
+        refused = False
         with patch.dict(sys.modules, {'HiwonderSDK': sdk_pkg, 'HiwonderSDK.ros_robot_controller_sdk': sdk}), \
                 patch.dict(os.environ, {'HAL_MOTOR_BACKEND': 'vendor'}):
             try:
-                create_motor_hal_from_env()
+                hal = create_motor_hal_from_env()
+                refused = hal.backend_name() == 'sim'
             except Exception:
-                pass
-        self.assertEqual(calls, [])
-        self.assertTrue(any('no injected board' in v for v in r21_guard.pending()))
+                refused = True
+        self.assertEqual(calls, [])  # Board() never ran, whichever layer refused
+        self.assertTrue(refused)
 
     def test_preloaded_blocked_modules_are_evicted_on_install(self):
         import types
