@@ -206,7 +206,8 @@ class TestNativeHardwareBoundary(unittest.TestCase):
                     pass
                 except Exception:
                     pass  # the HAL may wrap the error; the ledger is what matters
-                self.assertTrue(any('camera capture init' in v for v in r21_guard.pending()))
+                self.assertTrue(any('OpenCVCameraHAL.open' in v or 'camera capture init' in v
+                                    for v in r21_guard.pending()))
             finally:
                 sys.path.remove(tmp)
                 sys.modules.pop('cv2', None)
@@ -277,6 +278,83 @@ class TestHarnessAccounting(unittest.TestCase):
             "                   env=r21_guard.subprocess_env(), check=True)\n")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('child[', result.stdout)
+
+
+class TestNonSimBackendConstruction(unittest.TestCase):
+    """Non-sim HAL construction is itself guarded and recorded (PR #97 review, round 3)."""
+
+    def test_vendor_motor_without_board_blocked_and_recorded(self):
+        from hal.motor import HiwonderTurboPiMotorHAL
+        r21_guard.pending()
+        with self.assertRaises(r21_guard.HardwareAccessBlocked):
+            HiwonderTurboPiMotorHAL()
+        self.assertTrue(any('HiwonderTurboPiMotorHAL (no injected board)' in v for v in r21_guard.pending()))
+
+    def test_vendor_head_without_board_blocked_and_recorded(self):
+        from hal.head import HiwonderTurboPiHeadHAL
+        r21_guard.pending()
+        with self.assertRaises(r21_guard.HardwareAccessBlocked):
+            HiwonderTurboPiHeadHAL()
+        self.assertTrue(any('HiwonderTurboPiHeadHAL (no injected board)' in v for v in r21_guard.pending()))
+
+    def test_fake_board_construction_is_recorded(self):
+        from hal.motor import HiwonderTurboPiMotorHAL
+
+        class FakeBoard:
+            def set_motor_duty(self, values):
+                pass
+
+        r21_guard.pending()
+        try:
+            HiwonderTurboPiMotorHAL(board=FakeBoard())
+        except Exception:
+            pass  # later config checks may refuse; the attempt is what is recorded
+        self.assertTrue(any(r21_guard.FAKE_BOARD_TAG in v for v in r21_guard.pending()))
+
+    def test_cached_vendor_sdk_cannot_build_board(self):
+        """A vendor SDK already in sys.modules must not reach Board() via the factory."""
+        import types
+        calls = []
+        sdk_pkg = types.ModuleType('HiwonderSDK')
+        sdk = types.ModuleType('HiwonderSDK.ros_robot_controller_sdk')
+
+        class Board:
+            def __init__(self):
+                calls.append('Board()')
+
+        sdk.Board = Board
+        sdk_pkg.ros_robot_controller_sdk = sdk
+        r21_guard.pending()
+        with patch.dict(sys.modules, {'HiwonderSDK': sdk_pkg, 'HiwonderSDK.ros_robot_controller_sdk': sdk}), \
+                patch.dict(os.environ, {'HAL_MOTOR_BACKEND': 'vendor'}):
+            try:
+                create_motor_hal_from_env()
+            except Exception:
+                pass
+        self.assertEqual(calls, [])
+        self.assertTrue(any('no injected board' in v for v in r21_guard.pending()))
+
+    def test_preloaded_blocked_modules_are_evicted_on_install(self):
+        import types
+        sys.modules['smbus2'] = types.ModuleType('smbus2')
+        r21_guard.pending()
+        r21_guard.install()
+        self.assertNotIn('smbus2', sys.modules)
+        self.assertTrue(any('preloaded blocked module evicted: smbus2' in v for v in r21_guard.pending()))
+
+    def test_nested_pytest_keeps_parent_ledger(self):
+        r21_guard.pending()
+        ledger = os.environ[r21_guard.LEDGER_ENV]
+        import tempfile
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'test_inner.py'), 'w') as fh:
+                fh.write("def test_inner():\n    pass\n")
+            env = r21_guard.subprocess_env()
+            env['PYTHONPATH'] = root + os.pathsep + env.get('PYTHONPATH', '')
+            subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '-p', 'conftest',
+                            '--rootdir', tmp, tmp], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+        self.assertTrue(os.path.exists(ledger), 'a nested pytest run deleted the parent ledger')
 
 
 if __name__ == '__main__':

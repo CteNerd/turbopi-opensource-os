@@ -55,6 +55,10 @@ def pytest_configure(config):
         "markers",
         "hardware_boundary: test deliberately attempts blocked hardware access to prove the R21 guard",
     )
+    config.addinivalue_line(
+        "markers",
+        "fake_board_adapter: test constructs a non-sim HAL adapter around an injected fake board (R21)",
+    )
 
 
 def _is_boundary(node) -> bool:
@@ -90,6 +94,9 @@ def _r21_simulation_isolation(request):
             os.environ.pop(k, None)
         else:
             os.environ[k] = v
+    if request.node.get_closest_marker("fake_board_adapter") is not None:
+        # Adapter tests may construct a vendor HAL around an injected fake board only.
+        attempts = [a for a in attempts if r21_guard.FAKE_BOARD_TAG not in a]
     if attempts and not _is_boundary(request.node):
         pytest.fail("[R21] simulation isolation violated:\n  " + "\n  ".join(attempts), pytrace=False)
 
@@ -112,7 +119,8 @@ def pytest_sessionfinish(session, exitstatus):
         sys.stderr.write("\n[R21] unattributed simulation isolation violations:\n  " + "\n  ".join(leftover) + "\n")
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
     ledger = os.environ.get(r21_guard.LEDGER_ENV)
-    if ledger:
+    # Only the ledger-owning process deletes it; a nested pytest run must not.
+    if ledger and os.environ.get(r21_guard._PARENT_PID_ENV) == str(os.getpid()):
         try:
             os.unlink(ledger)
         except OSError:

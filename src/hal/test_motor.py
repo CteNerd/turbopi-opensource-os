@@ -4,6 +4,8 @@
 import os
 import sys
 import unittest
+
+import pytest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
@@ -99,6 +101,7 @@ class TestMotorCalibration(unittest.TestCase):
         self.assertEqual(hal.get_state().left_output, 0.0)
         self.assertEqual(hal.get_state().right_output, 0.0)
 
+    @pytest.mark.fake_board_adapter  # R21: vendor adapter around an injected fake board
     def test_vendor_hal_maps_outputs_to_channels_with_expected_signs(self):
         board = FakeBoard()
         hal = HiwonderTurboPiMotorHAL(board=board, max_duty=50)
@@ -109,6 +112,7 @@ class TestMotorCalibration(unittest.TestCase):
         # Forward command should drive all channels with vendor sign convention.
         self.assertEqual(board.calls[-1], [[1, -25], [2, 25], [3, -25], [4, 25]])
 
+    @pytest.mark.fake_board_adapter  # R21: vendor adapter around an injected fake board
     def test_vendor_hal_positive_angular_turns_right(self):
         board = FakeBoard()
         hal = HiwonderTurboPiMotorHAL(
@@ -122,6 +126,7 @@ class TestMotorCalibration(unittest.TestCase):
 
         self.assertEqual(board.calls[-1], [[1, -25], [2, -25], [3, -25], [4, -25]])
 
+    @pytest.mark.fake_board_adapter  # R21: vendor adapter around an injected fake board
     def test_vendor_hal_blocks_nonzero_output_on_disabled_channel(self):
         board = FakeBoard()
         hal = HiwonderTurboPiMotorHAL(
@@ -135,6 +140,7 @@ class TestMotorCalibration(unittest.TestCase):
         with self.assertRaises(MotorSafetyError):
             hal.set_velocity(VelocityCommand(linear_mps=0.2, angular_rps=0.0))
 
+    @pytest.mark.fake_board_adapter  # R21: vendor adapter around an injected fake board
     def test_vendor_hal_zeroes_disabled_channel_when_non_blocking(self):
         board = FakeBoard()
         hal = HiwonderTurboPiMotorHAL(
@@ -171,6 +177,7 @@ class TestMotorCalibration(unittest.TestCase):
                 with self.assertRaises(MotorSafetyError):
                     create_motor_hal_from_env()
 
+    @pytest.mark.fake_board_adapter  # R21: vendor adapter around an injected fake board
     def test_vendor_hal_applies_per_channel_scale(self):
         board = FakeBoard()
         with patch.dict(os.environ, {'HAL_MOTOR_CHANNEL_SCALE_3': '1.2'}, clear=False):
