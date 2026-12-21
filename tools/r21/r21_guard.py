@@ -31,7 +31,7 @@ SIM_BACKEND_ENV = {
 }
 
 _DEVICE_RE = re.compile(
-    r"^/dev/(tty(AMA|S|USB|ACM)?\d*|serial\d*|i2c-\d+|gpiochip\d+|gpiomem\d*|spidev[\d.]+|video\d+|media\d+|mem|jarvis-board.*)$"
+    r"^/dev/(tty.*|serial\d*|i2c-\d+|gpiochip\d+|gpiomem\d*|spidev[\d.]+|video\d+|media\d+|mem|jarvis-board.*)$"
 )
 _VENDOR_TREE_RE = re.compile(r"^/home/[^/]+/(TurboPi|hiwonder-toolbox)(/|$)")
 _VENDOR_MODULES = ("HiwonderSDK", "ros_robot_controller_sdk", "hiwonder")
@@ -85,12 +85,13 @@ def _candidates(p: str, dir_fd=None) -> list:
     that point at device nodes must not escape the check (review on PR #97).
     """
     absolute = p if os.path.isabs(p) else os.path.join(_base_dir(dir_fd), p)
-    absolute = os.path.normpath(absolute)
+    # Resolve symlinks on the *unnormalized* path: normalizing first would turn
+    # "/tmp/alias/../dev/x" (alias -> /dev) into "/tmp/dev/x" and hide the device.
     try:
         real = os.path.realpath(absolute)
     except (OSError, ValueError):
         real = absolute
-    return [p, absolute, real]
+    return [p, absolute, os.path.normpath(absolute), real]
 
 
 def _record(entry: str) -> None:
@@ -256,6 +257,10 @@ def subprocess_env(base: dict | None = None) -> dict:
     """Environment for a child Python process that installs the guard at startup."""
     env = dict(os.environ if base is None else base)
     env.update(SIM_BACKEND_ENV)
+    # Always report to this process's ledger, even with an explicit base environment.
+    for key in (LEDGER_ENV, _PARENT_PID_ENV):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
     env["JARVIS_R21_GUARD"] = "1"
     env["PYTHONPATH"] = GUARD_DIR + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     return env
