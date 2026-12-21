@@ -116,5 +116,141 @@ class TestSubprocessGuard(unittest.TestCase):
         self.assertEqual(result.stdout.split(), ['sim', 'sim'])
 
 
+class TestPathResolution(unittest.TestCase):
+    """Relative paths, dir_fd and symlinks cannot reach a device (PR #97 review)."""
+
+    def test_relative_path_after_chdir_blocked(self):
+        cwd = os.getcwd()
+        try:
+            os.chdir('/dev')
+            with self.assertRaises(r21_guard.HardwareAccessBlocked):
+                open('i2c-1', 'rb')
+            with self.assertRaises(r21_guard.HardwareAccessBlocked):
+                os.open('ttyAMA0', os.O_RDONLY)
+        finally:
+            os.chdir(cwd)
+
+    def test_symlink_to_device_blocked(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            link = os.path.join(tmp, 'innocent')
+            os.symlink('/dev/i2c-1', link)
+            with self.assertRaises(r21_guard.HardwareAccessBlocked):
+                open(link, 'rb')
+            with self.assertRaises(r21_guard.HardwareAccessBlocked):
+                open(os.path.join(tmp, '..', os.path.basename(tmp), 'innocent'), 'rb')
+
+    @unittest.skipUnless(os.path.isdir('/proc/self/fd'), 'dir_fd resolution needs /proc')
+    def test_dir_fd_relative_open_blocked(self):
+        dev = os.open('/dev', os.O_RDONLY)
+        try:
+            with self.assertRaises(r21_guard.HardwareAccessBlocked):
+                os.open('i2c-1', os.O_RDONLY, dir_fd=dev)
+        finally:
+            os.close(dev)
+
+
+class TestNativeHardwareBoundary(unittest.TestCase):
+    """Native libraries that open devices below the Python open hooks (PR #97 review)."""
+
+    def test_hardware_library_imports_blocked(self):
+        for name in ('serial', 'smbus2', 'spidev', 'RPi.GPIO', 'lgpio', 'gpiod'):
+            with self.subTest(module=name):
+                sys.modules.pop(name, None)
+                with self.assertRaises(r21_guard.VendorSDKBlocked):
+                    importlib.import_module(name)
+
+    def test_cv2_capture_is_replaced_on_import(self):
+        import tempfile
+        saved = sys.modules.pop('cv2', None)
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'cv2.py'), 'w') as fh:
+                fh.write('class VideoCapture:\n    def __init__(self, *a):\n        raise SystemExit("real capture reached")\n'
+                         'def cvtColor(x, code):\n    return x\n')
+            sys.path.insert(0, tmp)
+            try:
+                cv2 = importlib.import_module('cv2')
+                self.assertEqual(cv2.cvtColor(1, 0), 1)  # image processing still works
+                with self.assertRaises(r21_guard.HardwareAccessBlocked):
+                    cv2.VideoCapture(0)
+            finally:
+                sys.path.remove(tmp)
+                sys.modules.pop('cv2', None)
+                if saved is not None:
+                    sys.modules['cv2'] = saved
+
+    def test_camera_hal_cannot_open_capture(self):
+        """The OpenCV camera HAL reaches the blocked capture, never a device."""
+        import tempfile
+        from hal import camera as camera_mod
+        saved = sys.modules.pop('cv2', None)
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'cv2.py'), 'w') as fh:
+                fh.write('CAP_PROP_FRAME_WIDTH=3\nCAP_PROP_FRAME_HEIGHT=4\nCAP_PROP_FPS=5\n'
+                         'class VideoCapture:\n    def __init__(self, *a):\n        raise SystemExit("real capture reached")\n')
+            sys.path.insert(0, tmp)
+            try:
+                hal_cls = getattr(camera_mod, 'OpenCVCameraHAL')
+                try:
+                    hal = hal_cls()
+                    hal.open()
+                except r21_guard.HardwareAccessBlocked:
+                    pass
+                except Exception:
+                    pass  # the HAL may wrap the error; the ledger is what matters
+                self.assertTrue(any('camera capture init' in v for v in r21_guard.pending()))
+            finally:
+                sys.path.remove(tmp)
+                sys.modules.pop('cv2', None)
+                if saved is not None:
+                    sys.modules['cv2'] = saved
+
+
+class TestHarnessAccounting(unittest.TestCase):
+    """Swallowed attempts outside the test body or in children still fail (PR #97 review)."""
+
+    def test_child_swallowed_violation_reaches_parent_ledger(self):
+        r21_guard.pending()
+        result = subprocess.run(
+            [sys.executable, '-c', "try:\n    open('/dev/ttyAMA0','rb')\nexcept Exception:\n    pass\n"],
+            env=r21_guard.subprocess_env(), capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(v.startswith('child[') and '/dev/ttyAMA0' in v for v in r21_guard.pending()))
+
+    def _nested_pytest(self, body):
+        import tempfile
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'test_nested_r21.py')
+            with open(path, 'w') as fh:
+                fh.write(body)
+            env = {k: v for k, v in os.environ.items() if not k.startswith('JARVIS_R21')}
+            env['PYTHONPATH'] = root
+            return subprocess.run(
+                [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '-p', 'conftest',
+                 '--rootdir', tmp, path],
+                cwd=root, env=env, capture_output=True, text=True, timeout=120)
+
+    def test_swallowed_setupclass_violation_fails_run(self):
+        result = self._nested_pytest(
+            "import unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    @classmethod\n"
+            "    def setUpClass(cls):\n"
+            "        try:\n            open('/dev/ttyAMA0','rb')\n        except Exception:\n            pass\n"
+            "    def test_ok(self):\n        pass\n")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('outside a test body', result.stdout)
+
+    def test_swallowed_child_violation_fails_test(self):
+        result = self._nested_pytest(
+            "import subprocess, sys, r21_guard\n"
+            "def test_child():\n"
+            "    subprocess.run([sys.executable, '-c', \"try:\\n    import HiwonderSDK\\nexcept ImportError:\\n    pass\\n\"],\n"
+            "                   env=r21_guard.subprocess_env(), check=True)\n")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('child[', result.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()
