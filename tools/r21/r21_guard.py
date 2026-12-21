@@ -248,6 +248,7 @@ class _VendorSDKFinder(importlib.abc.MetaPathFinder):
                     break
             return None
         if fullname == "cv2" or leaf in _HAL_BACKENDS:
+            # Origin check first: these names are not exempt from the vendor-tree policy.
             # cv2: image processing stays available; only the capture boundary is replaced.
             # hal.motor/head/camera: non-sim backend classes are guarded after import.
             hook = _patch_cv2 if fullname == "cv2" else _guard_hal_module
@@ -256,6 +257,9 @@ class _VendorSDKFinder(importlib.abc.MetaPathFinder):
                     continue
                 spec = finder.find_spec(fullname, path, target)
                 if spec is not None:
+                    if _origin_in_vendor_tree(spec):
+                        _record(f"vendor tree import: {fullname} from {spec.origin}")
+                        raise VendorSDKBlocked(f"[R21] import from the vendor install tree blocked in tests: {fullname}")
                     if spec.loader is not None and hasattr(spec.loader, "exec_module"):
                         spec.loader = _PostExecLoader(spec.loader, hook)
                     return spec
@@ -290,17 +294,35 @@ _BLOCKED_COMMANDS = {"reboot", "shutdown", "poweroff", "halt", "init", "telinit"
 _SYSTEMCTL_READONLY = {"is-active", "is-enabled", "is-failed", "status", "show", "list-units", "list-unit-files", "cat"}
 
 
+_SHELL_META = set(" \t\n;&|`$()<>")
+
+
+def _shell_tokens(s: str) -> list:
+    """Operator-aware split: 'true;reboot', '$(reboot)' and backticks separate commands."""
+    lexer = shlex.shlex(s.replace("`", " "), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:
+        return s.split()
+
+
 def _command_tokens(args) -> list:
     if isinstance(args, (str, bytes)):
-        s = os.fsdecode(args)
+        raw = [os.fsdecode(args)]
+    else:
         try:
-            return shlex.split(s, posix=True)
-        except ValueError:
-            return s.split()
-    try:
-        return [os.fsdecode(a) if isinstance(a, (str, bytes, os.PathLike)) else str(a) for a in args]
-    except TypeError:
-        return [str(args)]
+            raw = [os.fsdecode(a) if isinstance(a, (str, bytes, os.PathLike)) else str(a) for a in args]
+        except TypeError:
+            raw = [str(args)]
+    tokens = []
+    for item in raw:
+        # Any argv element that could be shell text (e.g. the argument of 'sh -c')
+        # is also split, so commands hidden inside it are checked (PR #97 review).
+        tokens.append(item)
+        if any(ch in _SHELL_META for ch in item):
+            tokens.extend(_shell_tokens(item))
+    return tokens
 
 
 def _check_command(args, executable=None) -> None:
