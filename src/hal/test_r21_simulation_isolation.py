@@ -24,6 +24,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'tools', 'r21'))
 import r21_guard  # noqa: E402
+r21_guard.install()  # also when this file is run directly, outside pytest (PR #97 review)
 from hal.head import create_head_hal_from_env  # noqa: E402
 from hal.motor import create_motor_hal_from_env  # noqa: E402
 
@@ -364,6 +365,55 @@ class TestNonSimBackendConstruction(unittest.TestCase):
             subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '-p', 'conftest',
                             '--rootdir', tmp, tmp], cwd=root, env=env, capture_output=True, text=True, timeout=120)
         self.assertTrue(os.path.exists(ledger), 'a nested pytest run deleted the parent ledger')
+
+
+class TestSystemCommandsBlocked(unittest.TestCase):
+    """Power, privilege and service-changing commands never run from tests (PR #97 review, round 4)."""
+
+    def test_power_and_privilege_commands_blocked(self):
+        for cmd in (['reboot'], ['/sbin/shutdown', '-h', 'now'], ['sudo', 'true'], ['poweroff']):
+            with self.subTest(cmd=cmd):
+                r21_guard.pending()
+                with self.assertRaises(r21_guard.SystemCommandBlocked):
+                    subprocess.run(cmd, check=False)
+                self.assertTrue(any(v.startswith('system command:') for v in r21_guard.pending()))
+
+    def test_service_changing_systemctl_blocked_read_only_allowed(self):
+        with self.assertRaises(r21_guard.SystemCommandBlocked):
+            subprocess.run(['systemctl', 'try-restart', 'turbopi-api'], check=False)
+        r21_guard.pending()
+        try:
+            subprocess.run(['systemctl', 'is-active', 'turbopi-api'], check=False, capture_output=True, timeout=10)
+        except OSError:
+            pass  # systemctl may be absent here; the guard did not block it
+        self.assertEqual(r21_guard.pending(), [])
+
+    def test_shell_strings_and_os_system_blocked(self):
+        with self.assertRaises(r21_guard.SystemCommandBlocked):
+            subprocess.run('echo hi && reboot', shell=True, check=False)
+        with self.assertRaises(r21_guard.SystemCommandBlocked):
+            os.system('systemctl restart turbopi-api')
+        r21_guard.pending()
+
+    def test_vendor_tree_source_import_blocked(self):
+        import re
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            vendor = os.path.join(tmp, 'TurboPi')
+            os.makedirs(vendor)
+            with open(os.path.join(vendor, 'r21_vendor_helper.py'), 'w') as fh:
+                fh.write('EXECUTED = True\n')
+            pattern = re.compile('^' + re.escape(os.path.realpath(tmp)) + r'/TurboPi(/|$)')
+            sys.path.insert(0, vendor)
+            try:
+                with patch.object(r21_guard, '_VENDOR_TREE_RE', pattern):
+                    with self.assertRaises(r21_guard.VendorSDKBlocked):
+                        importlib.import_module('r21_vendor_helper')
+                self.assertNotIn('r21_vendor_helper', sys.modules)
+                self.assertTrue(any('vendor tree import' in v for v in r21_guard.pending()))
+            finally:
+                sys.path.remove(vendor)
+                sys.modules.pop('r21_vendor_helper', None)
 
 
 if __name__ == '__main__':
