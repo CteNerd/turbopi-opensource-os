@@ -57,6 +57,8 @@ class VendorSDKBlocked(ImportError):
 
 _violations: list[str] = []
 
+GUARD_DIR = os.path.dirname(os.path.abspath(__file__))
+
 
 def _to_str(path):
     try:
@@ -401,6 +403,12 @@ def install() -> None:
         os.close(fd)
         os.environ[LEDGER_ENV] = path
         os.environ[_PARENT_PID_ENV] = str(os.getpid())
+        # Every child that inherits this environment (not only subprocess_env()
+        # users) installs the guard via sitecustomize and reports to the ledger.
+        os.environ["JARVIS_R21_GUARD"] = "1"
+        pp = os.environ.get("PYTHONPATH", "")
+        if GUARD_DIR not in pp.split(os.pathsep):
+            os.environ["PYTHONPATH"] = GUARD_DIR + (os.pathsep + pp if pp else "")
 
 
 def violations() -> list:
@@ -426,7 +434,6 @@ def pending() -> list:
     return out
 
 
-GUARD_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def subprocess_env(base: dict | None = None) -> dict:
