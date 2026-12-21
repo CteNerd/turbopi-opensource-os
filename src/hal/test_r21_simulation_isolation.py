@@ -32,7 +32,7 @@ pytestmark = pytest.mark.hardware_boundary
 DEVICE_NODES = [
     '/dev/ttyAMA0', '/dev/ttyAMA10', '/dev/serial0', '/dev/ttyUSB0', '/dev/ttyACM0',
     '/dev/i2c-1', '/dev/gpiochip4', '/dev/gpiomem0', '/dev/spidev0.0', '/dev/video0',
-    '/dev/mem', '/dev/jarvis-board-uart',
+    '/dev/mem', '/dev/jarvis-board-uart', '/dev/ttyGS0', '/dev/ttyTHS0', '/dev/tty',
 ]
 
 
@@ -140,6 +140,14 @@ class TestPathResolution(unittest.TestCase):
             with self.assertRaises(r21_guard.HardwareAccessBlocked):
                 open(os.path.join(tmp, '..', os.path.basename(tmp), 'innocent'), 'rb')
 
+    def test_directory_symlink_with_parent_reference_blocked(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            alias = os.path.join(tmp, 'alias')
+            os.symlink('/dev', alias)
+            with self.assertRaises(r21_guard.HardwareAccessBlocked):
+                open(alias + '/../dev/i2c-1', 'rb')  # resolves through the symlink to /dev/i2c-1
+
     @unittest.skipUnless(os.path.isdir('/proc/self/fd'), 'dir_fd resolution needs /proc')
     def test_dir_fd_relative_open_blocked(self):
         dev = os.open('/dev', os.O_RDONLY)
@@ -217,13 +225,32 @@ class TestHarnessAccounting(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any(v.startswith('child[') and '/dev/ttyAMA0' in v for v in r21_guard.pending()))
 
+    def test_child_with_explicit_base_env_still_reports(self):
+        r21_guard.pending()
+        result = subprocess.run(
+            [sys.executable, '-c', "try:\n    open('/dev/i2c-1','rb')\nexcept Exception:\n    pass\n"],
+            env=r21_guard.subprocess_env({}), capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(v.startswith('child[') and '/dev/i2c-1' in v for v in r21_guard.pending()))
+
+    def test_collection_violation_not_consumed_by_boundary_test(self):
+        result = self._nested_pytest({
+            'test_a_boundary.py': "import pytest\n@pytest.mark.hardware_boundary\ndef test_first():\n    pass\n",
+            'test_b_swallows.py': "try:\n    open('/dev/ttyAMA0','rb')\nexcept Exception:\n    pass\n"
+                                  "def test_ok():\n    pass\n",
+        })
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('during collection', result.stderr)
+
     def _nested_pytest(self, body):
         import tempfile
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+        files = body if isinstance(body, dict) else {'test_nested_r21.py': body}
         with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, 'test_nested_r21.py')
-            with open(path, 'w') as fh:
-                fh.write(body)
+            for name, text in files.items():
+                with open(os.path.join(tmp, name), 'w') as fh:
+                    fh.write(text)
+            path = tmp
             env = {k: v for k, v in os.environ.items() if not k.startswith('JARVIS_R21')}
             env['PYTHONPATH'] = root
             return subprocess.run(
