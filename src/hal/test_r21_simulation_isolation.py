@@ -395,6 +395,37 @@ class TestSystemCommandsBlocked(unittest.TestCase):
             os.system('systemctl restart turbopi-api')
         r21_guard.pending()
 
+    def test_shell_operators_and_sh_c_blocked(self):
+        for call in (lambda: os.system('true;reboot'),
+                     lambda: os.system('echo $(reboot)'),
+                     lambda: subprocess.run(['sh', '-c', 'systemctl restart turbopi-api'], check=False),
+                     lambda: subprocess.run(['bash', '-c', 'true&&sudo id'], check=False)):
+            with self.assertRaises(r21_guard.SystemCommandBlocked):
+                call()
+        r21_guard.pending()
+
+    def test_vendor_tree_import_of_hal_named_module_blocked(self):
+        import re
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            vendor = os.path.join(tmp, 'TurboPi')
+            os.makedirs(vendor)
+            with open(os.path.join(vendor, 'motor.py'), 'w') as fh:
+                fh.write('EXECUTED = True\n')
+            pattern = re.compile('^' + re.escape(os.path.realpath(tmp)) + r'/TurboPi(/|$)')
+            saved = sys.modules.pop('motor', None)
+            sys.path.insert(0, vendor)
+            try:
+                with patch.object(r21_guard, '_VENDOR_TREE_RE', pattern):
+                    with self.assertRaises(r21_guard.VendorSDKBlocked):
+                        importlib.import_module('motor')
+                self.assertTrue(any('vendor tree import: motor' in v for v in r21_guard.pending()))
+            finally:
+                sys.path.remove(vendor)
+                sys.modules.pop('motor', None)
+                if saved is not None:
+                    sys.modules['motor'] = saved
+
     def test_vendor_tree_source_import_blocked(self):
         import re
         import tempfile
