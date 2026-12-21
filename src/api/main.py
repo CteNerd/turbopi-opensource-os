@@ -806,7 +806,9 @@ class APIHandler(BaseHTTPRequestHandler):
         """Get or create control arbiter singleton."""
         with cls._control_lock:
             if cls._control_arbiter is None:
-                cls._control_arbiter = ControlArbiter()
+                # Last-known-good snapshot: a bad config edit made after startup must not
+                # stop STOP/E-STOP from reaching an arbiter (PR #98 review).
+                cls._control_arbiter = ControlArbiter(config=active_config())
                 logging.info("Control arbiter initialized")
             return cls._control_arbiter
 
