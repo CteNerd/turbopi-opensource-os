@@ -1,0 +1,188 @@
+"""Repository-wide pytest configuration (Sprint 1, S1-1).
+
+Three responsibilities:
+
+1. **Per-package module isolation.** Packages under ``src/`` are flat script
+   directories whose tests import siblings by bare name (``from main import ...``)
+   and patch them by bare name (``patch('main.x')``). Several packages share
+   module names (``main``, ...). To allow a single ``python -m pytest src``
+   invocation, the active package's top-level modules are swapped into
+   ``sys.modules`` (and its directory is put first on ``sys.path``) before each
+   module is collected and before each test runs.
+
+2. **Simulation isolation guard (review R21, ADR-0012 L1).** Tests must never
+   touch hardware. The guard:
+   - forces every HAL backend selector to ``sim`` for the session;
+   - blocks opening hardware device nodes (serial, I2C, GPIO, SPI, video, mem);
+   - blocks importing the vendor board SDK, and reading the vendor install tree;
+   - fails any test during which a blocked access was attempted, unless the test
+     is marked ``hardware_boundary`` (tests that prove the guard works).
+
+3. **Leak detection.** A test module fails if it leaves new non-daemon threads,
+   or (on Linux) listening sockets, open after it finishes.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent
+SRC = ROOT / "src"
+
+# Packages under src/ (control, hal, vision, ...) import each other as top-level
+# packages; make that explicit so no suite depends on another having run first.
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+# --------------------------------------------------------------------------
+# 2. Simulation isolation guard (implementation in tools/r21/r21_guard.py)
+# --------------------------------------------------------------------------
+
+sys.path.insert(0, str(ROOT / "tools" / "r21"))
+import r21_guard  # noqa: E402
+
+r21_guard.install()
+SIM_BACKEND_ENV = r21_guard.SIM_BACKEND_ENV
+_violations = r21_guard.violations()
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "hardware_boundary: test deliberately attempts blocked hardware access to prove the R21 guard",
+    )
+
+
+@pytest.fixture(autouse=True)
+def _r21_simulation_isolation(request):
+    """Fail any test that attempted hardware or vendor access (R21)."""
+    start = len(_violations)
+    # Re-assert sim selectors in case a previous test leaked environment changes.
+    saved = {k: os.environ.get(k) for k in SIM_BACKEND_ENV}
+    os.environ.update(SIM_BACKEND_ENV)
+    yield
+    attempts = _violations[start:]
+    del _violations[start:]
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    if attempts and request.node.get_closest_marker("hardware_boundary") is None:
+        pytest.fail("[R21] simulation isolation violated:\n  " + "\n  ".join(attempts), pytrace=False)
+
+
+# --------------------------------------------------------------------------
+# 1. Per-package module isolation
+# --------------------------------------------------------------------------
+
+_saved_modules: dict[str, dict[str, object]] = {}
+_active_pkg: str | None = None
+
+
+def _pkg_for(path) -> str | None:
+    try:
+        rel = Path(os.fspath(path)).resolve().relative_to(SRC)
+    except (ValueError, TypeError):
+        return None
+    return rel.parts[0] if len(rel.parts) > 1 else None
+
+
+def _module_dir(mod) -> Path | None:
+    f = getattr(mod, "__file__", None)
+    if not f:
+        return None
+    try:
+        return Path(f).resolve().parent
+    except OSError:
+        return None
+
+
+def _activate(pkg: str | None) -> None:
+    global _active_pkg
+    if pkg is None or pkg == _active_pkg:
+        return
+    if _active_pkg is not None:
+        prev_dir = SRC / _active_pkg
+        stash = {
+            name: mod
+            for name, mod in list(sys.modules.items())
+            if "." not in name and _module_dir(mod) == prev_dir
+        }
+        for name in stash:
+            del sys.modules[name]
+        _saved_modules[_active_pkg] = stash
+    sys.modules.update(_saved_modules.pop(pkg, {}))
+    pkg_dir = str(SRC / pkg)
+    while pkg_dir in sys.path:
+        sys.path.remove(pkg_dir)
+    sys.path.insert(0, pkg_dir)
+    _active_pkg = pkg
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collectstart(collector):
+    if isinstance(collector, pytest.Module):
+        _activate(_pkg_for(collector.path))
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    _activate(_pkg_for(item.path))
+
+
+# --------------------------------------------------------------------------
+# 3. Leak detection (per test module)
+# --------------------------------------------------------------------------
+
+
+def _listening_socket_inodes() -> set[str] | None:
+    """Inodes of LISTEN sockets owned by this process (Linux only)."""
+    if not os.path.isdir("/proc/self/fd"):
+        return None
+    mine = set()
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            continue
+        if target.startswith("socket:["):
+            mine.add(target[8:-1])
+    listening = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table) as fh:
+                next(fh)
+                for line in fh:
+                    parts = line.split()
+                    if len(parts) > 9 and parts[3] == "0A":
+                        listening.add(parts[9])
+        except OSError:
+            continue
+    return mine & listening
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _leak_check(request):
+    threads_before = {t.ident for t in threading.enumerate()}
+    socks_before = _listening_socket_inodes()
+    yield
+    leaked_threads = [
+        t.name
+        for t in threading.enumerate()
+        if t.ident not in threads_before and t.is_alive() and not t.daemon
+    ]
+    socks_after = _listening_socket_inodes()
+    leaked_socks = (socks_after - socks_before) if (socks_before is not None and socks_after is not None) else set()
+    problems = []
+    if leaked_threads:
+        problems.append(f"non-daemon threads left running: {leaked_threads}")
+    if leaked_socks:
+        problems.append(f"{len(leaked_socks)} listening socket(s) left open")
+    if problems:
+        pytest.fail(f"[S1-1] resource leak after {request.module.__name__}: " + "; ".join(problems), pytrace=False)
