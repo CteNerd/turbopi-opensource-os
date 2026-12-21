@@ -108,6 +108,11 @@ def is_valid_control_ws_origin(origin: Optional[str], host_header: Optional[str]
     return parsed_origin.port == ui_port
 
 
+#: Fallback version when neither the release symlink nor VERSION is available.
+#: Single source of truth for the default; tests assert against this constant.
+DEFAULT_VERSION = '0.1.18'
+
+
 def get_current_version() -> str:
     """
     Get the current version by reading the current release symlink.
@@ -130,7 +135,7 @@ def get_current_version() -> str:
     except Exception:
         pass  # Fall through to environment variable
     
-    return os.environ.get('VERSION', '0.1.18')
+    return os.environ.get('VERSION', DEFAULT_VERSION)
 
 
 def redact_secrets(text: str) -> str:

@@ -15,11 +15,43 @@ import time
 import tempfile
 import shutil
 import http.client
+import socket
 import subprocess
 from unittest.mock import patch
 
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'tools', 'r21'))
+import r21_guard  # noqa: E402  (R21: child processes run with the guard installed)
+
+
+def _free_port():
+    """Ephemeral port for the subprocess server (S1-1: no fixed test ports)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(('localhost', 0))
+        return s.getsockname()[1]
+
+
+def _wait_for_port(port, proc, timeout=15.0):
+    """Poll until the subprocess accepts connections (replaces fixed sleeps)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise AssertionError(f'API subprocess exited early with code {proc.returncode}')
+        try:
+            with socket.create_connection(('localhost', port), timeout=0.2):
+                return
+        except OSError:
+            time.sleep(0.05)
+    raise AssertionError(f'API subprocess did not listen on port {port} within {timeout}s')
+
+
+def _api_env():
+    env = r21_guard.subprocess_env()
+    port = _free_port()
+    env['API_PORT'] = str(port)
+    env['API_WS_PORT'] = str(_free_port())
+    return env, port
 
 
 def test_updates_check_endpoint():
@@ -27,24 +59,22 @@ def test_updates_check_endpoint():
     print("Testing /updates/check endpoint...")
     
     # Start API server
-    env = os.environ.copy()
+    env, port = _api_env()
     env['VERSION'] = '0.1.0'
-    env['API_PORT'] = '18080'
     
     api_process = subprocess.Popen(
-        ['python3', 'main.py'],
+        [sys.executable, 'main.py'],
         cwd=os.path.dirname(__file__),
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL
     )
     
-    # Wait for server to start
-    time.sleep(2)
+    _wait_for_port(port, api_process)
     
     try:
         # Make request to /updates/check
-        conn = http.client.HTTPConnection('localhost', 18080, timeout=5)
+        conn = http.client.HTTPConnection('localhost', port, timeout=5)
         conn.request('GET', '/updates/check')
         response = conn.getresponse()
         
@@ -73,25 +103,23 @@ def test_updates_apply_endpoint():
     
     try:
         # Start API server with temp trigger directory
-        env = os.environ.copy()
+        env, port = _api_env()
         env['VERSION'] = '0.1.0'
-        env['API_PORT'] = '18080'
         env['TRIGGER_DIR'] = temp_dir  # Use temp dir for trigger file
         
         api_process = subprocess.Popen(
-            ['python3', 'main.py'],
+            [sys.executable, 'main.py'],
             cwd=os.path.dirname(__file__),
             env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL
         )
         
-        # Wait for server to start
-        time.sleep(2)
+        _wait_for_port(port, api_process)
         
         try:
             # Make POST request to /updates/apply
-            conn = http.client.HTTPConnection('localhost', 18080, timeout=5)
+            conn = http.client.HTTPConnection('localhost', port, timeout=5)
             conn.request('POST', '/updates/apply', headers={'Origin': 'http://localhost:8081'})
             response = conn.getresponse()
             

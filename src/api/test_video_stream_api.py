@@ -20,16 +20,17 @@ class TestVideoStreamAPI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ['API_HOST'] = 'localhost'
-        os.environ['API_PORT'] = '18085'
-        cls.server = HTTPServer(('localhost', 18085), APIHandler)
+        os.environ['API_PORT'] = '0'  # S1-1: server binds an ephemeral port
+        cls.server = HTTPServer(('localhost', 0), APIHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         time.sleep(0.5)
-        cls.base = 'http://localhost:18085'
+        cls.base = f'http://localhost:{cls.server.server_address[1]}'
 
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.thread.join(timeout=5)
 
     def test_video_stream_content_type_and_frame_boundary(self):

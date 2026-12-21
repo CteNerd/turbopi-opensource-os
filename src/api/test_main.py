@@ -20,6 +20,7 @@ from main import (
     fetch_latest_stable_release,
     is_valid_control_ws_origin,
 )
+import main as main_module  # noqa: E402  (S1-1: version single source of truth)
 
 
 class TestGetCurrentVersion(unittest.TestCase):
@@ -33,9 +34,10 @@ class TestGetCurrentVersion(unittest.TestCase):
     
     def test_get_version_default(self):
         """Test default version when VERSION env var is not set"""
-        with patch.dict(os.environ, {}, clear=True):
+        # S1-1: no host-dependent release symlink, and no stale literal.
+        with patch.dict(os.environ, {}, clear=True), patch('os.path.islink', return_value=False):
             result = get_current_version()
-            self.assertEqual(result, '0.1.17')
+            self.assertEqual(result, main_module.DEFAULT_VERSION)
     
     def test_get_version_with_dev_suffix(self):
         """Test version with -dev suffix"""

@@ -46,6 +46,7 @@ class TestUpdateConfigAPI(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.server_thread.join(timeout=5)
         cls._tmp_dir.cleanup()
 
