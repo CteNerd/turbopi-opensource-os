@@ -102,7 +102,12 @@ class ControlArbiter:
         thresholds = BatteryThresholds.from_config(self.config)
         self.battery = battery_monitor or BatteryMonitor(thresholds)
         if battery_source is None and thresholds is not None and self.motor_hal.backend_name() == 'sim':
-            battery_source = SimulatedBatterySource(thresholds, profile=self.config['BATTERY_SIM_PROFILE'])
+            try:
+                battery_source = SimulatedBatterySource(thresholds, profile=self.config['BATTERY_SIM_PROFILE'])
+            except ValueError as exc:
+                # Fail closed: no telemetry source, so the monitor stays UNKNOWN and arming is refused.
+                logger.error('Battery simulation unavailable: %s', exc)
+                battery_source = None
         self.battery_source = battery_source
         self.battery_alarm = False
         self.battery_events = []
@@ -110,10 +115,11 @@ class ControlArbiter:
     def _poll_battery(self) -> None:
         """Feed due telemetry, detect staleness and apply the battery policy."""
         now = self.battery.now_ms()
+        armed = self.motor_hal.get_state().armed
         if self.battery_source is not None:
             for t_ms, mv in self.battery_source.poll(now):
-                self.battery.on_sample(mv, t_ms)
-        armed = self.motor_hal.get_state().armed
+                # Staleness is checked at each sample's timestamp before it is used.
+                self.battery.on_sample(mv, t_ms, armed=armed)
         self.battery.tick(armed, now)
         action = self.battery.required_action(armed)
         self.battery_alarm = action == BatteryAction.ALARM

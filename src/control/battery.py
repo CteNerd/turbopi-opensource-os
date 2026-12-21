@@ -132,6 +132,7 @@ class BatteryMonitor:
         self._error_count = 0
         self._recent: Deque[BatteryState] = deque(maxlen=thresholds.confirm_samples if thresholds else 1)
         self._down_count = 0
+        self._down_levels: Deque[BatteryState] = deque(maxlen=thresholds.confirm_samples if thresholds else 1)
         self._up_count = 0
         self._up_since: Optional[int] = None
         self._mid_count = 0
@@ -143,12 +144,19 @@ class BatteryMonitor:
         return int(self._clock() * 1000)
 
     # --------------------------------------------------------------- samples
-    def on_sample(self, mv: Optional[int], t_ms: Optional[int] = None, error: bool = False) -> None:
-        """Feed one telemetry sample. ``error`` marks a parse or CRC failure."""
+    def on_sample(self, mv: Optional[int], t_ms: Optional[int] = None, error: bool = False,
+                  armed: bool = False) -> None:
+        """Feed one telemetry sample. ``error`` marks a parse or CRC failure.
+
+        Staleness is evaluated at the sample's own timestamp *before* the sample is
+        used, so a telemetry gap is never hidden by buffered samples drained later
+        (PR #99 review): an armed gap still latches STALE when data resumes.
+        """
         thr = self.thresholds
         if thr is None:
             return
         t = self.now_ms() if t_ms is None else t_ms
+        self.tick(armed, t)
         if error or mv is None:
             self._error_count += 1
             if self._error_count >= thr.error_streak:
@@ -173,6 +181,10 @@ class BatteryMonitor:
         self._last_valid_ms = t
         self.last_mv = mv
         if self.latched is not None:
+            if mv < thr.critical_mv and self.latched == BatteryState.STALE:
+                # Fresh data below critical supersedes a STALE latch.
+                self._latch(BatteryState.CRITICAL, t, 'below_critical')
+                return
             self._track_clear_condition(t, mv)
             return
         if mv < thr.critical_mv:
@@ -274,13 +286,23 @@ class BatteryMonitor:
             return
         current = self.state
         if _LEVEL_RANK[level] > _LEVEL_RANK[current]:
-            # Downward: N consecutive confirming samples.
+            # Downward: N consecutive samples worse than the current state. The new
+            # state is the least severe level that all N samples support, so one LOW
+            # sample after two WARN samples moves to WARN, not LOW (PR #99 review).
             self._up_count, self._up_since, self._mid_count = 0, None, 0
             self._down_count += 1
-            if self._down_count >= thr.confirm_samples:
-                self._set(level, 'threshold_crossed')
+            self._down_levels.append(level)
+            if len(self._down_levels) >= thr.confirm_samples:
+                target = min(self._down_levels, key=_LEVEL_RANK.get)
+                if _LEVEL_RANK[target] > _LEVEL_RANK[current]:
+                    window = list(self._down_levels)
+                    self._set(target, 'threshold_crossed')
+                    # Keep the window: consecutive samples of a worse level keep counting
+                    # toward that level's own confirmation across this transition.
+                    self._down_levels.extend(window)
             return
         self._down_count = 0
+        self._down_levels.clear()
         if current == BatteryState.OK:
             return
         if mv >= thr.warn_mv + thr.hysteresis_mv:
@@ -301,9 +323,10 @@ class BatteryMonitor:
 
     def _track_clear_condition(self, t: int, mv: int) -> None:
         thr = self.thresholds
-        absent = True
-        if self.latched == BatteryState.CRITICAL:
-            absent = mv >= thr.critical_mv + thr.hysteresis_mv
+        # Every latch (CRITICAL, STALE, SENSOR_FAULT) needs fresh, valid samples at or
+        # above critical + hysteresis for dwell_ms; a plausible-but-critical voltage
+        # never makes a STALE or SENSOR_FAULT latch clearable (PR #99 review).
+        absent = mv >= thr.critical_mv + thr.hysteresis_mv
         if absent:
             if self._absent_since is None:
                 self._absent_since = t
@@ -330,6 +353,7 @@ class BatteryMonitor:
         self.state = state
         self.reason = reason
         self._down_count = self._up_count = self._mid_count = 0
+        self._down_levels.clear()
         self._up_since = None
         if state in (BatteryState.UNKNOWN, BatteryState.STALE):
             self._recent.clear()
@@ -367,15 +391,24 @@ class SimulatedBatterySource:
         self._next_ms = self.start_ms
         self.event_ms = event_ms                      # profile event offset from start
         self.dropout_ms = dropout_ms if dropout_ms is not None else 2 * thresholds.stale_ms
-        span = thresholds.warn_mv + 600 - (thresholds.critical_mv - 200)
+        # The nominal level sits midway between warn + hysteresis and plausible_max,
+        # so every valid threshold set yields plausible samples (PR #99 review).
+        headroom = thresholds.plausible_max_mv - (thresholds.warn_mv + thresholds.hysteresis_mv)
+        if headroom < 4:
+            raise ValueError('battery sim profiles need at least 4 mV between warn + hysteresis '
+                             'and plausible_max (synthetic jitter must stay plausible)')
+        self.nominal_mv = thresholds.warn_mv + thresholds.hysteresis_mv + headroom // 2
+        self.jitter_mv = min(2, headroom // 2)
+        span = self.nominal_mv - (thresholds.critical_mv - 200)
         self.decay_mv_per_s = decay_mv_per_s if decay_mv_per_s is not None else span / 20.0
 
     def value_at(self, t_ms: int) -> Optional[int]:
         thr = self.thr
         k = (t_ms - self.start_ms) // thr.telemetry_period_ms
         elapsed = t_ms - self.start_ms
-        nominal = thr.warn_mv + 6 * thr.hysteresis_mv
-        jitter = (k % 5) - 2  # deterministic +/-2 mV so a healthy sensor never looks stuck
+        nominal = self.nominal_mv
+        # Deterministic +/-jitter so a healthy sensor never looks stuck.
+        jitter = max(-self.jitter_mv, min(self.jitter_mv, (k % 5) - 2))
         if self.profile == 'nominal':
             return nominal + jitter
         if self.profile == 'slow_decay':

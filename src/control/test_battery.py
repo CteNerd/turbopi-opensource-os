@@ -388,6 +388,97 @@ class TestArbiterIntegration(unittest.TestCase):
         self.assertEqual(arbiter.arm()['status'], 'blocked')
 
 
+class TestReviewRegressions(MonitorHarness):
+    """Scenarios from the PR #99 review; each failed before the fix."""
+
+    def test_buffered_dropout_still_latches_when_armed(self):
+        self.reach_ok()
+        t0 = self.clock.ms
+        # Polling paused for 3.8 s; the buffer holds samples before and after a 1.9 s gap.
+        times = [t0 + d for d in range(100, 600, 100)] + [t0 + d for d in range(2600, 3900, 100)]
+        for i, ts in enumerate(times):
+            self.mon.on_sample(3600 + (i % 3) - 1, ts, armed=True)
+        self.clock.advance_ms(3800)
+        self.mon.tick(True, self.clock.ms)
+        self.assertEqual(self.mon.latched, S.STALE)
+        self.assertEqual(self.mon.required_action(armed=True), BatteryAction.FAULT)
+
+    def test_buffered_dropout_when_disarmed_is_not_latched(self):
+        self.reach_ok()
+        t0 = self.clock.ms
+        for i, ts in enumerate([t0 + 100] + [t0 + d for d in range(2600, 3000, 100)]):
+            self.mon.on_sample(3600 + (i % 3) - 1, ts, armed=False)
+        self.assertIsNone(self.mon.latched)
+
+    def test_each_severity_confirmed_independently(self):
+        self.reach_ok()
+        t = self.clock.ms
+        for i, mv in enumerate((2500, 2501, 1500), start=1):
+            self.mon.on_sample(mv, t + 100 * i)
+        self.assertEqual(self.mon.state, S.WARN)  # only one sample supports LOW
+        self.assertEqual(self.mon.required_action(armed=True), BatteryAction.ALARM)
+        for i, mv in enumerate((1501, 1500), start=4):
+            self.mon.on_sample(mv, t + 100 * i)
+        self.assertEqual(self.mon.state, S.LOW)  # three consecutive LOW samples
+
+    def test_stale_latch_not_clearable_below_critical(self):
+        self.reach_ok()
+        self.clock.advance_ms(1500)
+        self.mon.tick(True, self.clock.ms)
+        self.assertEqual(self.mon.latched, S.STALE)
+        for i in range(10):  # plausible but at/under critical + hysteresis for > dwell
+            self.clock.advance_ms(100)
+            self.mon.on_sample(1050 + (i % 2), self.clock.ms)
+        self.assertEqual(self.mon.clear_fault(self.clock.ms), (False, 'condition_present'))
+
+    def test_stale_latch_escalates_to_critical(self):
+        self.reach_ok()
+        self.clock.advance_ms(1500)
+        self.mon.tick(True, self.clock.ms)
+        self.clock.advance_ms(100)
+        self.mon.on_sample(900, self.clock.ms)
+        self.assertEqual(self.mon.latched, S.CRITICAL)
+
+    def test_sensor_fault_latch_needs_recovery_above_critical(self):
+        self.reach_ok()
+        for _ in range(self.thr.error_streak):
+            self.clock.advance_ms(100)
+            self.mon.on_sample(None, self.clock.ms, error=True)
+        self.assertEqual(self.mon.latched, S.SENSOR_FAULT)
+        for i in range(10):
+            self.clock.advance_ms(100)
+            self.mon.on_sample(900 + (i % 2), self.clock.ms)
+        self.assertFalse(self.mon.clear_fault(self.clock.ms)[0])
+        for i in range(10):
+            self.clock.advance_ms(100)
+            self.mon.on_sample(3600 + (i % 2), self.clock.ms)
+        self.assertEqual(self.mon.clear_fault(self.clock.ms), (True, 'cleared'))
+
+
+class TestSimProfileHeadroom(unittest.TestCase):
+    def test_nominal_profile_stays_plausible_with_tight_plausible_max(self):
+        clock = FakeClock()
+        thr = synthetic_thresholds(plausible_max_mv=3110)
+        src = SimulatedBatterySource(thr, profile='nominal', clock=clock)
+        mon = BatteryMonitor(thr, clock=clock)
+        for _ in range(100):
+            clock.advance_ms(50)
+            for t_ms, mv in src.poll(clock.ms):
+                self.assertLessEqual(mv, thr.plausible_max_mv)
+                mon.on_sample(mv, t_ms)
+            mon.tick(False, clock.ms)
+        self.assertEqual(mon.state, S.OK)
+        self.assertIsNone(mon.latched)
+
+    def test_profile_without_headroom_rejected_and_arbiter_fails_closed(self):
+        with self.assertRaises(ValueError):
+            SimulatedBatterySource(synthetic_thresholds(plausible_max_mv=3100), clock=FakeClock())
+        cfg = validate({'BATTERY_PLAUSIBLE_MAX_MV': '3100'})
+        arbiter = ControlArbiter(motor_hal=SimulatedMotorHAL(), config=cfg)
+        self.assertIsNone(arbiter.battery_source)
+        self.assertEqual(arbiter.arm()['status'], 'blocked')
+
+
 class TestHealthEndpointBlock(unittest.TestCase):
     def test_health_includes_battery(self):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'api'))

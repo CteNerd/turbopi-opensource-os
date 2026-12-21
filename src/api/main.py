@@ -963,9 +963,13 @@ class APIHandler(BaseHTTPRequestHandler):
             })
             return False
 
-        # Check that the request is from the UI port
+        # Same-host UI policy: the Origin/Referer must name this host (as in the
+        # Host header) and the UI port. A page on another host that happens to use
+        # the UI port must not trigger side effects (PR #99 review).
+        request_host = (self.headers.get('Host') or '').split(':', 1)[0].lower()
         ui_port = _cfg('UI_PORT')
-        if parsed_header.port != ui_port:
+        if (not request_host or parsed_header.hostname.lower() != request_host
+                or parsed_header.port != ui_port):
             self._send_json_response(403, {
                 'error': 'forbidden',
                 'message': 'Requests to this endpoint must originate from the TurboPi UI.'
