@@ -9,6 +9,8 @@ import os
 import sys
 import tempfile
 import unittest
+
+import pytest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
@@ -295,9 +297,53 @@ class TestRuntimeWiring(unittest.TestCase):
         self.assertEqual(cfg['GITHUB_RELEASES_URL'], 'https://example.invalid/releases/latest')
 
 
+    def test_non_utf8_edit_is_a_config_error_and_keeps_snapshot(self):
+        from config import active_config, reload_error
+        fd, path = tempfile.mkstemp(suffix='.env')
+        with os.fdopen(fd, 'w') as fh:
+            fh.write('LOG_LEVEL=INFO\n')
+        self.addCleanup(os.remove, path)
+        with patch.dict(os.environ, {'JARVIS_CONFIG_FILE': path}):
+            good = active_config()
+            with open(path, 'wb') as fh:
+                fh.write(b'LOG_LEVEL=\xff\xfe\n')
+            with self.assertRaises(ConfigError) as ctx:
+                load_file(path)
+            self.assertIn(('E_MALFORMED', ''), _codes(ctx.exception))
+            self.assertIs(active_config(), good)
+            self.assertIn('UTF-8', reload_error())
+
+    def test_restart_required_keys_come_from_startup_snapshot(self):
+        from config import active_config, startup_config
+        first = startup_config()
+        fd, path = tempfile.mkstemp(suffix='.env')
+        with os.fdopen(fd, 'w') as fh:
+            fh.write('UI_PORT=9123\n')
+        self.addCleanup(os.remove, path)
+        with patch.dict(os.environ, {'JARVIS_CONFIG_FILE': path}):
+            self.assertEqual(active_config()['UI_PORT'], 9123)
+            self.assertIs(startup_config(), first)
+
+
+class TestSimCamera(unittest.TestCase):
+    """SIM (L1) has no hardware path, including the camera (PR #98 review)."""
+
+    def test_physical_camera_backends_rejected_in_sim(self):
+        for backend in ('auto', 'opencv'):
+            with self.subTest(backend=backend):
+                with self.assertRaises(ConfigError) as ctx:
+                    validate({'HAL_CAMERA_BACKEND': backend})
+                self.assertIn(('E_CONTRADICTION', 'HAL_CAMERA_BACKEND'), _codes(ctx.exception))
+
+    def test_sim_default_and_fake_camera_allowed(self):
+        self.assertEqual(validate({})['HAL_CAMERA_BACKEND'], 'sim')
+        self.assertEqual(validate({'HAL_CAMERA_BACKEND': 'fake'})['HAL_CAMERA_BACKEND'], 'fake')
+
+
 class TestVendorBoardConstructionGuard(unittest.TestCase):
     """Direct construction of vendor HALs cannot reach hardware from a SIM config (PR #98 review)."""
 
+    @pytest.mark.hardware_boundary  # R21: deliberate vendor-HAL construction
     def test_motor_constructor_refuses_sim_config(self):
         from hal.motor import HiwonderTurboPiMotorHAL, MotorCalibration, MotorSafetyError
         cfg = validate({})
@@ -308,6 +354,7 @@ class TestVendorBoardConstructionGuard(unittest.TestCase):
                 HiwonderTurboPiMotorHAL(calibration=MotorCalibration.from_config(cfg), config=cfg)
             build.assert_not_called()
 
+    @pytest.mark.hardware_boundary  # R21: deliberate vendor-HAL construction
     def test_head_constructor_refuses_sim_config_even_with_calibration(self):
         from hal.head import HeadCalibration, HeadPulseCalibration, HeadSafetyError, HiwonderTurboPiHeadHAL
         cfg = validate({})
@@ -319,6 +366,7 @@ class TestVendorBoardConstructionGuard(unittest.TestCase):
                 HiwonderTurboPiHeadHAL(config=cfg)
             build.assert_not_called()
 
+    @pytest.mark.fake_board_adapter  # R21: deliberate vendor-HAL construction
     def test_injected_test_board_still_allowed(self):
         from hal.motor import HiwonderTurboPiMotorHAL
 

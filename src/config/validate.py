@@ -226,6 +226,9 @@ def _contradictions(values: Dict[str, object], raw: Mapping[str, str], mode: str
     # Mode and backend must agree (ADR-0012).
     if mode == "SIM" and hardware_backends:
         out.append(Violation("E_CONTRADICTION", "JARVIS_MODE", f"SIM mode with hardware backend(s) {hardware_backends}"))
+    if mode == "SIM" and values.get("HAL_CAMERA_BACKEND") in ("auto", "opencv"):
+        # L1 has no hardware path: 'auto' would open a physical camera (PR #98 review).
+        out.append(Violation("E_CONTRADICTION", "HAL_CAMERA_BACKEND", "SIM mode with a physical camera backend; use sim or fake"))
     if mode in HARDWARE_MODES and values.get("HAL_MOTOR_BACKEND") == "sim":
         out.append(Violation("E_CONTRADICTION", "JARVIS_MODE", f"{mode} mode with the simulated motor backend"))
 

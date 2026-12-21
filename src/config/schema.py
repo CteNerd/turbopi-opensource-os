@@ -170,7 +170,7 @@ SCHEMA: Dict[str, KeySpec] = dict(
         _k("BATTERY_SIM_PROFILE", "enum", default="nominal",
            choices=("nominal", "slow_decay", "step_drop", "noisy_threshold", "dropout", "stuck")),
         # --- Sensors (non-actuating) ---
-        _k("HAL_CAMERA_BACKEND", "enum", default="auto", choices=("auto", "opencv", "sim", "fake")),
+        _k("HAL_CAMERA_BACKEND", "enum", default="sim", choices=("auto", "opencv", "sim", "fake")),
         _k("HAL_CAMERA_DEVICE", "int", default=-1, min=-1, max=63),
         _k("HAL_CAMERA_WIDTH", "int", default=640, min=16, max=4096),
         _k("HAL_CAMERA_HEIGHT", "int", default=480, min=16, max=4096),
