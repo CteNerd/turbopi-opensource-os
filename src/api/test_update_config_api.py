@@ -73,6 +73,41 @@ class TestUpdateConfigAPI(unittest.TestCase):
             except json.JSONDecodeError:
                 return exc.code, {}
 
+    def _file_mode(self, text):
+        """Run the in-process server against a JARVIS_CONFIG_FILE source (S1-2)."""
+        path = os.path.join(self._tmp_dir.name, 'jarvis.env')
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write(text)
+        patcher = patch.dict(os.environ, {'JARVIS_CONFIG_FILE': path})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return path
+
+    def test_update_config_refused_in_config_file_mode(self):
+        """POST /updates/config must not write env values that the file source ignores."""
+        self._file_mode('UI_PORT=8081\n')
+        os.environ['AUTO_UPDATE'] = 'false'
+        status, data = self._make_request(
+            '/updates/config', method='POST', data={'auto_update': True}, origin='http://localhost:8081')
+        self.assertEqual(status, 409)
+        self.assertEqual(data['error'], 'config_file_managed')
+        self.assertEqual(os.environ.get('AUTO_UPDATE'), 'false')
+
+    def test_estop_and_disarm_still_work_after_config_becomes_invalid(self):
+        """A bad edit to the config source must never block STOP/E-STOP (PR #98 review)."""
+        path = self._file_mode('UI_PORT=8081\n')
+        status, _ = self._make_request('/updates/config')
+        self.assertEqual(status, 200)  # seeds the last-known-good snapshot
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('UI_PORT=8081\nUI_PORT=8081\nNOT_A_KEY=1\n')  # duplicate + unknown
+        for endpoint in ('/control/estop', '/control/disarm'):
+            status, data = self._make_request(endpoint, method='POST', data={}, origin='http://localhost:8081')
+            self.assertNotEqual(status, 500, (endpoint, data))
+            self.assertNotEqual(status, 403, (endpoint, data))
+        status, health = self._make_request('/health')
+        self.assertEqual(status, 200)
+        self.assertIn('E_DUPLICATE', health['config_reload_error'])
+
     def test_get_update_config_defaults(self):
         status, data = self._make_request('/updates/config')
         self.assertEqual(status, 200)

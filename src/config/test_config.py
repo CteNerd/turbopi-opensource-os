@@ -272,5 +272,63 @@ class TestRuntimeWiring(unittest.TestCase):
                 ControlArbiter()
 
 
+    def test_active_config_keeps_last_known_good_on_failed_reload(self):
+        from config import active_config, reload_error
+        fd, path = tempfile.mkstemp(suffix='.env')
+        with os.fdopen(fd, 'w') as fh:
+            fh.write('LOG_LEVEL=INFO\n')
+        self.addCleanup(os.remove, path)
+        with patch.dict(os.environ, {'JARVIS_CONFIG_FILE': path}):
+            good = active_config()
+            self.assertIsNone(reload_error())
+            with open(path, 'w') as fh:
+                fh.write('LOG_LEVEL=INFO\nLOG_LEVEL=DEBUG\n')
+            self.assertIs(active_config(), good)  # never raises once a snapshot exists
+            self.assertIn('E_DUPLICATE', reload_error())
+            with open(path, 'w') as fh:
+                fh.write('LOG_LEVEL=DEBUG\n')
+            self.assertEqual(active_config()['LOG_LEVEL'], 'DEBUG')
+            self.assertIsNone(reload_error())
+
+    def test_updater_release_mirror_key_is_known(self):
+        cfg = validate({'GITHUB_RELEASES_URL': 'https://example.invalid/releases/latest'})
+        self.assertEqual(cfg['GITHUB_RELEASES_URL'], 'https://example.invalid/releases/latest')
+
+
+class TestVendorBoardConstructionGuard(unittest.TestCase):
+    """Direct construction of vendor HALs cannot reach hardware from a SIM config (PR #98 review)."""
+
+    def test_motor_constructor_refuses_sim_config(self):
+        from hal.motor import HiwonderTurboPiMotorHAL, MotorCalibration, MotorSafetyError
+        cfg = validate({})
+        with patch.object(HiwonderTurboPiMotorHAL, '_build_vendor_board') as build:
+            with self.assertRaises(MotorSafetyError):
+                HiwonderTurboPiMotorHAL(config=cfg)
+            with self.assertRaises(MotorSafetyError):
+                HiwonderTurboPiMotorHAL(calibration=MotorCalibration.from_config(cfg), config=cfg)
+            build.assert_not_called()
+
+    def test_head_constructor_refuses_sim_config_even_with_calibration(self):
+        from hal.head import HeadCalibration, HeadPulseCalibration, HeadSafetyError, HiwonderTurboPiHeadHAL
+        cfg = validate({})
+        with patch.object(HiwonderTurboPiHeadHAL, '_build_vendor_board') as build:
+            with self.assertRaises(HeadSafetyError):
+                HiwonderTurboPiHeadHAL(calibration=HeadCalibration.from_config(cfg),
+                                       pulse=HeadPulseCalibration.from_config(cfg))
+            with self.assertRaises(HeadSafetyError):
+                HiwonderTurboPiHeadHAL(config=cfg)
+            build.assert_not_called()
+
+    def test_injected_test_board_still_allowed(self):
+        from hal.motor import HiwonderTurboPiMotorHAL
+
+        class FakeBoard:
+            def set_motor_duty(self, values):
+                pass
+
+        hal = HiwonderTurboPiMotorHAL(board=FakeBoard(), config=validate({}))
+        self.assertIsInstance(hal.board, FakeBoard)
+
+
 if __name__ == '__main__':
     unittest.main()

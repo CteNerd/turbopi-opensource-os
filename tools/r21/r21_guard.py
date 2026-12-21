@@ -52,22 +52,62 @@ class VendorSDKBlocked(ImportError):
 _violations: list[str] = []
 
 
-def _check_path(path) -> None:
+def _to_str(path):
     try:
         p = os.fspath(path)
     except TypeError:
-        return
-    if not isinstance(p, str):
+        return None
+    if isinstance(p, bytes):
         try:
-            p = p.decode()
+            p = os.fsdecode(p)
         except Exception:
-            return
-    real = os.path.realpath(p) if p.startswith("/dev/") else p
-    if _DEVICE_RE.match(p) or _DEVICE_RE.match(real):
-        _violations.append(f"device open: {p}")
+            return None
+    return p if isinstance(p, str) else None
+
+
+def _base_dir(dir_fd) -> str:
+    """Directory a relative path is resolved against (``dir_fd`` or the cwd)."""
+    if dir_fd is not None:
+        try:
+            return os.readlink(f"/proc/self/fd/{dir_fd}")
+        except OSError:
+            pass
+    try:
+        return os.getcwd()
+    except OSError:
+        return "/"
+
+
+def _candidates(p: str, dir_fd=None) -> list:
+    """The literal, absolute and symlink-resolved forms of ``p``.
+
+    Relative paths (after ``chdir('/dev')`` or with ``dir_fd``) and symlinks
+    that point at device nodes must not escape the check (review on PR #97).
+    """
+    absolute = p if os.path.isabs(p) else os.path.join(_base_dir(dir_fd), p)
+    absolute = os.path.normpath(absolute)
+    try:
+        real = os.path.realpath(absolute)
+    except (OSError, ValueError):
+        real = absolute
+    return [p, absolute, real]
+
+
+def _record(entry: str) -> None:
+    _violations.append(entry)
+    _ledger_append(entry)
+
+
+def _check_path(path, dir_fd=None) -> None:
+    p = _to_str(path)
+    if p is None:
+        return
+    forms = _candidates(p, dir_fd)
+    if any(_DEVICE_RE.match(f) for f in forms):
+        _record(f"device open: {p}")
         raise HardwareAccessBlocked(f"[R21] hardware device access blocked in tests: {p}")
-    if _VENDOR_TREE_RE.match(p):
-        _violations.append(f"vendor tree read: {p}")
+    if any(_VENDOR_TREE_RE.match(f) for f in forms):
+        _record(f"vendor tree read: {p}")
         raise HardwareAccessBlocked(f"[R21] vendor install tree access blocked in tests: {p}")
 
 
@@ -83,20 +123,81 @@ def _guarded_open(file, *args, **kwargs):
 
 
 def _guarded_os_open(path, *args, **kwargs):
-    _check_path(path)
+    _check_path(path, kwargs.get("dir_fd"))
     return _real_os_open(path, *args, **kwargs)
+
+
+#: Native hardware libraries. They open devices from C, below the Python
+#: ``open`` hooks, so importing them is blocked outright under test.
+_HARDWARE_LIBS = ("serial", "smbus", "smbus2", "spidev", "RPi", "lgpio", "gpiod", "gpiozero", "pigpio")
+
+
+class _BlockedCapture:
+    """Replacement for ``cv2.VideoCapture``: camera hardware is never opened."""
+
+    def __init__(self, *args, **kwargs):
+        _record(f"camera capture init: cv2.VideoCapture{args!r}")
+        raise HardwareAccessBlocked("[R21] camera hardware initialization blocked in tests")
+
+
+def _patch_cv2(module) -> None:
+    if getattr(module, "VideoCapture", None) is not _BlockedCapture:
+        module.VideoCapture = _BlockedCapture
+
+
+class _CV2Loader(importlib.abc.Loader):
+    def __init__(self, inner):
+        self._inner = inner
+
+    def create_module(self, spec):
+        return self._inner.create_module(spec)
+
+    def exec_module(self, module):
+        self._inner.exec_module(module)
+        _patch_cv2(module)
 
 
 class _VendorSDKFinder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         top = fullname.split(".")[0]
         if top in _VENDOR_MODULES or fullname.endswith("ros_robot_controller_sdk"):
-            _violations.append(f"vendor SDK import: {fullname}")
+            _record(f"vendor SDK import: {fullname}")
             raise VendorSDKBlocked(f"[R21] vendor SDK import blocked in tests: {fullname}")
+        if top in _HARDWARE_LIBS:
+            _record(f"hardware library import: {fullname}")
+            raise VendorSDKBlocked(f"[R21] hardware library import blocked in tests: {fullname}")
+        if fullname == "cv2":
+            # Image processing stays available; only the capture boundary is replaced.
+            for finder in sys.meta_path:
+                if finder is self or not hasattr(finder, "find_spec"):
+                    continue
+                spec = finder.find_spec(fullname, path, target)
+                if spec is not None:
+                    if spec.loader is not None:
+                        spec.loader = _CV2Loader(spec.loader)
+                    return spec
         return None
 
 
 _FINDER = _VendorSDKFinder()
+
+
+# Child-process ledger: a guarded child appends each violation to a file named by
+# JARVIS_R21_LEDGER, so the parent test sees attempts that the child swallowed.
+LEDGER_ENV = "JARVIS_R21_LEDGER"
+_PARENT_PID_ENV = "JARVIS_R21_PARENT_PID"
+_ledger_offset = 0
+
+
+def _ledger_append(entry: str) -> None:
+    path = os.environ.get(LEDGER_ENV)
+    if not path or os.environ.get(_PARENT_PID_ENV) == str(os.getpid()):
+        return
+    try:
+        with _real_open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"child[{os.getpid()}] {entry}\n")
+    except OSError:
+        pass
 
 
 def _install_guard() -> None:
@@ -106,19 +207,46 @@ def _install_guard() -> None:
     os.open = _guarded_os_open
     if _FINDER not in sys.meta_path:
         sys.meta_path.insert(0, _FINDER)
-
-
-
+    if "cv2" in sys.modules:
+        _patch_cv2(sys.modules["cv2"])
 
 
 def install() -> None:
-    """Install the guard in the current process (idempotent)."""
+    """Install the guard in the current process (idempotent).
+
+    In the top-level (pytest) process this also creates the child ledger.
+    """
     _install_guard()
+    if not os.environ.get(LEDGER_ENV):
+        import tempfile
+
+        fd, path = tempfile.mkstemp(prefix="r21-ledger-", suffix=".log")
+        os.close(fd)
+        os.environ[LEDGER_ENV] = path
+        os.environ[_PARENT_PID_ENV] = str(os.getpid())
 
 
 def violations() -> list:
     """Mutable list of recorded blocked-access attempts in this process."""
     return _violations
+
+
+def pending() -> list:
+    """Return and consume every unconsumed attempt: this process's and its children's."""
+    global _ledger_offset
+    out = list(_violations)
+    del _violations[:]
+    path = os.environ.get(LEDGER_ENV)
+    if path and os.environ.get(_PARENT_PID_ENV) == str(os.getpid()):
+        try:
+            with _real_open(path, "r", encoding="utf-8") as fh:
+                fh.seek(_ledger_offset)
+                data = fh.read()
+                _ledger_offset = fh.tell()
+            out.extend(line for line in data.splitlines() if line)
+        except OSError:
+            pass
+    return out
 
 
 GUARD_DIR = os.path.dirname(os.path.abspath(__file__))
