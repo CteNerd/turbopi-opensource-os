@@ -9,6 +9,8 @@ import os
 import sys
 import tempfile
 import unittest
+
+import pytest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
@@ -298,6 +300,7 @@ class TestRuntimeWiring(unittest.TestCase):
 class TestVendorBoardConstructionGuard(unittest.TestCase):
     """Direct construction of vendor HALs cannot reach hardware from a SIM config (PR #98 review)."""
 
+    @pytest.mark.hardware_boundary  # R21: deliberate vendor-HAL construction
     def test_motor_constructor_refuses_sim_config(self):
         from hal.motor import HiwonderTurboPiMotorHAL, MotorCalibration, MotorSafetyError
         cfg = validate({})
@@ -308,6 +311,7 @@ class TestVendorBoardConstructionGuard(unittest.TestCase):
                 HiwonderTurboPiMotorHAL(calibration=MotorCalibration.from_config(cfg), config=cfg)
             build.assert_not_called()
 
+    @pytest.mark.hardware_boundary  # R21: deliberate vendor-HAL construction
     def test_head_constructor_refuses_sim_config_even_with_calibration(self):
         from hal.head import HeadCalibration, HeadPulseCalibration, HeadSafetyError, HiwonderTurboPiHeadHAL
         cfg = validate({})
@@ -319,6 +323,7 @@ class TestVendorBoardConstructionGuard(unittest.TestCase):
                 HiwonderTurboPiHeadHAL(config=cfg)
             build.assert_not_called()
 
+    @pytest.mark.fake_board_adapter  # R21: deliberate vendor-HAL construction
     def test_injected_test_board_still_allowed(self):
         from hal.motor import HiwonderTurboPiMotorHAL
 

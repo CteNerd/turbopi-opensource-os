@@ -146,16 +146,73 @@ def _patch_cv2(module) -> None:
         module.VideoCapture = _BlockedCapture
 
 
-class _CV2Loader(importlib.abc.Loader):
-    def __init__(self, inner):
-        self._inner = inner
+#: Marker substring for adapter tests that inject a fake board (exemptable).
+FAKE_BOARD_TAG = "(injected test board)"
+
+#: Non-sim HAL backends, by module file, guarded at construction (PR #97 review).
+_HAL_BACKENDS = {
+    "motor": ("HiwonderTurboPiMotorHAL",),
+    "head": ("HiwonderTurboPiHeadHAL",),
+    "camera": ("OpenCVCameraHAL",),
+}
+
+
+def _guard_hal_class(cls) -> None:
+    if getattr(cls, "_r21_guarded", False):
+        return
+    name = cls.__name__
+    if name == "OpenCVCameraHAL":
+        orig_open = cls.open
+
+        def open(self, *a, **kw):  # noqa: A001 - mirrors the HAL method name
+            _record(f"non-sim backend init: {name}.open")
+            raise HardwareAccessBlocked(f"[R21] {name}.open blocked in tests")
+
+        cls.open = open
+        cls._r21_orig_open = orig_open
+    else:
+        orig_init = cls.__init__
+
+        def __init__(self, *a, **kw):
+            board = kw["board"] if "board" in kw else (a[1] if len(a) > 1 else None)
+            if board is None:
+                _record(f"non-sim backend init: {name} (no injected board)")
+
+                def _blocked_board(*_a, **_kw):
+                    raise HardwareAccessBlocked(f"[R21] {name} vendor board construction blocked in tests")
+
+                # Instance attribute shadows the method: the HAL's own validation still
+                # runs first, but a real board can never be built (thread-safe, no class mutation).
+                self._build_vendor_board = _blocked_board
+            else:
+                _record(f"non-sim backend init: {name} {FAKE_BOARD_TAG}")
+            orig_init(self, *a, **kw)
+
+        cls.__init__ = __init__
+    cls._r21_guarded = True
+
+
+def _guard_hal_module(module) -> None:
+    f = getattr(module, "__file__", "") or ""
+    base = os.path.splitext(os.path.basename(f))[0]
+    if os.path.basename(os.path.dirname(f)) != "hal" or base not in _HAL_BACKENDS:
+        return
+    for cls_name in _HAL_BACKENDS[base]:
+        cls = getattr(module, cls_name, None)
+        if isinstance(cls, type):
+            _guard_hal_class(cls)
+
+
+class _PostExecLoader(importlib.abc.Loader):
+    def __init__(self, inner, hook):
+        self._inner, self._hook = inner, hook
 
     def create_module(self, spec):
         return self._inner.create_module(spec)
 
     def exec_module(self, module):
         self._inner.exec_module(module)
-        _patch_cv2(module)
+        self._hook(module)
 
 
 class _VendorSDKFinder(importlib.abc.MetaPathFinder):
@@ -167,15 +224,18 @@ class _VendorSDKFinder(importlib.abc.MetaPathFinder):
         if top in _HARDWARE_LIBS:
             _record(f"hardware library import: {fullname}")
             raise VendorSDKBlocked(f"[R21] hardware library import blocked in tests: {fullname}")
-        if fullname == "cv2":
-            # Image processing stays available; only the capture boundary is replaced.
+        leaf = fullname.rsplit(".", 1)[-1]
+        if fullname == "cv2" or leaf in _HAL_BACKENDS:
+            # cv2: image processing stays available; only the capture boundary is replaced.
+            # hal.motor/head/camera: non-sim backend classes are guarded after import.
+            hook = _patch_cv2 if fullname == "cv2" else _guard_hal_module
             for finder in sys.meta_path:
                 if finder is self or not hasattr(finder, "find_spec"):
                     continue
                 spec = finder.find_spec(fullname, path, target)
                 if spec is not None:
-                    if spec.loader is not None:
-                        spec.loader = _CV2Loader(spec.loader)
+                    if spec.loader is not None and hasattr(spec.loader, "exec_module"):
+                        spec.loader = _PostExecLoader(spec.loader, hook)
                     return spec
         return None
 
@@ -210,6 +270,14 @@ def _install_guard() -> None:
         sys.meta_path.insert(0, _FINDER)
     if "cv2" in sys.modules:
         _patch_cv2(sys.modules["cv2"])
+    for name, module in list(sys.modules.items()):
+        top = name.split(".")[0]
+        if top in _VENDOR_MODULES or top in _HARDWARE_LIBS or name.endswith("ros_robot_controller_sdk"):
+            # Preloaded before the guard: evict it so the next import hits the finder.
+            del sys.modules[name]
+            _record(f"preloaded blocked module evicted: {name}")
+        elif module is not None:
+            _guard_hal_module(module)
 
 
 def install() -> None:
