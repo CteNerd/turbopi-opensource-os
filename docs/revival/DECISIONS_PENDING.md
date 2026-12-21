@@ -45,13 +45,13 @@ Required remediation R01–R14: see [REVIEW_REMEDIATION_MATRIX.md](./REVIEW_REME
 | P16 | Lease bounds: board ≤ 200 ms, Core ≤ 500 ms | **Provisional** (R02) | E4, E7 |
 | P17 | Voice hardware and always-listening policy | Deferred to E8 | E8 |
 | P18 | Third-party ML licensing policy | Open. Explicit approval per component. | E8.3 |
-| P19 | GitHub commits, pushes, PRs and issues | **Conditionally lifted** (2026-12-22) for sanitized documentation PRs and tracking issues, after the publication checks. Code pushes and merges still need explicit owner approval. | Publication |
+| P19 | GitHub commits, pushes, PRs and issues | **Conditionally lifted** (2026-12-22) for sanitized documentation PRs and tracking issues, after the publication checks. Code pushes and merges still need explicit owner approval. The owner approved pushing the S1-1..S1-3 branches as stacked, unmerged PRs #97–#99 (2026-12-21). | Publication |
 | P20 | The two historical stashes on `copilot/hal-module` | **Preserve untouched** | — |
 | P21 | E1.5 vendor containment on RECOVERY | **Hold** (R18) | E1.5, L2 |
 | P22 | Docker extraction environment | **Approved and done**. E1.4 complete and accepted. | — |
 | P23 | Live motor-channel configuration changes on RECOVERY | **Deferred** | — |
 | P24 | Battery protection | **Retained requirement.** Battery protection is not removed or weakened without verified physical protection. Simulation never satisfies this (R18). | E1.5, L2 |
-| P25 | Conservative compiled motor ceilings | **Approved as an architectural requirement.** No operational value is approved. | E6.1, L3 |
+| P25 | Conservative compiled motor ceilings | **Approved as an architectural requirement.** No operational value is approved. The synthetic SIM values in S1-2/S1-3 (#98, #99) are **accepted for simulation testing only** (2026-12-21): SIM ceilings duty 100, 2.0 m/s, 6.0 rad/s; lease and deadman maximum 500 ms; synthetic battery thresholds. They are **not authorized hardware operating values**. The BENCH, NORMAL and AUTONOMY ceilings stay unset, so every hardware-mode config is rejected. | E6.1, L3 |
 | P26 | Private storage split (FileVault home folder for docs, encrypted volume for extraction output) | **Approved.** Encryption and permissions are verified locally. | — |
 | P27 | Git history containing earlier unit/vendor-derived text | **Preserve history.** No rewriting, no force-push, no stash changes. The working copy is sanitized (R20). | — |
 | P28 | Python 3.11 test environment | **Approved:** an isolated Python 3.11 Docker environment only; no unrelated installs | S1-1 |
