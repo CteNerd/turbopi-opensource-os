@@ -479,6 +479,42 @@ class TestSimProfileHeadroom(unittest.TestCase):
         self.assertEqual(arbiter.arm()['status'], 'blocked')
 
 
+class TestPolicyPerBufferedSample(unittest.TestCase):
+    """LOW confirmed inside a drained buffer must disarm even if later samples recover (PR #99 review)."""
+
+    class BufferedSource:
+        def __init__(self):
+            self.queue = []
+
+        def poll(self, now_ms):
+            due = [s for s in self.queue if s[0] <= now_ms]
+            self.queue = [s for s in self.queue if s[0] > now_ms]
+            return due
+
+    def test_low_then_recovery_inside_one_poll_still_disarms(self):
+        clock = FakeClock()
+        cfg = validate({})
+        thr = BatteryThresholds.from_config(cfg)
+        src = self.BufferedSource()
+        t0 = clock.ms
+        src.queue = [(t0 - 300 + 100 * i, 3600 + (i % 3) - 1) for i in range(3)]  # primes OK
+        arbiter = ControlArbiter(motor_hal=SimulatedMotorHAL(), config=cfg,
+                                 battery_monitor=BatteryMonitor(thr, clock=clock), battery_source=src)
+        self.assertEqual(arbiter.arm()['status'], 'armed')
+        arbiter.apply_drive(0.2, 0.0)
+        # Buffer: 3 LOW samples (confirms LOW), then 3 samples above low + hysteresis (back to WARN).
+        levels = [1500, 1501, 1500, 2300, 2301, 2300]
+        src.queue = [(t0 + 100 * (i + 1), mv) for i, mv in enumerate(levels)]
+        for _ in range(len(levels)):
+            clock.advance_ms(100)
+            arbiter.heartbeat()  # keeps the deadman fresh; does not poll the battery
+        arbiter.check_safety()  # one poll drains the whole buffer
+        state = arbiter.get_state()
+        self.assertFalse(state.armed)
+        self.assertEqual((state.linear_mps, state.angular_rps), (0.0, 0.0))
+        self.assertIn(('battery_low_disarm', 'LOW'), arbiter.battery_events)
+
+
 class TestHealthEndpointBlock(unittest.TestCase):
     def test_health_includes_battery(self):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'api'))

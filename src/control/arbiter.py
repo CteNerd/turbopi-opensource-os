@@ -113,14 +113,24 @@ class ControlArbiter:
         self.battery_events = []
 
     def _poll_battery(self) -> None:
-        """Feed due telemetry, detect staleness and apply the battery policy."""
+        """Feed due telemetry, detect staleness and apply the battery policy.
+
+        The policy is applied after *every* buffered sample, with the armed state
+        refreshed each time, so a LOW or latched condition confirmed inside a
+        drained buffer zeroes and disarms even if later samples recover (PR #99 review).
+        """
         now = self.battery.now_ms()
-        armed = self.motor_hal.get_state().armed
         if self.battery_source is not None:
             for t_ms, mv in self.battery_source.poll(now):
+                armed = self.motor_hal.get_state().armed
                 # Staleness is checked at each sample's timestamp before it is used.
                 self.battery.on_sample(mv, t_ms, armed=armed)
-        self.battery.tick(armed, now)
+                self._apply_battery_policy()
+        self.battery.tick(self.motor_hal.get_state().armed, now)
+        self._apply_battery_policy()
+
+    def _apply_battery_policy(self) -> None:
+        armed = self.motor_hal.get_state().armed
         action = self.battery.required_action(armed)
         self.battery_alarm = action == BatteryAction.ALARM
         if action == BatteryAction.FAULT and armed:
