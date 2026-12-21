@@ -14,6 +14,8 @@ import importlib.abc
 import io
 import os
 import re
+import shlex
+import subprocess
 import sys
 
 # --------------------------------------------------------------------------
@@ -39,6 +41,10 @@ _VENDOR_MODULES = ("HiwonderSDK", "ros_robot_controller_sdk", "hiwonder")
 
 class HardwareAccessBlocked(PermissionError):
     """Raised when a test tries to reach hardware (R21)."""
+
+
+class SystemCommandBlocked(PermissionError):
+    """Raised when a test tries to run a power, privilege or service-changing command (R21)."""
 
 
 class VendorSDKBlocked(ImportError):
@@ -225,6 +231,22 @@ class _VendorSDKFinder(importlib.abc.MetaPathFinder):
             _record(f"hardware library import: {fullname}")
             raise VendorSDKBlocked(f"[R21] hardware library import blocked in tests: {fullname}")
         leaf = fullname.rsplit(".", 1)[-1]
+        if not (fullname == "cv2" or leaf in _HAL_BACKENDS):
+            # Source imports bypass the open() hooks: check where the module would
+            # load from, and refuse anything inside the vendor install tree.
+            for finder in sys.meta_path:
+                if finder is self or not hasattr(finder, "find_spec"):
+                    continue
+                try:
+                    spec = finder.find_spec(fullname, path, target)
+                except (ImportError, AttributeError, ValueError):
+                    continue
+                if spec is not None:
+                    if _origin_in_vendor_tree(spec):
+                        _record(f"vendor tree import: {fullname} from {spec.origin}")
+                        raise VendorSDKBlocked(f"[R21] import from the vendor install tree blocked in tests: {fullname}")
+                    break
+            return None
         if fullname == "cv2" or leaf in _HAL_BACKENDS:
             # cv2: image processing stays available; only the capture boundary is replaced.
             # hal.motor/head/camera: non-sim backend classes are guarded after import.
@@ -261,11 +283,75 @@ def _ledger_append(entry: str) -> None:
         pass
 
 
+#: Commands a test must never execute, even by accident (e.g. a background worker
+#: outliving its mock): power, privilege escalation and init control (PR #97 review).
+_BLOCKED_COMMANDS = {"reboot", "shutdown", "poweroff", "halt", "init", "telinit", "sudo", "doas", "su", "pkexec"}
+#: systemctl verbs that only read state; every other verb (restart, stop, ...) is blocked.
+_SYSTEMCTL_READONLY = {"is-active", "is-enabled", "is-failed", "status", "show", "list-units", "list-unit-files", "cat"}
+
+
+def _command_tokens(args) -> list:
+    if isinstance(args, (str, bytes)):
+        s = os.fsdecode(args)
+        try:
+            return shlex.split(s, posix=True)
+        except ValueError:
+            return s.split()
+    try:
+        return [os.fsdecode(a) if isinstance(a, (str, bytes, os.PathLike)) else str(a) for a in args]
+    except TypeError:
+        return [str(args)]
+
+
+def _check_command(args, executable=None) -> None:
+    tokens = _command_tokens(args)
+    if executable:
+        tokens = [os.fsdecode(executable)] + tokens
+    # Shell strings may chain commands; check every token (conservative).
+    names = [os.path.basename(tok) for tok in tokens]
+    for i, name in enumerate(names):
+        if name in _BLOCKED_COMMANDS:
+            _record(f"system command: {' '.join(tokens)[:200]}")
+            raise SystemCommandBlocked(f"[R21] system command blocked in tests: {name}")
+        if name == "systemctl":
+            verb = next((n for n in names[i + 1:] if not n.startswith("-")), "")
+            if verb not in _SYSTEMCTL_READONLY:
+                _record(f"system command: {' '.join(tokens)[:200]}")
+                raise SystemCommandBlocked(f"[R21] systemctl {verb or '(no verb)'} blocked in tests")
+
+
+_real_execute_child = subprocess.Popen._execute_child
+_real_os_system = os.system
+
+
+def _guarded_execute_child(self, args, executable, *rest, **kwargs):
+    _check_command(args, executable)
+    return _real_execute_child(self, args, executable, *rest, **kwargs)
+
+
+def _guarded_os_system(command):
+    _check_command(command)
+    return _real_os_system(command)
+
+
+def _origin_in_vendor_tree(spec) -> bool:
+    locations = [spec.origin] if spec.origin else []
+    locations += list(spec.submodule_search_locations or [])
+    for loc in locations:
+        if not isinstance(loc, str) or loc in ("built-in", "frozen"):
+            continue
+        if any(_VENDOR_TREE_RE.match(f) for f in _candidates(loc)):
+            return True
+    return False
+
+
 def _install_guard() -> None:
     os.environ.update(SIM_BACKEND_ENV)
     builtins.open = _guarded_open
     io.open = _guarded_open
     os.open = _guarded_os_open
+    subprocess.Popen._execute_child = _guarded_execute_child
+    os.system = _guarded_os_system
     if _FINDER not in sys.meta_path:
         sys.meta_path.insert(0, _FINDER)
     if "cv2" in sys.modules:
