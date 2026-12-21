@@ -37,7 +37,7 @@ except Exception as exc:
 
 # Add control/HAL imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from config import ConfigError, active_config, config_file_mode, get_config, reload_error
+from config import ConfigError, active_config, config_file_mode, get_config, reload_error, startup_config
 from control import ControlArbiter, ControlWebSocketBridge, FollowBehavior, TargetObservation
 from hal import CameraError, FakeCameraHAL, OpenCVCameraHAL
 
@@ -925,7 +925,7 @@ class APIHandler(BaseHTTPRequestHandler):
         if not request_host:
             return None
 
-        ui_port = _cfg('UI_PORT')
+        ui_port = startup_config()['UI_PORT']  # restart-required; same as the WS guard
         if parsed_origin.port != ui_port:
             return None
 
@@ -953,7 +953,7 @@ class APIHandler(BaseHTTPRequestHandler):
             return False
 
         # Check that the request is from the UI port
-        ui_port = _cfg('UI_PORT')
+        ui_port = startup_config()['UI_PORT']  # restart-required; same as the WS guard
         if parsed_header.port != ui_port:
             self._send_json_response(403, {
                 'error': 'forbidden',

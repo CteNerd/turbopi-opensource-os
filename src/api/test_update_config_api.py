@@ -112,6 +112,21 @@ class TestUpdateConfigAPI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('E_DUPLICATE', health['config_reload_error'])
 
+    def test_origin_port_fixed_at_startup_after_valid_edit(self):
+        """A valid UI_PORT edit must not split the HTTP and WS origin guards (PR #98 review)."""
+        import config.runtime as runtime
+        from config import validate
+        path = self._file_mode('UI_PORT=8081\n')
+        snapshot_patch = patch.dict(runtime._active, {'startup': validate({'UI_PORT': '8081'})})
+        snapshot_patch.start()
+        self.addCleanup(snapshot_patch.stop)
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('UI_PORT=9999\n')
+        status, data = self._make_request('/control/estop', method='POST', data={}, origin='http://localhost:8081')
+        self.assertNotEqual(status, 403, data)
+        status, _ = self._make_request('/control/estop', method='POST', data={}, origin='http://localhost:9999')
+        self.assertEqual(status, 403)
+
     def test_get_update_config_defaults(self):
         status, data = self._make_request('/updates/config')
         self.assertEqual(status, 200)

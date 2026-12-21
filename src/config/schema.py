@@ -149,7 +149,7 @@ SCHEMA: Dict[str, KeySpec] = dict(
         _safety_int("HAL_HEAD_TILT_PULSE_CENTER", 1500, lo=500, hi=2500),
         _safety_float("HAL_HEAD_MOVE_TIME_S", 0.05, lo=0.01, hi=2.0),
         # --- Sensors (non-actuating) ---
-        _k("HAL_CAMERA_BACKEND", "enum", default="auto", choices=("auto", "opencv", "sim", "fake")),
+        _k("HAL_CAMERA_BACKEND", "enum", default="sim", choices=("auto", "opencv", "sim", "fake")),
         _k("HAL_CAMERA_DEVICE", "int", default=-1, min=-1, max=63),
         _k("HAL_CAMERA_WIDTH", "int", default=640, min=16, max=4096),
         _k("HAL_CAMERA_HEIGHT", "int", default=480, min=16, max=4096),

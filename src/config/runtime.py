@@ -20,7 +20,7 @@ import os
 import threading
 from typing import Mapping, Optional
 
-from config.envfile import parse_env_text
+from config.envfile import Violation, parse_env_text
 from config.validate import ConfigError, RuntimeConfig, validate
 
 CONFIG_FILE_ENV = "JARVIS_CONFIG_FILE"
@@ -28,8 +28,12 @@ CONFIG_FILE_ENV = "JARVIS_CONFIG_FILE"
 
 def load_file(path: str) -> RuntimeConfig:
     """Parse and validate an env file. Raises ConfigError on any violation."""
-    with open(path, encoding="utf-8") as fh:
-        text = fh.read()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except UnicodeDecodeError:
+        # Sanitized: never echo the undecodable bytes (PR #98 review).
+        raise ConfigError([Violation("E_MALFORMED", "", "file is not valid UTF-8")], path) from None
     return load_text(text, source=path)
 
 
@@ -57,7 +61,7 @@ def get_config() -> RuntimeConfig:
 
 
 _active_lock = threading.Lock()
-_active = {"fingerprint": None, "config": None, "error": None}
+_active = {"fingerprint": None, "config": None, "error": None, "startup": None}
 
 
 def _fingerprint():
@@ -84,14 +88,24 @@ def active_config() -> RuntimeConfig:
             return _active["config"]
         try:
             cfg = get_config()
-        except (ConfigError, OSError) as exc:
+        except (ConfigError, OSError, ValueError) as exc:
             _active["fingerprint"] = fp
             _active["error"] = str(exc)
             if _active["config"] is None:
                 raise
             return _active["config"]
         _active.update(fingerprint=fp, config=cfg, error=None)
+        if _active["startup"] is None:
+            _active["startup"] = cfg
         return cfg
+
+
+def startup_config() -> RuntimeConfig:
+    """The first valid snapshot of this process. Keys whose change needs a restart
+    (listening ports, origin policy) are read from here, so every guard agrees."""
+    if _active["startup"] is None:
+        active_config()
+    return _active["startup"]
 
 
 def reload_error() -> Optional[str]:
