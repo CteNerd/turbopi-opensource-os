@@ -227,6 +227,15 @@ class TestHarnessAccounting(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any(v.startswith('child[') and '/dev/ttyAMA0' in v for v in r21_guard.pending()))
 
+    def test_child_with_inherited_env_is_guarded_and_reports(self):
+        """A child started with a plain copy of the environment is guarded too (PR #97 review)."""
+        r21_guard.pending()
+        result = subprocess.run(
+            [sys.executable, '-c', "try:\n    open('/dev/i2c-1','rb')\nexcept Exception:\n    pass\n"],
+            env=dict(os.environ), capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(v.startswith('child[') and '/dev/i2c-1' in v for v in r21_guard.pending()))
+
     def test_child_with_explicit_base_env_still_reports(self):
         r21_guard.pending()
         result = subprocess.run(
