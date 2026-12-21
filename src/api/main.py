@@ -501,7 +501,20 @@ def build_health_snapshot() -> Dict[str, object]:
         'memory': _memory_usage(),
         'disk': _disk_usage('/'),
         'services': _cached_service_states(),
+        'battery': _battery_health(),
     }
+
+
+def _battery_health() -> Dict[str, object]:
+    """Battery block for /health (S1-3). Simulated in SIM; never physical protection."""
+    arbiter = APIHandler._control_arbiter
+    if arbiter is None:
+        return {'state': 'UNKNOWN', 'reason': 'control_not_started', 'physical_protection_verified': False}
+    try:
+        return arbiter.get_state().battery
+    except Exception:
+        logging.exception('Battery health snapshot failed')
+        return {'state': 'UNKNOWN', 'reason': 'snapshot_failed', 'physical_protection_verified': False}
 
 
 def build_diagnostics_bundle() -> bytes:
@@ -1025,6 +1038,8 @@ class APIHandler(BaseHTTPRequestHandler):
             self.handle_control_estop()
         elif self.path == '/control/estop/reset':
             self.handle_control_estop_reset()
+        elif self.path == '/control/battery/clear':
+            self.handle_control_battery_clear()
         elif self.path == '/control/head':
             self.handle_control_head()
         elif self.path == '/control/follow/start':
@@ -1334,6 +1349,13 @@ class APIHandler(BaseHTTPRequestHandler):
             return
         arbiter = self.get_control_arbiter()
         self._send_json_response(200, arbiter.clear_estop())
+
+    def handle_control_battery_clear(self):
+        """Handle POST /control/battery/clear: operator clear of a latched battery fault."""
+        if not self._require_ui_origin():
+            return
+        result = self.get_control_arbiter().clear_battery_fault()
+        self._send_json_response(200 if result.get('status') == 'cleared' else 409, result)
 
     def handle_control_state(self):
         """Handle GET /control/state endpoint."""

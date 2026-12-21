@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from config import get_config
+from control.battery import BatteryAction, BatteryMonitor, BatteryThresholds, SimulatedBatterySource
 from control.behavior import BehaviorCommand
 from hal.head import HeadPosition, HeadSafetyError, create_head_hal_from_env
 from hal.motor import MotorSafetyError, VelocityCommand, create_motor_hal_from_env
@@ -44,6 +45,8 @@ class ControlState:
     head_tilt_min_deg: float
     head_tilt_max_deg: float
     head_backend: str
+    battery: Optional[Dict[str, object]] = None
+    battery_alarm: bool = False
 
     def to_dict(self) -> Dict[str, object]:
         """Serialize to JSON-friendly dictionary."""
@@ -68,13 +71,15 @@ class ControlState:
             'head_tilt_min_deg': self.head_tilt_min_deg,
             'head_tilt_max_deg': self.head_tilt_max_deg,
             'head_backend': self.head_backend,
+            'battery': self.battery,
+            'battery_alarm': self.battery_alarm,
         }
 
 
 class ControlArbiter:
     """Arbiter that enforces safety before forwarding commands to motor HAL."""
 
-    def __init__(self, motor_hal=None, head_hal=None, config=None):
+    def __init__(self, motor_hal=None, head_hal=None, config=None, battery_monitor=None, battery_source=None):
         # All limits come from the validated runtime config (S1-2); no literals.
         # An invalid configuration raises ConfigError (E_CONFIG) before any HAL exists.
         self.config = config or get_config()
@@ -91,9 +96,52 @@ class ControlArbiter:
         self.last_linear = 0.0
         self.last_angular = 0.0
         self.autonomy_command: Optional[BehaviorCommand] = None
+        # Battery monitor (S1-3). SIM backends get simulated telemetry; any other
+        # backend has no telemetry source yet (E4), so the monitor stays UNKNOWN
+        # and arming is refused. NOT verified physical protection (R18).
+        thresholds = BatteryThresholds.from_config(self.config)
+        self.battery = battery_monitor or BatteryMonitor(thresholds)
+        if battery_source is None and thresholds is not None and self.motor_hal.backend_name() == 'sim':
+            battery_source = SimulatedBatterySource(thresholds, profile=self.config['BATTERY_SIM_PROFILE'])
+        self.battery_source = battery_source
+        self.battery_alarm = False
+        self.battery_events = []
+
+    def _poll_battery(self) -> None:
+        """Feed due telemetry, detect staleness and apply the battery policy."""
+        now = self.battery.now_ms()
+        if self.battery_source is not None:
+            for t_ms, mv in self.battery_source.poll(now):
+                self.battery.on_sample(mv, t_ms)
+        armed = self.motor_hal.get_state().armed
+        self.battery.tick(armed, now)
+        action = self.battery.required_action(armed)
+        self.battery_alarm = action == BatteryAction.ALARM
+        if action == BatteryAction.FAULT and armed:
+            self._zero_and_disarm()
+            self.battery_events.append(('battery_fault', self.battery.state.value))
+            logger.error('Battery %s: zero output, latched FAULT', self.battery.state.value)
+        elif action == BatteryAction.DISARM:
+            self._zero_and_disarm()
+            self.battery_events.append(('battery_low_disarm', self.battery.state.value))
+            logger.warning('Battery LOW while armed: zero output, DISARMED')
+
+    def _zero_and_disarm(self) -> None:
+        try:
+            self.motor_hal.stop()
+        except MotorSafetyError as exc:
+            logger.error('Motor stop failed: %s', exc)
+        self.disarm()
+
+    def clear_battery_fault(self) -> Dict[str, object]:
+        """Operator clear of a latched battery fault (needs the dwell to have elapsed)."""
+        self._poll_battery()
+        ok, reason = self.battery.clear_fault()
+        return {'status': 'cleared' if ok else 'blocked', 'message': reason}
 
     def get_state(self) -> ControlState:
         """Return current control state for API/UI status updates."""
+        self._poll_battery()
         current_mode = 'disabled'
         active_behavior = None
         if self.motor_hal.get_state().armed:
@@ -124,12 +172,18 @@ class ControlArbiter:
             head_tilt_min_deg=self.head_hal.calibration.tilt_min_deg,
             head_tilt_max_deg=self.head_hal.calibration.tilt_max_deg,
             head_backend=self.head_hal.backend_name(),
+            battery=self.battery.snapshot(),
+            battery_alarm=self.battery_alarm,
         )
 
     def arm(self) -> Dict[str, object]:
         """Arm control path unless E-Stop is latched."""
         if self.estop_latched:
             return {'status': 'blocked', 'message': 'Cannot arm while E-Stop is latched'}
+        self._poll_battery()
+        permitted, reason = self.battery.arm_permitted()
+        if not permitted:
+            return {'status': 'blocked', 'message': f'Cannot arm: {reason}'}
 
         self.motor_hal.arm()
         self.deadman_triggered = False
@@ -175,6 +229,7 @@ class ControlArbiter:
 
     def apply_drive(self, linear_mps: float, angular_rps: float) -> Dict[str, object]:
         """Validate and route manual drive command through motor HAL."""
+        self._poll_battery()
         self._enforce_deadman()
         if self.estop_latched:
             return {'status': 'blocked', 'message': 'E-Stop is latched'}
@@ -201,6 +256,7 @@ class ControlArbiter:
 
     def apply_autonomy(self, command: BehaviorCommand) -> Dict[str, object]:
         """Apply autonomous behavior command unless manual control has priority."""
+        self._poll_battery()
         self._enforce_deadman()
         self.heartbeat()
         if self.estop_latched:
@@ -281,7 +337,8 @@ class ControlArbiter:
         return self.stop()
 
     def check_safety(self) -> None:
-        """Public hook for timers/loops to enforce deadman timeout."""
+        """Public hook for timers/loops: battery policy, then deadman timeout."""
+        self._poll_battery()
         self._enforce_deadman()
 
     def _enforce_deadman(self) -> None:
