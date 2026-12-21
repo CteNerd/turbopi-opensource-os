@@ -54,6 +54,16 @@ def _api_env():
     return env, port
 
 
+def _stop(proc):
+    """Terminate and reap a child server, killing it if it ignores SIGTERM."""
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
 def test_updates_check_endpoint():
     """Test the /updates/check endpoint"""
     print("Testing /updates/check endpoint...")
@@ -70,9 +80,8 @@ def test_updates_check_endpoint():
         stderr=subprocess.DEVNULL
     )
     
-    _wait_for_port(port, api_process)
-    
     try:
+        _wait_for_port(port, api_process)
         # Make request to /updates/check
         conn = http.client.HTTPConnection('localhost', port, timeout=5)
         conn.request('GET', '/updates/check')
@@ -90,8 +99,7 @@ def test_updates_check_endpoint():
         
     finally:
         # Stop API server
-        api_process.terminate()
-        api_process.wait(timeout=5)
+        _stop(api_process)
 
 
 def test_updates_apply_endpoint():
@@ -115,9 +123,8 @@ def test_updates_apply_endpoint():
             stderr=subprocess.DEVNULL
         )
         
-        _wait_for_port(port, api_process)
-        
         try:
+            _wait_for_port(port, api_process)
             # Make POST request to /updates/apply
             conn = http.client.HTTPConnection('localhost', port, timeout=5)
             conn.request('POST', '/updates/apply', headers={'Origin': 'http://localhost:8081'})
@@ -159,8 +166,7 @@ def test_updates_apply_endpoint():
             
         finally:
             # Stop API server
-            api_process.terminate()
-            api_process.wait(timeout=5)
+            _stop(api_process)
     
     finally:
         # Clean up temp directory
