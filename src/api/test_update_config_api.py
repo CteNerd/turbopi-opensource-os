@@ -96,6 +96,10 @@ class TestUpdateConfigAPI(unittest.TestCase):
     def test_estop_and_disarm_still_work_after_config_becomes_invalid(self):
         """A bad edit to the config source must never block STOP/E-STOP (PR #98 review)."""
         path = self._file_mode('UI_PORT=8081\n')
+        # No arbiter yet: it is created lazily by the first control request below.
+        arbiter_patch = patch.object(APIHandler, '_control_arbiter', None)
+        arbiter_patch.start()
+        self.addCleanup(arbiter_patch.stop)
         status, _ = self._make_request('/updates/config')
         self.assertEqual(status, 200)  # seeds the last-known-good snapshot
         with open(path, 'w', encoding='utf-8') as handle:
