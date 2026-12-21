@@ -68,10 +68,13 @@ def _r21_simulation_isolation(request):
     Attempts are consumed from the guard's ledger, which also holds attempts made
     by guarded child processes. Attempts recorded *between* tests (collection,
     module/class setup such as ``setUpClass``, earlier teardown) fail the next
-    test unless it is a boundary test; anything left at session end fails the run.
+    test, even a boundary test; collection-time attempts and anything left at
+    session end fail the run.
     """
     earlier = r21_guard.pending()
-    if earlier and not _is_boundary(request.node):
+    if earlier:
+        # Not attributable to this test, so even a hardware_boundary test fails here.
+        _unattributed.extend(earlier)
         pytest.fail(
             "[R21] simulation isolation violated outside a test body "
             "(collection, fixture or class setup):\n  " + "\n  ".join(earlier),
@@ -91,8 +94,20 @@ def _r21_simulation_isolation(request):
         pytest.fail("[R21] simulation isolation violated:\n  " + "\n  ".join(attempts), pytrace=False)
 
 
+_unattributed: list = []
+
+
+def pytest_collection_finish(session):
+    """Attempts made while importing test modules are checked before any test runs,
+    so a boundary test running first cannot consume them."""
+    found = r21_guard.pending()
+    if found:
+        _unattributed.extend(found)
+        sys.stderr.write("\n[R21] simulation isolation violated during collection:\n  " + "\n  ".join(found) + "\n")
+
+
 def pytest_sessionfinish(session, exitstatus):
-    leftover = r21_guard.pending()
+    leftover = _unattributed + r21_guard.pending()
     if leftover:
         sys.stderr.write("\n[R21] unattributed simulation isolation violations:\n  " + "\n  ".join(leftover) + "\n")
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
