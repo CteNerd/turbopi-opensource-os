@@ -18,6 +18,19 @@ logger = logging.getLogger(__name__)
 class HeadSafetyError(Exception):
     """Raised when a camera head operation violates safety constraints."""
 
+def _require_vendor_hardware_config(cfg) -> None:
+    """A real vendor board is only built from a validated hardware-mode config
+    that selects the vendor backend (PR #98 review). SIM configs, synthetic
+    calibration and caller-supplied calibration objects never reach hardware."""
+    from config.schema import HARDWARE_MODES
+
+    if cfg is None or cfg['HAL_HEAD_BACKEND'] != 'vendor' or cfg.mode not in HARDWARE_MODES:
+        raise HeadSafetyError(
+            'E_CONFIG: a real vendor board requires a validated hardware-mode configuration '
+            'with HAL_HEAD_BACKEND=vendor; use the simulated backend or inject a test board'
+        )
+
+
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
     """Clamp a numeric value to an inclusive range."""
@@ -167,9 +180,11 @@ class HiwonderTurboPiHeadHAL(BaseHeadHAL):
     """Vendor-backed camera head HAL using Hiwonder PWM servo controls."""
 
     def __init__(self, calibration: Optional[HeadCalibration] = None, board=None, pulse: Optional[HeadPulseCalibration] = None, config=None):
-        cfg = config if (calibration is None or pulse is None) and config is not None else None
-        if calibration is None or pulse is None:
-            cfg = cfg or get_config()
+        cfg = config
+        if cfg is None and (board is None or calibration is None or pulse is None):
+            cfg = get_config()
+        if board is None:
+            _require_vendor_hardware_config(cfg)
         super().__init__(calibration=calibration or HeadCalibration.from_config(cfg))
         self.pulse = pulse or HeadPulseCalibration.from_config(cfg)
         self.board = board or self._build_vendor_board()

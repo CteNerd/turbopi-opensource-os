@@ -37,7 +37,7 @@ except Exception as exc:
 
 # Add control/HAL imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from config import ConfigError, get_config
+from config import ConfigError, active_config, config_file_mode, get_config, reload_error
 from control import ControlArbiter, ControlWebSocketBridge, FollowBehavior, TargetObservation
 from hal import CameraError, FakeCameraHAL, OpenCVCameraHAL
 
@@ -110,12 +110,13 @@ def is_valid_control_ws_origin(origin: Optional[str], host_header: Optional[str]
 
 
 def _cfg(key: str):
-    """Read one key from the validated runtime config (S1-2).
+    """Read one key from the active validated runtime config (S1-2).
 
-    Validates on every call so runtime changes (for example /update/config) are
-    seen; an invalid configuration raises ConfigError (E_CONFIG).
+    Uses the last-known-good snapshot: source changes are re-validated, but a
+    failed reload keeps the previous snapshot (reported in /health) rather than
+    raising, so STOP, E-STOP and disarm requests are never blocked by a bad edit.
     """
-    return get_config()[key]
+    return active_config()[key]
 
 
 #: Fallback version when neither the release symlink nor VERSION is available.
@@ -501,6 +502,8 @@ def build_health_snapshot() -> Dict[str, object]:
         'memory': _memory_usage(),
         'disk': _disk_usage('/'),
         'services': _cached_service_states(),
+        # S1-2: a failed config reload keeps the last-known-good snapshot active.
+        'config_reload_error': reload_error(),
     }
 
 
@@ -1268,12 +1271,38 @@ class APIHandler(BaseHTTPRequestHandler):
                     return
                 schedule_value = schedule
 
+            if config_file_mode():
+                # The active source is JARVIS_CONFIG_FILE: env writes would be ignored and a
+                # second file would diverge. Edit and validate that file instead (S1-2).
+                self._send_json_response(409, {
+                    'error': 'config_file_managed',
+                    'message': 'Configuration is managed by JARVIS_CONFIG_FILE; '
+                               'edit it and run python -m config.check',
+                })
+                return
+
+            env_updates = {}
             if auto_update_value is not None:
-                os.environ['AUTO_UPDATE'] = 'true' if auto_update_value else 'false'
+                env_updates['AUTO_UPDATE'] = 'true' if auto_update_value else 'false'
             if channel_value is not None:
-                os.environ['AUTO_UPDATE_CHANNEL'] = channel_value
+                env_updates['AUTO_UPDATE_CHANNEL'] = channel_value
             if schedule_value is not None:
-                os.environ['AUTO_UPDATE_SCHEDULE_UTC'] = schedule_value
+                env_updates['AUTO_UPDATE_SCHEDULE_UTC'] = schedule_value
+            previous = {k: os.environ.get(k) for k in env_updates}
+            os.environ.update(env_updates)
+            try:
+                get_config()  # the candidate runtime config must validate before it is applied
+            except ConfigError as exc:
+                for k, v in previous.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+                self._send_json_response(400, {
+                    'error': 'invalid_config',
+                    'message': f'Rejected: {exc}',
+                })
+                return
 
             persisted = persist_update_config(
                 auto_update=auto_update_value,
@@ -2032,7 +2061,7 @@ def main():
     # S1-2: validate the whole runtime configuration before anything starts.
     # On any violation: log the rule codes and keys (never secret values), exit EX_CONFIG.
     try:
-        cfg = get_config()
+        cfg = active_config()  # seeds the last-known-good snapshot
     except ConfigError as exc:
         logging.basicConfig(level=logging.INFO, stream=sys.stdout)
         logging.critical('%s', exc)

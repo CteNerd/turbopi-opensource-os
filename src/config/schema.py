@@ -49,7 +49,7 @@ REMOVED_KEYS: Dict[str, str] = {
 #: with one of these prefixes is rejected (catches typos such as HAL_MOTOR_MAX_DUTTY).
 MANAGED_PREFIXES: Tuple[str, ...] = ("HAL_", "JARVIS_", "CONTROL_", "BATTERY_")
 #: Harness-only variables that may appear in the process environment.
-ENV_ONLY_IGNORED: FrozenSet[str] = frozenset({"JARVIS_R21_GUARD"})
+ENV_ONLY_IGNORED: FrozenSet[str] = frozenset({"JARVIS_R21_GUARD", "JARVIS_R21_LEDGER", "JARVIS_R21_PARENT_PID"})
 
 
 @dataclass(frozen=True)
@@ -105,6 +105,7 @@ SCHEMA: Dict[str, KeySpec] = dict(
         _k("DIAGNOSTICS_CONFIG_PATH", "str", default="/etc/turbopi/config.env"),
         _k("TRIGGER_DIR", "str", default="/var/lib/turbopi"),
         _k("DOWNLOAD_DIR", "str", default="/opt/turbopi/downloads"),
+        _k("GITHUB_RELEASES_URL", "str", default=None),
         _k("UPDATER_POLL_INTERVAL", "int", default=60, min=1, max=86400),
         _k("AUTO_UPDATE", "bool", default=False),
         _k("AUTO_UPDATE_CHANNEL", "enum", default="stable", choices=("stable",)),

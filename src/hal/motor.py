@@ -17,6 +17,19 @@ logger = logging.getLogger(__name__)
 class MotorSafetyError(Exception):
     """Raised when a motor operation violates safety constraints."""
 
+def _require_vendor_hardware_config(cfg) -> None:
+    """A real vendor board is only built from a validated hardware-mode config
+    that selects the vendor backend (PR #98 review). SIM configs, synthetic
+    calibration and caller-supplied calibration objects never reach hardware."""
+    from config.schema import HARDWARE_MODES
+
+    if cfg is None or cfg['HAL_MOTOR_BACKEND'] != 'vendor' or cfg.mode not in HARDWARE_MODES:
+        raise MotorSafetyError(
+            'E_CONFIG: a real vendor board requires a validated hardware-mode configuration '
+            'with HAL_MOTOR_BACKEND=vendor; use the simulated backend or inject a test board'
+        )
+
+
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
     """Clamp a numeric value to an inclusive range."""
@@ -187,6 +200,8 @@ class HiwonderTurboPiMotorHAL(BaseMotorHAL):
         config=None,
     ):
         cfg = config or get_config()
+        if board is None:
+            _require_vendor_hardware_config(cfg)
         super().__init__(calibration=calibration or MotorCalibration.from_config(cfg))
         self.board = board or self._build_vendor_board()
         self.max_duty = max(1, min(max_duty if max_duty is not None else cfg['HAL_MOTOR_MAX_DUTY'], 100))
