@@ -78,13 +78,18 @@ class TestBackendsStaySimulated(unittest.TestCase):
         self.assertEqual(create_head_hal_from_env().backend_name(), 'sim')
 
     def test_vendor_request_cannot_initialize_hardware(self):
+        from hal.head import HeadSafetyError
+        from hal.motor import MotorSafetyError
         env = {'HAL_MOTOR_BACKEND': 'vendor', 'HAL_HEAD_BACKEND': 'vendor',
                'HAL_MOTOR_VENDOR_REQUIRED': 'false', 'HAL_HEAD_VENDOR_REQUIRED': 'false'}
         with patch.dict(os.environ, env):
             for name in ('HiwonderSDK', 'HiwonderSDK.ros_robot_controller_sdk'):
                 sys.modules.pop(name, None)
-            self.assertEqual(create_motor_hal_from_env().backend_name(), 'sim')
-            self.assertEqual(create_head_hal_from_env().backend_name(), 'sim')
+            # S1-2: refused by config validation (E_CONFIG) before any vendor code runs.
+            with self.assertRaises(MotorSafetyError):
+                create_motor_hal_from_env()
+            with self.assertRaises(HeadSafetyError):
+                create_head_hal_from_env()
 
     def test_vendor_required_fails_closed(self):
         from hal.motor import MotorSafetyError

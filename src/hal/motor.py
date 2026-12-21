@@ -3,11 +3,12 @@
 
 import importlib
 import logging
-import os
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import List, Optional, Set, Tuple
+
+from config import ConfigError, get_config
 
 
 logger = logging.getLogger(__name__)
@@ -15,66 +16,6 @@ logger = logging.getLogger(__name__)
 
 class MotorSafetyError(Exception):
     """Raised when a motor operation violates safety constraints."""
-
-
-def _get_float(name: str, default: float) -> float:
-    """Read a float from the environment with a safe default."""
-    value = os.environ.get(name)
-    if value is None:
-        return default
-
-    try:
-        return float(value)
-    except ValueError:
-        return default
-
-
-def _get_int(name: str, default: int) -> int:
-    """Read an integer from the environment with a safe default."""
-    value = os.environ.get(name)
-    if value is None:
-        return default
-
-    try:
-        return int(value)
-    except ValueError:
-        return default
-
-
-def _get_bool(name: str, default: bool) -> bool:
-    """Read a bool from the environment with a safe default."""
-    value = os.environ.get(name)
-    if value is None:
-        return default
-
-    normalized = value.strip().lower()
-    if normalized in ('1', 'true', 'yes', 'on'):
-        return True
-    if normalized in ('0', 'false', 'no', 'off'):
-        return False
-    return default
-
-
-def _get_int_set(name: str) -> Set[int]:
-    """Read a comma-separated list of ints from the environment."""
-    value = os.environ.get(name, '').strip()
-    if not value:
-        return set()
-
-    result: Set[int] = set()
-    for token in value.split(','):
-        token = token.strip()
-        if not token:
-            continue
-        try:
-            num = int(token)
-            if 1 <= num <= 4:
-                result.add(num)
-            else:
-                logger.warning('Ignoring out-of-range channel for %s: %s (must be 1-4)', name, num)
-        except ValueError:
-            logger.warning('Ignoring invalid integer token for %s: %s', name, token)
-    return result
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
@@ -102,16 +43,19 @@ class MotorCalibration:
     right_scale: float = 1.0
 
     @classmethod
-    def from_env(cls) -> 'MotorCalibration':
-        """Load motor calibration from environment variables."""
+    def from_config(cls, cfg=None) -> 'MotorCalibration':
+        """Load motor calibration from the validated runtime config (S1-2)."""
+        cfg = cfg or get_config()
         return cls(
-            max_linear_speed=max(_get_float('MAX_LINEAR_SPEED', 0.5), 0.01),
-            max_angular_speed=max(_get_float('MAX_ANGULAR_SPEED', 1.2), 0.01),
-            left_trim=_get_float('HAL_MOTOR_LEFT_TRIM', 0.0),
-            right_trim=_get_float('HAL_MOTOR_RIGHT_TRIM', 0.0),
-            left_scale=_get_float('HAL_MOTOR_LEFT_SCALE', 1.0),
-            right_scale=_get_float('HAL_MOTOR_RIGHT_SCALE', 1.0),
+            max_linear_speed=cfg['MAX_LINEAR_SPEED'],
+            max_angular_speed=cfg['MAX_ANGULAR_SPEED'],
+            left_trim=cfg['HAL_MOTOR_LEFT_TRIM'],
+            right_trim=cfg['HAL_MOTOR_RIGHT_TRIM'],
+            left_scale=cfg['HAL_MOTOR_LEFT_SCALE'],
+            right_scale=cfg['HAL_MOTOR_RIGHT_SCALE'],
         )
+
+    from_env = from_config  # backward-compatible name; reads validated config
 
 
 @dataclass(frozen=True)
@@ -240,23 +184,16 @@ class HiwonderTurboPiMotorHAL(BaseMotorHAL):
         board=None,
         max_duty: Optional[int] = None,
         disabled_channels: Optional[Set[int]] = None,
-        block_on_disabled_channels: Optional[bool] = None,
+        config=None,
     ):
-        super().__init__(calibration=calibration)
+        cfg = config or get_config()
+        super().__init__(calibration=calibration or MotorCalibration.from_config(cfg))
         self.board = board or self._build_vendor_board()
-        self.max_duty = max(1, min(max_duty if max_duty is not None else _get_int('HAL_MOTOR_MAX_DUTY', 35), 100))
-        self._disabled_channels = disabled_channels if disabled_channels is not None else _get_int_set('HAL_MOTOR_DISABLED_CHANNELS')
-        self.block_on_disabled_channels = (
-            block_on_disabled_channels
-            if block_on_disabled_channels is not None
-            else _get_bool('HAL_MOTOR_BLOCK_ON_DISABLED_CHANNELS', True)
-        )
-        self.channel_scale = {
-            1: _clamp(_get_float('HAL_MOTOR_CHANNEL_SCALE_1', 1.0), 0.0, 2.0),
-            2: _clamp(_get_float('HAL_MOTOR_CHANNEL_SCALE_2', 1.0), 0.0, 2.0),
-            3: _clamp(_get_float('HAL_MOTOR_CHANNEL_SCALE_3', 1.0), 0.0, 2.0),
-            4: _clamp(_get_float('HAL_MOTOR_CHANNEL_SCALE_4', 1.0), 0.0, 2.0),
-        }
+        self.max_duty = max(1, min(max_duty if max_duty is not None else cfg['HAL_MOTOR_MAX_DUTY'], 100))
+        self._disabled_channels = set(disabled_channels if disabled_channels is not None else cfg['HAL_MOTOR_DISABLED_CHANNELS'])
+        # Wheel faults cannot be bypassed (interface 7.2): there is no flag to
+        # turn blocking off. HAL_MOTOR_BLOCK_ON_DISABLED_CHANNELS is rejected by config.
+        self.channel_scale = {ch: cfg[f'HAL_MOTOR_CHANNEL_SCALE_{ch}'] for ch in (1, 2, 3, 4)}
         self.applied_channel_outputs: List[List[int]] = []
 
     def _build_vendor_board(self):
@@ -313,18 +250,10 @@ class HiwonderTurboPiMotorHAL(BaseMotorHAL):
         unhealthy_channels = sorted(
             ch for ch in self._disabled_channels if abs(duty_by_channel.get(ch, 0)) > 0
         )
-        if unhealthy_channels and self.block_on_disabled_channels:
-            raise MotorSafetyError(
-                f'Motor channel(s) disabled by configuration: {unhealthy_channels}'
-            )
-
         if unhealthy_channels:
-            logger.warning(
-                'Applying zero duty to disabled motor channel(s): %s',
-                unhealthy_channels,
+            raise MotorSafetyError(
+                f'E_CALIB: motor channel(s) disabled by configuration: {unhealthy_channels}'
             )
-            for channel in unhealthy_channels:
-                duty_by_channel[channel] = 0
 
         data = [[channel, duty_by_channel[channel]] for channel in (1, 2, 3, 4)]
         try:
@@ -335,20 +264,26 @@ class HiwonderTurboPiMotorHAL(BaseMotorHAL):
         self.applied_channel_outputs.append([duty_by_channel[1], duty_by_channel[2], duty_by_channel[3], duty_by_channel[4]])
 
 
-def create_motor_hal_from_env() -> BaseMotorHAL:
-    """Create a motor HAL based on runtime configuration.
+def create_motor_hal_from_env(config=None) -> BaseMotorHAL:
+    """Create a motor HAL from the validated runtime config (S1-2).
 
     HAL_MOTOR_BACKEND options:
     - sim: deterministic simulation backend (default)
-    - vendor: Hiwonder vendor SDK backend with fallback to simulation
+    - vendor: Hiwonder vendor SDK backend. Only reachable with a configuration
+      that validates for hardware (bench-evidence calibration, approved compiled
+      ceilings); an invalid configuration raises E_CONFIG and opens nothing.
     """
-    backend = os.environ.get('HAL_MOTOR_BACKEND', 'sim').strip().lower()
-    vendor_required = _get_bool('HAL_MOTOR_VENDOR_REQUIRED', False)
+    try:
+        cfg = config or get_config()
+    except ConfigError as exc:
+        raise MotorSafetyError(str(exc)) from exc
+    backend = cfg['HAL_MOTOR_BACKEND']
+    vendor_required = cfg['HAL_MOTOR_VENDOR_REQUIRED']
     logger.info(f"[HAL] Requested HAL_MOTOR_BACKEND={backend} (required={vendor_required})")
     if backend == 'vendor':
         try:
             logger.info("[HAL] Attempting to instantiate HiwonderTurboPiMotorHAL (vendor backend)")
-            hal = HiwonderTurboPiMotorHAL()
+            hal = HiwonderTurboPiMotorHAL(config=cfg)
             logger.info("[HAL] Successfully instantiated HiwonderTurboPiMotorHAL")
             return hal
         except MotorSafetyError as exc:
@@ -359,7 +294,7 @@ def create_motor_hal_from_env() -> BaseMotorHAL:
                     'HAL_MOTOR_BACKEND=vendor but vendor backend is unavailable while HAL_MOTOR_VENDOR_REQUIRED=true'
                 ) from exc
             logger.warning('[HAL] Falling back to SimulatedMotorHAL because vendor backend is unavailable: %s', str(exc))
-            return SimulatedMotorHAL()
+            return SimulatedMotorHAL(calibration=MotorCalibration.from_config(cfg))
         except Exception as exc:
             logger.error(f"[HAL] Unexpected error during vendor backend instantiation: {exc}", exc_info=True)
             if vendor_required:
@@ -368,10 +303,10 @@ def create_motor_hal_from_env() -> BaseMotorHAL:
                     'HAL_MOTOR_BACKEND=vendor but vendor backend is unavailable while HAL_MOTOR_VENDOR_REQUIRED=true'
                 ) from exc
             logger.warning('[HAL] Falling back to SimulatedMotorHAL due to unexpected error: %s', str(exc))
-            return SimulatedMotorHAL()
+            return SimulatedMotorHAL(calibration=MotorCalibration.from_config(cfg))
 
     if backend != 'sim':
         logger.warning('[HAL] Unknown HAL_MOTOR_BACKEND=%s (expected "sim" or "vendor"), falling back to sim', backend)
 
     logger.info('[HAL] Using SimulatedMotorHAL (sim backend)')
-    return SimulatedMotorHAL()
+    return SimulatedMotorHAL(calibration=MotorCalibration.from_config(cfg))

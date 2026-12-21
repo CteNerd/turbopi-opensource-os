@@ -37,6 +37,7 @@ except Exception as exc:
 
 # Add control/HAL imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+from config import ConfigError, get_config
 from control import ControlArbiter, ControlWebSocketBridge, FollowBehavior, TargetObservation
 from hal import CameraError, FakeCameraHAL, OpenCVCameraHAL
 
@@ -108,6 +109,15 @@ def is_valid_control_ws_origin(origin: Optional[str], host_header: Optional[str]
     return parsed_origin.port == ui_port
 
 
+def _cfg(key: str):
+    """Read one key from the validated runtime config (S1-2).
+
+    Validates on every call so runtime changes (for example /update/config) are
+    seen; an invalid configuration raises ConfigError (E_CONFIG).
+    """
+    return get_config()[key]
+
+
 #: Fallback version when neither the release symlink nor VERSION is available.
 #: Single source of truth for the default; tests assert against this constant.
 DEFAULT_VERSION = '0.1.18'
@@ -135,7 +145,7 @@ def get_current_version() -> str:
     except Exception:
         pass  # Fall through to environment variable
     
-    return os.environ.get('VERSION', DEFAULT_VERSION)
+    return _cfg('VERSION') or DEFAULT_VERSION
 
 
 def redact_secrets(text: str) -> str:
@@ -198,7 +208,7 @@ def _cached_service_states() -> Dict[str, str]:
 
 def persist_wake_word_config(wake_word: Optional[str], enabled: Optional[bool]) -> bool:
     """Persist wake-word settings to config.env while preserving unrelated keys."""
-    config_path = os.environ.get('CONFIG_ENV_PATH', '/etc/turbopi/config.env')
+    config_path = _cfg('CONFIG_ENV_PATH')
     existing_lines = []
     if os.path.exists(config_path):
         try:
@@ -276,9 +286,9 @@ def _validated_update_schedule_utc(raw: Optional[str]) -> str:
 
 def get_update_config() -> Dict[str, object]:
     """Return runtime update configuration with safe defaults."""
-    auto_update = os.environ.get('AUTO_UPDATE', 'false').strip().lower() == 'true'
-    channel = _validated_update_channel(os.environ.get('AUTO_UPDATE_CHANNEL', 'stable'))
-    schedule_utc = _validated_update_schedule_utc(os.environ.get('AUTO_UPDATE_SCHEDULE_UTC', '03:00'))
+    auto_update = bool(_cfg('AUTO_UPDATE'))
+    channel = _validated_update_channel(_cfg('AUTO_UPDATE_CHANNEL'))
+    schedule_utc = _validated_update_schedule_utc(_cfg('AUTO_UPDATE_SCHEDULE_UTC'))
     return {
         'auto_update': auto_update,
         'channel': channel,
@@ -293,7 +303,7 @@ def persist_update_config(
     schedule_utc: Optional[str] = None,
 ) -> bool:
     """Persist update settings to config.env while preserving unrelated keys."""
-    config_path = os.environ.get('CONFIG_ENV_PATH', '/etc/turbopi/config.env')
+    config_path = _cfg('CONFIG_ENV_PATH')
     existing_lines = []
     if os.path.exists(config_path):
         try:
@@ -381,7 +391,7 @@ def generate_conversation_reply(message: str) -> str:
 
     Falls back to deterministic local replies if cloud inference is unavailable.
     """
-    api_key = os.environ.get('OPENAI_API_KEY', '').strip()
+    api_key = (_cfg('OPENAI_API_KEY') or '').strip()
     if not api_key:
         return (
             "I can chat about system status and setup help. "
@@ -389,7 +399,7 @@ def generate_conversation_reply(message: str) -> str:
         )
 
     payload = {
-        'model': os.environ.get('CONVERSATION_MODEL', 'gpt-4o-mini'),
+        'model': _cfg('CONVERSATION_MODEL'),
         'messages': [
             {
                 'role': 'system',
@@ -497,7 +507,7 @@ def build_health_snapshot() -> Dict[str, object]:
 def build_diagnostics_bundle() -> bytes:
     """Create gzipped tar diagnostics bundle with redacted logs/config."""
     health_snapshot = build_health_snapshot()
-    config_path = os.environ.get('DIAGNOSTICS_CONFIG_PATH', '/etc/turbopi/config.env')
+    config_path = _cfg('DIAGNOSTICS_CONFIG_PATH')
     config_raw = ''
     if os.path.exists(config_path):
         try:
@@ -688,7 +698,7 @@ def trigger_system_update(version: str, url: str, checksum: str) -> None:
         
         # Create a trigger file with update details that the updater service can read
         # Use environment variable for consistency with updater service
-        trigger_dir = os.environ.get('TRIGGER_DIR', '/var/lib/turbopi')
+        trigger_dir = _cfg('TRIGGER_DIR')
         os.makedirs(trigger_dir, exist_ok=True)
         
         trigger_file = os.path.join(trigger_dir, 'update-trigger.json')
@@ -778,7 +788,7 @@ class APIHandler(BaseHTTPRequestHandler):
         if not TTS_AVAILABLE:
             return None
 
-        api_key = os.environ.get('OPENAI_API_KEY', '').strip()
+        api_key = (_cfg('OPENAI_API_KEY') or '').strip()
         if not api_key:
             return None
 
@@ -802,10 +812,10 @@ class APIHandler(BaseHTTPRequestHandler):
         """Get or create camera HAL singleton used by MJPEG stream endpoint."""
         with cls._camera_lock:
             if cls._camera_hal is None:
-                backend = os.environ.get('HAL_CAMERA_BACKEND', 'auto').strip().lower()
+                backend = _cfg('HAL_CAMERA_BACKEND')
                 if backend in ('auto', 'opencv'):
                     try:
-                        device_index = int(os.environ.get('HAL_CAMERA_DEVICE', '-1'))
+                        device_index = int(_cfg('HAL_CAMERA_DEVICE'))
                     except ValueError:
                         device_index = -1
 
@@ -910,7 +920,7 @@ class APIHandler(BaseHTTPRequestHandler):
         if not request_host:
             return None
 
-        ui_port = int(os.environ.get('UI_PORT', '8081'))
+        ui_port = _cfg('UI_PORT')
         if parsed_origin.port != ui_port:
             return None
 
@@ -938,7 +948,7 @@ class APIHandler(BaseHTTPRequestHandler):
             return False
 
         # Check that the request is from the UI port
-        ui_port = int(os.environ.get('UI_PORT', '8081'))
+        ui_port = _cfg('UI_PORT')
         if parsed_header.port != ui_port:
             self._send_json_response(403, {
                 'error': 'forbidden',
@@ -1720,7 +1730,7 @@ class APIHandler(BaseHTTPRequestHandler):
         """Handle POST /voice/stt endpoint"""
         try:
             # Check if OpenAI API key is configured
-            openai_api_key = os.environ.get('OPENAI_API_KEY')
+            openai_api_key = _cfg('OPENAI_API_KEY') or None
             if not openai_api_key:
                 logging.error("STT request failed: OPENAI_API_KEY not configured")
                 self.send_error(500, "STT service not configured: Missing OPENAI_API_KEY")
@@ -2019,39 +2029,36 @@ class APIHandler(BaseHTTPRequestHandler):
 
 def main():
     """Main entry point for the API service"""
-    # Configure logging
-    log_level = os.environ.get('LOG_LEVEL', 'INFO')
+    # S1-2: validate the whole runtime configuration before anything starts.
+    # On any violation: log the rule codes and keys (never secret values), exit EX_CONFIG.
+    try:
+        cfg = get_config()
+    except ConfigError as exc:
+        logging.basicConfig(level=logging.INFO, stream=sys.stdout)
+        logging.critical('%s', exc)
+        sys.exit(78)
+
     logging.basicConfig(
-        level=getattr(logging, log_level.upper(), logging.INFO),
+        level=getattr(logging, cfg['LOG_LEVEL'], logging.INFO),
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
         stream=sys.stdout
     )
-    
-    # Load configuration from environment
-    host = os.environ.get('API_HOST', '0.0.0.0')
-    
-    # Validate and parse port
-    try:
-        port = int(os.environ.get('API_PORT', '8080'))
-        if not (1 <= port <= 65535):
-            raise ValueError(f"Port must be between 1 and 65535, got {port}")
-    except ValueError as e:
-        logging.error(f"Invalid API_PORT configuration: {e}")
-        sys.exit(1)
+    if cfg.uses_synthetic_values:
+        logging.warning('Config: %d safety key(s) use synthetic SIM defaults (mode=%s)', len(cfg.synthetic_keys), cfg.mode)
+    logging.info('Config: mode=%s %s', cfg.mode, cfg.config_hash)
 
-    try:
-        ws_port = int(os.environ.get('API_WS_PORT', '8765'))
-        if not (1 <= ws_port <= 65535):
-            raise ValueError(f"WebSocket port must be between 1 and 65535, got {ws_port}")
-    except ValueError as e:
-        logging.error(f"Invalid API_WS_PORT configuration: {e}")
-        sys.exit(1)
+    host = cfg['API_HOST']
+    port = cfg['API_PORT']
+    ws_port = cfg['API_WS_PORT']
+    if not (1 <= port <= 65535) or not (1 <= ws_port <= 65535):
+        logging.error('API_PORT and API_WS_PORT must be between 1 and 65535 for the service')
+        sys.exit(78)
 
     if ws_serve is None:
         logging.error('websockets package is required for /ws/control channel: %s', WS_IMPORT_ERROR)
         sys.exit(1)
     
-    robot_name = os.environ.get('ROBOT_NAME', 'TurboPi')
+    robot_name = cfg['ROBOT_NAME']
 
     logging.info(f"TurboPi API Backend starting...")
     logging.info(f"Robot Name: {robot_name}")
@@ -2065,7 +2072,7 @@ def main():
         logging.exception('Failed to initialize control arbiter')
         sys.exit(1)
     bridge = ControlWebSocketBridge(arbiter)
-    ui_port = int(os.environ.get('UI_PORT', '8081'))
+    ui_port = cfg['UI_PORT']
 
     def run_websocket_server():
         async def ws_handler(websocket, path):

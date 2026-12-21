@@ -66,12 +66,15 @@ class TestHeadHAL(unittest.TestCase):
         self.assertEqual(position.pan_deg, 5.0)
         self.assertEqual(position.tilt_deg, -3.0)
 
-    def test_invalid_backend_falls_back_to_sim(self):
+    def test_vendor_backend_refused_by_config_in_sim_mode(self):
+        # S1-2: a vendor backend without a hardware-valid config is E_CONFIG, and the
+        # vendor class is never constructed (no silent fallback that hides the error).
         with patch.dict(os.environ, {'HAL_HEAD_BACKEND': 'vendor'}, clear=False):
-            with patch('hal.head.HiwonderTurboPiHeadHAL', side_effect=HeadSafetyError('missing')):
-                hal = create_head_hal_from_env()
-
-        self.assertEqual(hal.backend_name(), 'sim')
+            with patch('hal.head.HiwonderTurboPiHeadHAL') as vendor_cls:
+                with self.assertRaises(HeadSafetyError) as ctx:
+                    create_head_hal_from_env()
+        vendor_cls.assert_not_called()
+        self.assertIn('E_CONFIG', str(ctx.exception))
 
     def test_factory_can_require_vendor_backend(self):
         with patch.dict(
