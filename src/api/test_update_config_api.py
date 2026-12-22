@@ -73,6 +73,15 @@ class TestUpdateConfigAPI(unittest.TestCase):
             except json.JSONDecodeError:
                 return exc.code, {}
 
+    def setUp(self):
+        # Each test starts from a fresh config snapshot, as a new process would: the
+        # class changes restart-required keys (API_PORT) in os.environ (CR-03).
+        import config.runtime as runtime
+        p = patch.dict(runtime._active, {"fingerprint": None, "config": None, "error": None,
+                                         "startup": None, "restart": ()}, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+
     def _file_mode(self, text):
         """Run the in-process server against a JARVIS_CONFIG_FILE source (S1-2)."""
         path = os.path.join(self._tmp_dir.name, 'jarvis.env')
@@ -119,6 +128,32 @@ class TestUpdateConfigAPI(unittest.TestCase):
             status, data = self._make_request(path, method='POST', data=body, origin='http://evil.example:8081')
             self.assertEqual(status, 403, (path, data))
         self.assertEqual(os.environ.get('AUTO_UPDATE'), 'false')
+
+    def test_safety_edit_refuses_arm_keeps_estop_and_reports_restart(self):
+        """CR-03: a valid safety edit is not hot-applied; arm is refused; E-STOP works."""
+        import config.runtime as runtime
+        path = self._file_mode('UI_PORT=8081\nMAX_LINEAR_SPEED=0.4\n')
+        for p in (patch.dict(runtime._active, {"fingerprint": None, "config": None, "error": None,
+                                               "startup": None, "restart": ()}, clear=True),
+                  patch.object(APIHandler, '_control_arbiter', None)):
+            p.start()
+            self.addCleanup(p.stop)
+        origin = 'http://localhost:8081'
+        status, _ = self._make_request('/control/arm', method='POST', data={}, origin=origin)
+        self.assertEqual(status, 200)
+        self._make_request('/control/disarm', method='POST', data={}, origin=origin)
+        before = os.stat(path).st_mtime_ns
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('UI_PORT=8081\nMAX_LINEAR_SPEED=0.3\n')
+        os.utime(path, ns=(before + 10_000_000, before + 10_000_000))
+        status, data = self._make_request('/control/arm', method='POST', data={}, origin=origin)
+        self.assertEqual(status, 409, data)
+        self.assertIn('restart required', data.get('message', ''))
+        status, data = self._make_request('/control/estop', method='POST', data={}, origin=origin)
+        self.assertEqual(status, 200, data)
+        status, health = self._make_request('/health')
+        self.assertEqual(health['config_restart_required'], ['MAX_LINEAR_SPEED'])
+        self.assertEqual(APIHandler.get_control_arbiter().max_linear_speed, 0.4)
 
     def test_origin_port_fixed_at_startup_after_valid_edit(self):
         """A valid UI_PORT edit must not split the HTTP and WS origin guards (PR #98 review)."""

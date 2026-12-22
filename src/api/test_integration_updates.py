@@ -17,6 +17,9 @@ import shutil
 import http.client
 import socket
 import subprocess
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 # Add parent directory to path for imports
@@ -58,9 +61,64 @@ def _api_env():
     env['API_WS_PORT'] = str(_free_port())
     for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
         env[key] = _DEAD_PROXY
+    # Only loopback bypasses the dead proxy: the local release fixture (CR-02).
     for key in ('NO_PROXY', 'no_proxy'):
-        env.pop(key, None)
+        env[key] = _LOOPBACK
     return env, port
+
+
+_LOOPBACK = 'localhost,127.0.0.1'
+_FIXTURE_VERSION = '9.9.9'
+_FIXTURE_SHA256 = 'ab' * 32
+
+
+@contextmanager
+def release_fixture():
+    """Deterministic local stand-in for the GitHub 'latest release' API (CR-02).
+
+    Bound to port 0 in this process, so there is no allocation race. Serves a
+    synthetic release and its checksum file; nothing is fetched from the internet.
+    """
+    state = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            base = f'http://127.0.0.1:{state["port"]}'
+            if self.path == '/releases/latest':
+                body = json.dumps({
+                    'tag_name': f'v{_FIXTURE_VERSION}',
+                    'tarball_url': f'{base}/turbopi-{_FIXTURE_VERSION}.tar.gz',
+                    'assets': [
+                        {'name': f'turbopi-{_FIXTURE_VERSION}.tar.gz',
+                         'browser_download_url': f'{base}/turbopi-{_FIXTURE_VERSION}.tar.gz'},
+                        {'name': f'turbopi-{_FIXTURE_VERSION}.tar.gz.sha256',
+                         'browser_download_url': f'{base}/checksum'},
+                    ],
+                }).encode()
+            elif self.path == '/checksum':
+                body = f'{_FIXTURE_SHA256}  turbopi-{_FIXTURE_VERSION}.tar.gz\n'.encode()
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.daemon_threads = True
+    state['port'] = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f'http://127.0.0.1:{state["port"]}/releases/latest'
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
 
 
 def _start_api(extra_env, attempts=3, popen=subprocess.Popen):
@@ -99,7 +157,7 @@ def test_api_env_is_offline():
     env, _ = _api_env()
     for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
         assert env[key] == _DEAD_PROXY
-    assert 'NO_PROXY' not in env and 'no_proxy' not in env
+    assert env['NO_PROXY'] == env['no_proxy'] == _LOOPBACK  # loopback fixture only
 
 
 def test_start_api_retries_after_lost_port_race():
@@ -138,9 +196,14 @@ def test_updates_check_endpoint():
     """Test the /updates/check endpoint"""
     print("Testing /updates/check endpoint...")
     
-    # Start API server (offline: release lookups go to a dead local proxy)
-    api_process, port = _start_api({'VERSION': '0.1.0'})
-    
+    # Start API server against the deterministic local release fixture (CR-02).
+    with release_fixture() as releases_url:
+        _check_updates_against_fixture(releases_url)
+
+
+def _check_updates_against_fixture(releases_url):
+    api_process, port = _start_api({'VERSION': '0.1.0', 'GITHUB_RELEASES_URL': releases_url})
+
     try:
         # Make request to /updates/check
         conn = http.client.HTTPConnection('localhost', port, timeout=5)
@@ -152,6 +215,9 @@ def test_updates_check_endpoint():
         data = json.loads(response.read().decode())
         assert 'update_available' in data, "Response missing 'update_available'"
         assert 'latest_version' in data, "Response missing 'latest_version'"
+        # Deterministic: the fixture always offers a newer synthetic release.
+        assert data['update_available'] is True, data
+        assert data['latest_version'] == _FIXTURE_VERSION, data
         
         print(f"✓ /updates/check returned: {data}")
         

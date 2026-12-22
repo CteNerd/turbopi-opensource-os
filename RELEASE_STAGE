@@ -1,0 +1,8 @@
+# Release stage gate (CR-08). Read by tools/release/check_release_gate.py in the
+# release workflow. Publishing a robot release requires `stage = deployable`.
+#
+# The project is in development: simulation only (L1). Its artifacts are not
+# deployable robot releases. Changing this value requires explicit owner approval
+# and the hardware gates in docs/revival (ADR-0005, ADR-0012); it is never changed
+# by automation.
+stage = development-simulation

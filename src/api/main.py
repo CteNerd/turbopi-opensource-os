@@ -37,7 +37,8 @@ except Exception as exc:
 
 # Add control/HAL imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from config import ConfigError, active_config, config_file_mode, get_config, reload_error, startup_config
+from config import (ConfigError, active_config, arm_block_reason, config_file_mode, get_config, pending_restart,
+                    reload_error, startup_config)
 from control import ControlArbiter, ControlWebSocketBridge, FollowBehavior, TargetObservation
 from hal import CameraError, FakeCameraHAL, OpenCVCameraHAL
 
@@ -505,6 +506,8 @@ def build_health_snapshot() -> Dict[str, object]:
         'battery': _battery_health(),
         # S1-2: a failed config reload keeps the last-known-good snapshot active.
         'config_reload_error': reload_error(),
+        # CR-03: restart-required keys edited but not applied (names only).
+        'config_restart_required': list(pending_restart()),
     }
 
 
@@ -614,7 +617,9 @@ def fetch_latest_stable_release() -> Optional[Dict]:
         Dictionary with 'version', 'url', and 'checksum' keys, or None if fetch fails
         or if essential fields are missing from the response
     """
-    github_api_url = "https://api.github.com/repos/CteNerd/turbopi-opensource-os/releases/latest"
+    # Overridable so tests use a deterministic local fixture (CR-02); same key as the updater.
+    github_api_url = _cfg('GITHUB_RELEASES_URL') or \
+        "https://api.github.com/repos/CteNerd/turbopi-opensource-os/releases/latest"
     
     try:
         # GitHub API requires a User-Agent header
@@ -821,7 +826,8 @@ class APIHandler(BaseHTTPRequestHandler):
             if cls._control_arbiter is None:
                 # Last-known-good snapshot: a bad config edit made after startup must not
                 # stop STOP/E-STOP from reaching an arbiter (PR #98 review).
-                cls._control_arbiter = ControlArbiter(config=active_config())
+                # CR-03: arming is refused while a reload failed or a restart is pending.
+                cls._control_arbiter = ControlArbiter(config=active_config(), config_guard=arm_block_reason)
                 logging.info("Control arbiter initialized")
             return cls._control_arbiter
 

@@ -12,15 +12,22 @@ Sources, in order:
 validated snapshot, re-validates only when the source changes, and on a failed
 reload keeps the previous snapshot and records the error instead of raising, so
 safety paths (STOP, E-STOP, disarm) never depend on a reload succeeding.
+
+Lifecycle (CR-03): restart-required keys (``schema.restart_required``: every
+safety key, every HAL_* key, mode, ports and origin policy) are read once by the
+arbiter and HALs. A valid edit that changes one of them is not hot-applied; the
+previous snapshot stays active, ``pending_restart()`` names the keys, and
+``arm_block_reason()`` refuses arming until a restart. Other keys hot-reload.
 """
 
 from __future__ import annotations
 
 import os
 import threading
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Tuple
 
 from config.envfile import Violation, parse_env_text
+from config.schema import SCHEMA, restart_required
 from config.validate import ConfigError, RuntimeConfig, validate
 
 CONFIG_FILE_ENV = "JARVIS_CONFIG_FILE"
@@ -61,7 +68,7 @@ def get_config() -> RuntimeConfig:
 
 
 _active_lock = threading.Lock()
-_active = {"fingerprint": None, "config": None, "error": None, "startup": None}
+_active = {"fingerprint": None, "config": None, "error": None, "startup": None, "restart": ()}
 
 
 def _fingerprint():
@@ -94,9 +101,20 @@ def active_config() -> RuntimeConfig:
             if _active["config"] is None:
                 raise
             return _active["config"]
-        _active.update(fingerprint=fp, config=cfg, error=None)
-        if _active["startup"] is None:
-            _active["startup"] = cfg
+        if _active["config"] is None:
+            _active.update(fingerprint=fp, config=cfg, error=None, startup=cfg, restart=())
+            return cfg
+        # CR-03: a valid edit that changes any restart-required key is NOT applied.
+        # The whole previous snapshot stays active, so it always matches what the
+        # running arbiter and HALs were built with. The pending keys (names only,
+        # never values) are reported, and arming is refused until a restart.
+        running = _active["config"]
+        pending = tuple(sorted(k for k in SCHEMA if restart_required(k)
+                               and cfg.values.get(k) != running.values.get(k)))
+        if pending:
+            _active.update(fingerprint=fp, error=None, restart=pending)
+            return running
+        _active.update(fingerprint=fp, config=cfg, error=None, restart=())
         return cfg
 
 
@@ -106,6 +124,36 @@ def startup_config() -> RuntimeConfig:
     if _active["startup"] is None:
         active_config()
     return _active["startup"]
+
+
+def pending_restart() -> Tuple[str, ...]:
+    """Names of restart-required keys changed on disk/in the environment but not applied."""
+    active_config_safe()
+    return tuple(_active["restart"])
+
+
+def active_config_safe() -> None:
+    """Refresh the snapshot without raising (status paths)."""
+    try:
+        active_config()
+    except (ConfigError, OSError, ValueError):
+        pass
+
+
+def arm_block_reason() -> Optional[str]:
+    """Why arming must be refused for configuration reasons, else None (CR-03).
+
+    A failed reload, or a restart-required change that has not been applied,
+    refuses arm. STOP, E-STOP and disarm never consult this.
+    """
+    active_config_safe()
+    if _active["config"] is None:
+        return "no valid configuration loaded"
+    if _active["error"] is not None:
+        return "configuration reload failed; fix the configuration (last-known-good still active)"
+    if _active["restart"]:
+        return "restart required to apply: " + ", ".join(_active["restart"])
+    return None
 
 
 def reload_error() -> Optional[str]:
