@@ -21,7 +21,7 @@
 - systemd unit `jarvis-board.service`, run as user and group `jarvis-board`.
 - `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateNetwork=yes`.
 - `DeviceAllow=` limited to the board serial device and the GPIO chip.
-- `Restart=on-failure` with back-off. A restart always comes up in DISARMED (§4).
+- `Restart=on-failure` with back-off. A restart never restores ARMED. It comes up in ESTOP or FAULT if that latch was persisted (§3.2a). Otherwise it comes up in DISARMED, and only after the self-checks pass (§4).
 
 **Device access:**
 - A udev rule maps the board UART to `/dev/jarvis-board-uart`, owned `jarvis-board`, mode `0600`.
@@ -98,14 +98,14 @@ Clients are accepted only after this sequence.
 | `subscribe` | `topics`, `hz ≤ 10` | Telemetry push | any |
 | `set_mode` | `mode` | Only while DISARMED. Mode rules per ADR-0012; NORMAL/AUTONOMY need covering evidence (ADR-0005). | DISARMED |
 | `arm` | `grant(op=arm)`, `lease_ms` | DISARMED → ARMED if every arm condition (§4.2) holds. **Starts a zero-motion lease** of `lease_ms`. New `arm_epoch`. | DISARMED |
-| `disarm` | — | Zero output → DISARMED | any |
+| `disarm` | — | Zero output. ARMED → DISARMED. In ESTOP or FAULT the latch is **preserved** (no state change; only `clear_estop` or `clear_fault` clears it, §3.2a). In DISARMED: no-op. | any |
 | `estop` | `source` | §3.2 | any |
 | `clear_estop` | `grant(op=clear_estop)` | ESTOP → FAULT if a fault is latched, else DISARMED. Requires the key released and the software sources cleared. | ESTOP |
 | `clear_fault` | `grant(op=clear_fault)`, `codes:[…]` | Clears the named latched faults whose conditions are absent for their dwell time. Rejected in ESTOP. FAULT → DISARMED when none remain. | FAULT |
 | `drive` | `vx, vy, wz` ∈ [-1, 1], `lease_ms` ≤ `lease_max_ms` | Sets the command and renews the lease. Clamped to the mode cap and slew limit. `source` must be `operator` in BENCH. | ARMED |
 | `hold` | `lease_ms` | Commands zero motion and renews the lease. This is the "operator idle but connected" message. | ARMED |
 | `head` | `pan_deg, tilt_deg, duration_ms` | Clamped to *validated* bounds and slewed | ARMED |
-| `stop` | — | Zero output, stay ARMED, lease cleared (explicit and operator-initiated) | ARMED |
+| `stop` | — | Zero output, stay ARMED. The **current lease continues** and must be renewed by `hold`, otherwise lease loss → DISARMED (§4.1). Explicit and operator-initiated. | ARMED |
 | `indicator` | pattern ID | Fixed patterns only, rate-limited. The buzzer counts as actuation and needs an L3 protocol on hardware. | ARMED, or SIM |
 
 Errors:
@@ -161,7 +161,7 @@ States: `BOOT`, `FAULT` (latched, with a code set), `DISARMED`, `ARMED`, `ESTOP`
 | Link lost, CRC storm, board reset detected, unexpected telemetry | Zero → FAULT (latched) |
 | Battery `CRITICAL`, `STALE`, `SENSOR_FAULT` while ARMED | Zero → FAULT (latched) |
 | Battery `LOW` while ARMED | Zero → DISARMED, and arming is refused while LOW |
-| Service restart | BOOT → DISARMED/FAULT; previous state is never restored |
+| Service restart | BOOT → ESTOP/FAULT if that latch persisted (§3.2a), otherwise DISARMED after the self-checks pass. ARMED is never restored. |
 | `link_restored` | Clears nothing by itself. A latched fault needs `clear_fault` plus a fresh arm. |
 
 Invariants:
@@ -262,7 +262,7 @@ Rules (R17):
   - CRITICAL, STALE-while-armed and SENSOR_FAULT latch. Clearing them needs the condition absent for `dwell_ms` **and** `clear_fault` with a grant.
 - Transitions use hysteresis and an N-sample confirmation (configurable), so one noisy sample cannot cause flapping. Downward transitions to `CRITICAL` or `SENSOR_FAULT` are immediate.
 - A **latched** battery fault clears only when the condition has been absent for a dwell time **and** an operator issues `clear_fault` with a grant.
-- **Thresholds are configuration, and none are validated.** The vendor documentation suggests a warning near 7.1–7.2 V. The pack chemistry and cell count are not yet verified. The deployed vendor app had its alarm lowered locally [OBSERVED]. **Neither value is treated as validated** until E1.1 battery triage and the board ADC offset measurement are complete (L2). Until then the thresholds are `null`, and hardware arming is refused.
+- **Thresholds are configuration, and none are validated.** The vendor documentation suggests a warning level; that figure is kept in private evidence only. The pack chemistry and cell count are not yet verified. The deployed vendor app had its alarm lowered locally [OBSERVED]. **Neither value is treated as validated** until E1.1 battery triage and the board ADC offset measurement are complete (L2). Until then the thresholds are `null`, and hardware arming is refused.
 - **A passing simulation does not constitute verified physical battery protection.** Simulation verifies the state machine only.
 - Telemetry exposes the state, mV, age and threshold provenance in `/health` and `/control/state` (E4.8).
 
@@ -270,7 +270,7 @@ Rules (R17):
 
 | Backend | Purpose | Allowed modes |
 |---|---|---|
-| `sim` | CI and DEV. Deterministic. Fault injection: link loss, reset, CRC storm, battery profiles, stale or implausible data, replay. | SIM |
+| `sim` | CI and DEV. Deterministic. Fault injection: link loss, reset, CRC storm, battery profiles, stale or implausible data, replay. | SIM (BENCH/AUTONOMY *policy* emulation for L1 tests: open decision P33) |
 | `vendor-private` | Interim. Loads the privately installed vendor SDK; never distributed (ADR-0008) | BENCH (L2/L3) only |
 | `native` | Our own protocol implementation per ADR-0008 | BENCH; NORMAL/AUTONOMY after the ADR-0005 evidence |
 

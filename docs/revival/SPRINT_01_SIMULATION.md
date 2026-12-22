@@ -49,7 +49,7 @@
   - NORMAL/AUTONOMY without evidence IDs;
   - a lease above the maximum;
   - a deadman timeout of 0 or above the maximum.
-- [ ] **Fail closed:** a missing or `null` safety-critical value refuses startup of hardware backends (`E_CONFIG`) and allows `sim`.
+- [ ] **Fail closed:** a missing or `null` safety-critical value refuses startup of hardware backends (`E_CONFIG`) and allows `sim`. (Whether an explicitly authorized L2 *telemetry-only* start, with non-zero output blocked, is allowed to collect threshold evidence is open decision P32.)
 - [ ] The wheel-fault bypass flag is **removed**. Any config still setting it is rejected with a clear message.
 - [ ] Regression fixtures replay the unsafe patterns found in the deployed config, with synthetic values: the duty cap raised to the maximum, the channel gate disabled, a duplicated key. All are rejected.
 - [ ] `python -m config.check <file>` CLI. Exit code ≠ 0 on any violation; output names keys, **never values** of secret-class keys.
@@ -98,7 +98,7 @@
   - lease loss → zero → DISARMED → fresh grant required;
   - `stop` keeps ARMED, and without `hold` becomes lease loss;
   - E-stop preempts a full queue;
-  - `clear_estop` goes only to DISARMED;
+  - `clear_estop` goes to FAULT if a fault is latched, otherwise DISARMED; never directly to ARMED, and unrelated latched faults are preserved;
   - restart never resumes;
   - replayed `seq`, a stale `sid` and a reused grant nonce are rejected;
   - a lease survives no wall-clock jump.

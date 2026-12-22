@@ -50,11 +50,11 @@ Each case is run three times, wheels lifted, under an approved L3 protocol. For 
 | F-6 | Unexpected Pi reboot while driving | Same as F-3, then DISARMED at boot |
 | F-7 | **Stale command**: a delayed or replayed drive frame or socket message after lease expiry or E-stop | Rejected; no output |
 | F-8 | **Concurrency**: a second writer attempts to open or command the board | Refused (exclusivity); no output change |
-| F-9 | **Controller fault**: firmware hang or corrupted frames (CRC storm) | Output removed or link fault; DISARMED and latched |
+| F-9 | **Controller fault**: firmware hang or corrupted frames (CRC storm) | Output **measured removed** within the reviewed bound **and** FAULT latched. A reported link fault alone does not pass: hung firmware may keep its last duty. |
 | F-10 | **Actuator limits**: a command above the cap, a slew-rate violation, a stalled wheel (a blocked wheel within the protocol) | Clamped or refused; stall detected or documented; no overheating within the protocol duration |
 | F-11 | **Servo behavior**: on silence, on reset, on power loss and on power return | Documented; servos **must not move** on reset or power return. Holding position is acceptable. |
 | F-12 | E-stop key and software E-stop latency | `T_out` within target |
-| F-13 | Battery below the refuse-to-arm threshold (simulated by supply, under protocol) | Arm refused; while armed, disarm and latch |
+| F-13 | Battery thresholds (simulated by supply, under protocol), per interface §8 | WARN: arm refused; if armed, stays armed with an alarm. LOW: arm refused; if armed, zero → DISARMED, no latch. CRITICAL: zero → FAULT latched. |
 
 Results from Option A that fail any case lead to Option B, with the full matrix re-run.
 

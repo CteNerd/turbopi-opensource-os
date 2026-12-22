@@ -233,7 +233,7 @@ See [REGRESSION_TEST_PLAN.md](./REGRESSION_TEST_PLAN.md).
 | E8.1 | Audio hardware selection (mic and speaker) and always-listening policy (owner decision) |
 | E8.2 | Real wake-word engine (license-reviewed); on-device capture; cloud STT/TTS through Core |
 | E8.3 | Real detector selection (license-reviewed; AGPL needs an explicit decision); on-device versus Core inference |
-| E8.4 | Follow behavior on real detections in SIM, then BENCH, then NORMAL after the gate |
+| E8.4 | Follow behavior on real detections, **in simulation only**. Behaviour-originated motion is rejected in BENCH and NORMAL (ADR-0012). Physical following needs operator-armed AUTONOMY at L5 after the ADR-0005 gate (open decision P35). |
 | E8.5 | Autonomy safety review: speed limits, geofence or obstacle stop via sonar, operator override |
 
 **Acceptance criteria**
