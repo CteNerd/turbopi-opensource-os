@@ -445,6 +445,18 @@ class TestSystemCommandsBlocked(unittest.TestCase):
                         os.system(text)
                 self.assertTrue(any(v.startswith('system command:') for v in r21_guard.pending()))
 
+    def test_falsey_injected_board_cannot_reach_vendor_construction(self):
+        from hal.motor import HiwonderTurboPiMotorHAL
+        for falsey in (False, 0, ''):
+            with self.subTest(board=falsey):
+                r21_guard.pending()
+                with patch.object(HiwonderTurboPiMotorHAL, '_build_vendor_board',
+                                  side_effect=AssertionError('reached vendor construction')):
+                    with self.assertRaises(Exception) as ctx:
+                        HiwonderTurboPiMotorHAL(board=falsey)
+                self.assertNotIsInstance(ctx.exception, AssertionError)
+                self.assertTrue(any('no injected board' in v for v in r21_guard.pending()))
+
     def test_quoted_and_nested_substitutions_blocked(self):
         # Round 9: shlex keeps a quoted substitution as one token, but the shell runs it.
         cases = [lambda: os.system('echo "$(reboot)"'),
