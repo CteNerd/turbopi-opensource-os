@@ -138,6 +138,48 @@ class TestSerializedCriticalSections(unittest.TestCase):
         self.assertTrue(snapshots[0].estop_latched)
 
 
+class TestShutdown(unittest.TestCase):
+    def test_concurrent_arm_and_drive_during_shutdown_cannot_restore_output(self):
+        arbiter, hal, _ = make_arbiter()
+        arbiter.arm()
+        arbiter.apply_drive(0.2, 0.0)
+        release = threading.Event()
+        hal.block_disarm = release
+        shut = run_thread(arbiter.shutdown)
+        self.assertTrue(hal.entered_disarm.wait(5))
+        hal.block_disarm = None
+        results = []
+        racer = run_thread(lambda: results.extend([arbiter.arm(), arbiter.apply_drive(0.3, 0.0)]))
+        release.set()
+        shut.join(5)
+        racer.join(5)
+        self.assertEqual([r.get('code') for r in results], ['E_SHUTDOWN', 'E_SHUTDOWN'])
+        check_log(hal.log)
+        state = arbiter.get_state()
+        self.assertEqual(state.control_state, 'SHUTDOWN')
+        self.assertFalse(state.armed)
+        self.assertEqual(hal.applied_outputs[-1], (0.0, 0.0))
+        for call in (arbiter.arm, lambda: arbiter.apply_head(5.0, 0.0), arbiter.center_head):
+            self.assertEqual(call()['code'], 'E_SHUTDOWN')
+
+
+class TestProductionLocking(unittest.TestCase):
+    PUBLIC = ('arm', 'disarm', 'engage_estop', 'clear_estop', 'clear_battery_fault', 'heartbeat',
+              'apply_drive', 'apply_autonomy', 'apply_head', 'center_head', 'stop', 'on_disconnect',
+              'check_safety', 'get_state', 'shutdown')
+
+    def test_every_entry_point_is_a_locked_critical_section(self):
+        from control.arbiter import ControlArbiter
+        for name in self.PUBLIC:
+            with self.subTest(name=name):
+                self.assertTrue(hasattr(getattr(ControlArbiter, name), '__wrapped__'), f'{name} is not @_locked')
+
+    def test_tests_use_the_unmodified_production_class(self):
+        from control.arbiter import ControlArbiter
+        arbiter, _, _ = make_arbiter()
+        self.assertIs(type(arbiter), ControlArbiter)
+
+
 class TestEpochFencing(unittest.TestCase):
     def test_epoch_advances_on_arm_and_every_exit_from_armed(self):
         arbiter, hal, clock = make_arbiter()

@@ -237,6 +237,10 @@ class TestStopOnExit(unittest.TestCase):
         stop_on_exit(arbiter)
         self.assertFalse(arbiter.get_state().armed)
         self.assertEqual(hal.applied_outputs[-1], (0.0, 0.0))
+        # Terminal: a request still being served after the hook cannot re-arm or move.
+        self.assertEqual(arbiter.arm()['code'], 'E_SHUTDOWN')
+        self.assertEqual(arbiter.apply_drive(0.2, 0.0)['code'], 'E_SHUTDOWN')
+        self.assertEqual(arbiter.get_state().control_state, 'SHUTDOWN')
 
     def test_hooks_registered_for_exit_and_signals(self):
         arbiter, hal = self.make()

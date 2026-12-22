@@ -2085,9 +2085,13 @@ class APIHandler(BaseHTTPRequestHandler):
 
 
 def stop_on_exit(arbiter) -> None:
-    """Zero all motion and disarm (S1-4): run at interpreter exit and on SIGTERM/SIGINT."""
+    """Terminal stop (S1-4): latch SHUTDOWN, zero all motion and disarm.
+
+    Runs at interpreter exit and on SIGTERM/SIGINT. After it, the arbiter rejects
+    every arm and motion command, so a request still being served cannot restart
+    output."""
     try:
-        arbiter.disarm()
+        arbiter.shutdown()
         logging.info('Shutdown: motion zeroed and control disarmed')
     except Exception:  # pragma: no cover - last-resort path
         logging.exception('Shutdown stop failed')

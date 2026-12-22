@@ -61,33 +61,14 @@ class RecordingMotorHAL(SimulatedMotorHAL):
         return [e for e in self.log if e[0] == 'out' and (abs(e[1]) > 1e-12 or abs(e[2]) > 1e-12)]
 
 
-class MarkedArbiter(ControlArbiter):
-    """Arbiter that writes E-stop and battery-latch markers into the HAL log."""
+def MarkedArbiter(motor_hal, **kwargs):
+    """Production ControlArbiter with its event hook writing into the HAL log.
 
-    def engage_estop(self):
-        with self._lock:
-            self.motor_hal.mark('estop')
-            return super().engage_estop()
-
-    def clear_estop(self):
-        with self._lock:
-            result = super().clear_estop()
-            self.motor_hal.mark('estop_clear')
-            return result
-
-    def clear_battery_fault(self):
-        with self._lock:
-            result = super().clear_battery_fault()
-            if result.get('status') == 'cleared':
-                self.motor_hal.mark('battery_clear')
-            return result
-
-    def _poll_battery(self):
-        super()._poll_battery()
-        latched = self.battery.latched is not None
-        if latched and not getattr(self, '_latch_marked', False):
-            self.motor_hal.mark('battery_latched')
-        self._latch_marked = latched
+    No subclass and no extra locking: the hook is called from inside the arbiter's
+    own critical sections, so the tests verify the production synchronization
+    (PR #103 review).
+    """
+    return ControlArbiter(motor_hal=motor_hal, on_event=motor_hal.mark, **kwargs)
 
 
 class InvariantViolation(AssertionError):
@@ -99,12 +80,14 @@ def check_log(log):
 
     - E-stop always wins: no arm and no non-zero output while E-stop is latched.
     - No drive after disarm: non-zero output only while armed.
-    - No arm while a battery fault is latched.
+    - No arm while a battery fault is latched; no arm and no output after shutdown.
     """
-    estopped = armed = battery_latched = False
+    estopped = armed = battery_latched = shut = False
     for i, event in enumerate(log):
         kind = event[0]
-        if kind == 'estop':
+        if kind == 'shutdown':
+            shut = True
+        elif kind == 'estop':
             estopped = True
         elif kind == 'estop_clear':
             estopped = False
@@ -113,6 +96,8 @@ def check_log(log):
         elif kind == 'battery_clear':
             battery_latched = False
         elif kind == 'arm':
+            if shut:
+                raise InvariantViolation(f'arm after shutdown at log[{i}]')
             if estopped:
                 raise InvariantViolation(f'arm while E-stop latched at log[{i}]')
             if battery_latched:
@@ -121,6 +106,8 @@ def check_log(log):
         elif kind == 'disarm':
             armed = False
         elif kind == 'out' and (abs(event[1]) > 1e-12 or abs(event[2]) > 1e-12):
+            if shut:
+                raise InvariantViolation(f'non-zero output after shutdown at log[{i}]: {event}')
             if estopped:
                 raise InvariantViolation(f'non-zero output after E-stop at log[{i}]: {event}')
             if not armed:
@@ -136,6 +123,8 @@ def check_snapshot(state):
         raise InvariantViolation(f'torn snapshot: E-stop latched but armed/moving: {d}')
     if not d['armed'] and moving:
         raise InvariantViolation(f'torn snapshot: disarmed but moving: {d}')
+    if d['control_state'] == 'SHUTDOWN':
+        return True
     expected = ('ESTOP' if d['estop_latched'] else
                 'FAULT' if (d.get('battery') or {}).get('latched') else
                 'ARMED' if d['armed'] else 'DISARMED')

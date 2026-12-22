@@ -6,7 +6,7 @@
 `ControlArbiter` keeps all control state behind a single re-entrant lock (`threading.RLock`). Every public entry point runs as one critical section:
 - `arm`, `disarm`, `engage_estop`, `clear_estop`, `clear_battery_fault`;
 - `apply_drive`, `apply_autonomy`, `apply_head`, `center_head`, `stop`;
-- `heartbeat`, `on_disconnect`, `check_safety`, `get_state`.
+- `heartbeat`, `on_disconnect`, `check_safety`, `get_state`, `shutdown`.
 
 Each critical section includes its battery poll and policy, and every HAL output. Callers come from `ThreadingHTTPServer` request threads, the WebSocket event loop, the safety timer and the follow loop.
 
@@ -24,8 +24,11 @@ I chose a lock over a command queue because it is the smallest change, keeps E-s
 ## Other S1-4 behaviour
 - **WebSocket disconnect or takeover:** zero output and **DISARM**. The new session must arm.
 - **HAL error during a drive or autonomy command:** zero output and disarm. A previous output is never left running.
-- **API process exit, SIGTERM or SIGINT:** `stop_on_exit` zeroes and disarms.
+- **API process exit, SIGTERM or SIGINT:** `stop_on_exit` calls `shutdown()`. That latches a terminal **SHUTDOWN** state first, then zeroes and disarms, in one critical section. Afterwards every arm, drive, autonomy and head command is rejected (`E_SHUTDOWN`), so a request still being served cannot restart output. SHUTDOWN outranks ESTOP in `control_state`.
 - **UI server:** threaded, with a per-connection socket timeout, so an idle client cannot block it.
+
+## Test instrumentation
+The tests use the unmodified production `ControlArbiter`. Its optional `on_event` hook is called inside the arbiter's own critical sections (estop, estop_clear, battery_latched, battery_clear, shutdown) and adds no synchronization. Removing `@_locked` from a method therefore fails the interleaving tests; this was checked by mutation.
 
 ## Tests
 - `src/control/test_concurrency.py`:

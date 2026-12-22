@@ -524,8 +524,8 @@ paths:
                   estop_latched: { type: boolean }
                   control_state:
                     type: string
-                    enum: [ESTOP, FAULT, DISARMED, ARMED]
-                    description: Precedence ESTOP > FAULT (latched battery fault) > DISARMED > ARMED (S1-4).
+                    enum: [SHUTDOWN, ESTOP, FAULT, DISARMED, ARMED]
+                    description: Precedence SHUTDOWN (terminal, process exit) > ESTOP > FAULT (latched battery fault) > DISARMED > ARMED (S1-4).
                   arm_epoch:
                     type: integer
                     description: Advances on every arm and every exit from ARMED; older-epoch drive commands are rejected (E_SESSION).
