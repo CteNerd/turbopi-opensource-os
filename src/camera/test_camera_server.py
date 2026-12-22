@@ -123,3 +123,60 @@ def test_tls_serves_https_with_secure_cookie(tmp_path):
         assert '; Secure' in c.getresponse().getheader('Set-Cookie')
     finally:
         srv.shutdown(); srv.server_close(); src.stop()
+
+
+def test_negative_or_oversized_login_length_is_rejected(svc):
+    for n, want in (('-1', 400), ('999999', 413)):
+        r, _ = req(svc, 'POST', '/login', {'Content-Length': n}, None)
+        assert r.status == want
+
+
+def test_head_stream_returns_headers_only(svc):
+    r, body = req(svc, 'HEAD', '/stream', BEARER)
+    assert r.status == 200 and body == b''
+
+
+def test_stale_frames_are_unavailable(svc, monkeypatch):
+    import json, time
+    monkeypatch.setattr(cs, 'STALE_S', -1.0)       # every frame is already stale
+    assert req(svc, 'GET', '/snapshot.jpg', BEARER)[0].status == 503
+    s = json.loads(req(svc, 'GET', '/status', BEARER)[1])
+    assert s['available'] is False and s['fps'] == 0.0 and s['error']
+
+
+def test_fps_ages_out_when_capture_stops():
+    src = cs.FrameSource(FakeCameraHAL(calibration=CameraCalibration(16, 16, 30)))
+    now = cs.time.monotonic()
+    src._times = [now - 10.0, now - 9.9, now - 9.8]
+    assert src.fps() == 0.0
+
+
+def test_ipv6_loopback_binds():
+    import socket as so
+    if not so.has_ipv6:
+        pytest.skip('no ipv6')
+    src = cs.FrameSource(FakeCameraHAL(calibration=CameraCalibration(16, 16, 30)))
+    try:
+        srv = cs.create_server('::1', 0, src, cs.Auth(TOKEN))
+    except OSError:
+        pytest.skip('ipv6 loopback unavailable in this environment')
+    srv.server_close()
+
+
+def test_silent_tcp_client_cannot_block_tls_accept(tmp_path):
+    import shutil, socket as so, ssl, subprocess
+    crt, key = tmp_path / 'c.pem', tmp_path / 'k.pem'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+                    '-keyout', str(key), '-out', str(crt)], check=True, capture_output=True)
+    src = cs.FrameSource(FakeCameraHAL(calibration=CameraCalibration(16, 16, 30)))
+    src.start()
+    srv = cs.create_server('127.0.0.1', 0, src, cs.Auth(TOKEN), tls=(str(crt), str(key)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    silent = so.create_connection(('127.0.0.1', srv.server_address[1]))   # connects, sends nothing
+    try:
+        ctx = ssl.create_default_context(cafile=str(crt))
+        c = http.client.HTTPSConnection('localhost', srv.server_address[1], timeout=5, context=ctx)
+        c.request('GET', '/healthz')
+        assert c.getresponse().status == 200
+    finally:
+        silent.close(); srv.shutdown(); srv.server_close(); src.stop()

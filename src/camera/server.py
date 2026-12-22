@@ -13,6 +13,7 @@ import hmac
 import logging
 import os
 import secrets
+import socket
 import ssl
 import stat
 import sys
@@ -29,6 +30,8 @@ BOUNDARY = 'jarvisframe'
 MIN_TOKEN_LEN = 24
 SESSION_TTL_S = 8 * 3600
 MAX_STREAMS = 4
+STALE_S = 3.0          # a frame older than this is never served as live
+IO_TIMEOUT_S = 15      # finite socket timeout: stalled peers cannot hold a worker or viewer slot
 MAX_STREAM_SECONDS = 4 * 3600
 AUTH_FAIL_LIMIT, AUTH_FAIL_WINDOW_S = 5, 60.0
 COOKIE = 'jarvis_vision'
@@ -49,10 +52,13 @@ VIEW_PAGE = """<!doctype html><meta name=viewport content="width=device-width,in
 <div id=banner style="padding:.4em .8em;background:%(bg)s">%(label)s &middot; read-only &middot; <span id=st>connecting</span></div>
 <img id=v src="/stream" style="width:100%%;display:block" alt="Live camera">
 <script>
-const v=document.getElementById('v'),st=document.getElementById('st');
-v.onerror=()=>{st.textContent='reconnecting';setTimeout(()=>{v.src='/stream?t='+Date.now()},1500)};
-v.onload=()=>{st.textContent='live'};
-setInterval(()=>fetch('/status').then(r=>r.json()).then(s=>{st.textContent='live '+s.fps+' fps'}).catch(()=>{}),2000);
+const v=document.getElementById('v'),st=document.getElementById('st'),bn=document.getElementById('banner');
+const base=bn.style.background;
+function down(msg){st.textContent='UNAVAILABLE: '+msg;bn.style.background='#900'}
+v.onerror=()=>{down('stream lost, reconnecting');setTimeout(()=>{v.src='/stream?t='+Date.now()},1500)};
+setInterval(()=>fetch('/status').then(r=>r.ok?r.json():Promise.reject()).then(s=>{
+  if(!s.available){down(s.error||'no recent frames')}else{bn.style.background=base;st.textContent='live '+s.fps+' fps'}
+}).catch(()=>down('service unreachable')),2000);
 </script>"""
 
 
@@ -104,12 +110,15 @@ class FrameSource:
             self._stop.wait(1.0 / self.fps_target)
 
     def latest(self):
+        """(seq, jpeg, ts); jpeg is None when no frame arrived within STALE_S (frozen images are never live)."""
         with self._lock:
-            return self._seq, self._jpeg, self._ts
+            fresh = self._jpeg is not None and (time.monotonic() - self._ts) < STALE_S
+            return self._seq, (self._jpeg if fresh else None), self._ts
 
     def fps(self) -> float:
+        now = time.monotonic()
         with self._lock:
-            t = self._times
+            t = [x for x in self._times if now - x < STALE_S]
             return round((len(t) - 1) / (t[-1] - t[0]), 1) if len(t) > 1 and t[-1] > t[0] else 0.0
 
 
@@ -163,6 +172,7 @@ def make_handler(source: FrameSource, auth: Auth, secure_cookie: bool = False):
     class Handler(BaseHTTPRequestHandler):
         server_version = 'JarvisVision/1'
         sys_version = ''
+        timeout = IO_TIMEOUT_S      # every read and write on the connection is bounded
 
         def log_message(self, fmt, *args):  # never log query strings, cookies or tokens
             logging.info('%s %s', self.client_address[0], self.command + ' ' + self.path.split('?')[0])
@@ -203,7 +213,7 @@ def make_handler(source: FrameSource, auth: Auth, secure_cookie: bool = False):
             self._send(401, b'Unauthorized', extra=[('WWW-Authenticate', 'Bearer')])
 
         def do_HEAD(self):
-            self.do_GET()
+            self.do_GET()                   # /stream returns headers only for HEAD (see _stream)
 
         def do_GET(self):
             path = urllib.parse.urlparse(self.path).path
@@ -221,8 +231,11 @@ def make_handler(source: FrameSource, auth: Auth, secure_cookie: bool = False):
                 return self._send(200, (VIEW_PAGE % {'label': label, 'bg': bg}).encode(), 'text/html; charset=utf-8')
             if path == '/status':
                 import json
+                seq, jpeg, _ = source.latest()
+                available = jpeg is not None
                 body = json.dumps({'source': 'sim' if source.simulated else 'camera', 'fps': source.fps(),
-                                   'frames': source.latest()[0], 'error': source.last_error,
+                                   'frames': seq, 'available': available,
+                                   'error': source.last_error or ('' if available else 'no recent frames'),
                                    'read_only': True}).encode()
                 return self._send(200, body, 'application/json')
             if path == '/snapshot.jpg':
@@ -237,9 +250,11 @@ def make_handler(source: FrameSource, auth: Auth, secure_cookie: bool = False):
             if auth.locked_out(ip):
                 return self._send(429, b'Too many failed attempts', extra=[('Retry-After', '60')])
             try:
-                n = min(int(self.headers.get('Content-Length', '0')), 1024)
+                n = int(self.headers.get('Content-Length', ''))
             except ValueError:
-                n = 0
+                return self._send(411, b'Content-Length required')
+            if n < 0 or n > 1024:
+                return self._send(413 if n > 1024 else 400, b'Invalid Content-Length')
             form = urllib.parse.parse_qs(self.rfile.read(n).decode('utf-8', 'ignore'))
             if not auth.check_token(form.get('token', [''])[0], ip):
                 return self._send(401, b'Invalid token')
@@ -264,6 +279,8 @@ def make_handler(source: FrameSource, auth: Auth, secure_cookie: bool = False):
                 self.send_header('Cache-Control', 'no-store')
                 self.send_header('X-Content-Type-Options', 'nosniff')
                 self.end_headers()
+                if self.command == 'HEAD':
+                    return
                 started, last_seq, sent = time.monotonic(), -1, 0
                 while time.monotonic() - started < MAX_STREAM_SECONDS:
                     seq, jpeg, ts = source.latest()
@@ -291,16 +308,36 @@ def build_camera(backend: str, device: int, cal: CameraCalibration):
     return FakeCameraHAL(calibration=cal)
 
 
+class _Server(ThreadingHTTPServer):
+    pass
+
+
+class _TLSServer(ThreadingHTTPServer):
+    """TLS is negotiated in the per-connection worker thread, never in accept(), so a silent client
+    cannot block the accept loop; the handshake is bounded by IO_TIMEOUT_S."""
+    tls_context = None
+
+    def finish_request(self, request, client_address):
+        try:
+            request.settimeout(IO_TIMEOUT_S)
+            request = self.tls_context.wrap_socket(request, server_side=True)
+        except (ssl.SSLError, OSError):
+            return
+        super().finish_request(request, client_address)
+
+
 def create_server(host, port, source, auth, allow_lan=False, tls=None):
     if host not in ('127.0.0.1', 'localhost', '::1') and not allow_lan:
         raise PermissionError('non-loopback bind requires --allow-lan (owner-approved network exposure)')
-    server = ThreadingHTTPServer((host, port), make_handler(source, auth, secure_cookie=bool(tls)))
+    cls = _TLSServer if tls else _Server
+    cls.address_family = socket.AF_INET6 if ':' in host else socket.AF_INET
+    server = cls((host, port), make_handler(source, auth, secure_cookie=bool(tls)))
     server.daemon_threads = True
     if tls:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(*tls)
-        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        server.tls_context = ctx
     return server
 
 
