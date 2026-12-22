@@ -102,7 +102,9 @@ def active_config() -> RuntimeConfig:
                 raise
             return _active["config"]
         if _active["config"] is None:
-            _active.update(fingerprint=fp, config=cfg, error=None, startup=cfg, restart=())
+            _active.update(fingerprint=fp, config=cfg, error=None, restart=())
+            if _active["startup"] is None:
+                _active["startup"] = cfg
             return cfg
         # CR-03: a valid edit that changes any restart-required key is NOT applied.
         # The whole previous snapshot stays active, so it always matches what the
