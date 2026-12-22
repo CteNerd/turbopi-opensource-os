@@ -20,3 +20,11 @@ Keep Python services and the arbiter contract. Make these targeted changes:
 ## Verification
 - All existing arbiter tests pass unchanged.
 - New concurrency tests (parallel HTTP + WS command storms) show no lost E-stop and no motion after the latch.
+
+## Amendment (2026-12-21, S1-4 #93): concurrency design
+- **Chosen:** a single re-entrant lock in `ControlArbiter`, not a command loop. Every entry point, including its battery poll and policy and all HAL output, is one critical section. This is the smallest change; it keeps E-stop synchronous with its HTTP response and gives consistent state snapshots. Details: `src/control/CONCURRENCY.md` (S1-4 PR).
+- **Precedence:** ESTOP > FAULT > DISARMED > ARMED.
+- **Arm epoch fencing:** the epoch advances on arm and on every exit from ARMED, and stale drive commands are rejected (`E_SESSION`).
+- **Disconnect:** a WebSocket disconnect or takeover disarms (interface §4.1).
+- **Deviation from "existing tests pass unchanged":** none were changed. Disconnect and takeover now also disarm, which existing tests allow.
+- **Still Python-level:** these are logic guarantees only. Hard stop guarantees remain below the Pi software (ADR-0005).
