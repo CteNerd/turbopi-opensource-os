@@ -604,7 +604,11 @@ def fetch_latest_stable_release() -> Optional[Dict]:
         Dictionary with 'version', 'url', and 'checksum' keys, or None if fetch fails
         or if essential fields are missing from the response
     """
-    github_api_url = "https://api.github.com/repos/CteNerd/turbopi-opensource-os/releases/latest"
+    # Overridable so tests use a deterministic local fixture (CR-02); same key as the updater.
+    github_api_url = os.environ.get(
+        'GITHUB_RELEASES_URL',
+        "https://api.github.com/repos/CteNerd/turbopi-opensource-os/releases/latest",
+    )
     
     try:
         # GitHub API requires a User-Agent header
