@@ -239,10 +239,11 @@ class ControlArbiter:
         if self.estop_latched:
             return {'status': 'blocked', 'code': 'E_ESTOP', 'message': 'clear E-Stop first'}
         self._poll_battery()
+        was_latched = self.battery.latched is not None
         ok, reason = self.battery.clear_fault()
         if ok:
             self._battery_latch_seen = self.battery.latched is not None
-            if not self._battery_latch_seen:
+            if was_latched and not self._battery_latch_seen:  # a no-op clear is not a recovery
                 self._emit('battery_clear')
         return {'status': 'cleared' if ok else 'blocked', 'message': reason}
 

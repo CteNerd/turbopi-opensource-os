@@ -336,6 +336,12 @@ class TestPrecedence(unittest.TestCase):
         arbiter.engage_estop()
         self.assertEqual(arbiter.clear_battery_fault()['code'], 'E_ESTOP')
 
+    def test_noop_clear_without_latched_fault_emits_no_recovery_event(self):
+        arbiter, hal, clock = make_arbiter()
+        arbiter.clear_battery_fault()
+        arbiter.clear_battery_fault()
+        self.assertEqual([e for e in hal.log if e[0] == 'battery_clear'], [])
+
     def test_clearing_estop_with_fault_latched_goes_to_fault(self):
         arbiter, hal, clock = make_arbiter()
         self.latch_battery(arbiter, clock, arbiter.battery_source)
@@ -421,7 +427,16 @@ class TestDeterministicFaultInjection(unittest.TestCase):
                     self.fail('HAL fault was not followed by zero and disarm')
         seen['hal_fault'] = sum(1 for e in hal.log if e[0] == 'hal_fault')
         seen['battery_latched'] = sum(1 for e in hal.log if e[0] == 'battery_latched')
-        seen['battery_clear'] = sum(1 for e in hal.log if e[0] == 'battery_clear')  # CR-04
+        # CR-04: only a clear that follows a battery_latched event is a genuine recovery;
+        # no-op clears before any fault must not satisfy the coverage check.
+        latched_open, recoveries = False, 0
+        for e in hal.log:
+            if e[0] == 'battery_latched':
+                latched_open = True
+            elif e[0] == 'battery_clear' and latched_open:
+                recoveries += 1
+                latched_open = False
+        seen['battery_clear'] = recoveries
         for key, count in seen.items():
             self.assertGreater(count, 0, f'fault/scenario never exercised: {key} ({seen})')
 
