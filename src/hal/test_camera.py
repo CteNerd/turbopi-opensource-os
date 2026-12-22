@@ -28,11 +28,13 @@ class TestCameraHAL(unittest.TestCase):
         self.assertEqual(calibration.fps, 15)
         self.assertEqual(calibration.pixel_format, 'rgb24')
 
-    def test_camera_calibration_falls_back_for_unsupported_format(self):
+    def test_camera_calibration_rejects_unsupported_format(self):
+        # S1-2: unsupported values are rejected by config validation, not silently replaced.
+        from config import ConfigError
         with patch.dict(os.environ, {'HAL_CAMERA_PIXEL_FORMAT': 'gray8'}, clear=False):
-            calibration = CameraCalibration.from_env()
-
-        self.assertEqual(calibration.pixel_format, 'rgb24')
+            with self.assertRaises(ConfigError) as ctx:
+                CameraCalibration.from_env()
+        self.assertIn('HAL_CAMERA_PIXEL_FORMAT', str(ctx.exception))
 
     def test_camera_must_be_open_before_capture(self):
         hal = FakeCameraHAL()

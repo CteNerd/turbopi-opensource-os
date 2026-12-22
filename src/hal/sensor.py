@@ -1,27 +1,15 @@
 #!/usr/bin/env python3
 """Sensor HAL primitives with config-driven calibration offsets."""
 
-import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Dict, Iterable, Optional
+from config import get_config
 
 
 class SensorError(Exception):
     """Raised when sensor reads fail or unknown sensors are requested."""
-
-
-def _get_float(name: str, default: float) -> float:
-    """Read a float from the environment with a safe default."""
-    value = os.environ.get(name)
-    if value is None:
-        return default
-
-    try:
-        return float(value)
-    except ValueError:
-        return default
 
 
 @dataclass(frozen=True)
@@ -31,11 +19,13 @@ class SensorCalibration:
     distance_offset_cm: float = 0.0
 
     @classmethod
-    def from_env(cls) -> 'SensorCalibration':
-        """Load sensor calibration values from config.env."""
-        return cls(
-            distance_offset_cm=_get_float('HAL_SENSOR_DISTANCE_OFFSET_CM', 0.0),
-        )
+    def from_config(cls, cfg=None) -> 'SensorCalibration':
+        """Load sensor calibration from the validated runtime config (S1-2)."""
+        cfg = cfg or get_config()
+        return cls(distance_offset_cm=cfg['HAL_SENSOR_DISTANCE_OFFSET_CM'])
+
+    from_env = from_config  # backward-compatible name; reads validated config
+
 
 
 @dataclass(frozen=True)

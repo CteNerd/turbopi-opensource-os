@@ -105,7 +105,7 @@ jobs:
           done
 
           # Copy source modules (skip test files and __pycache__)
-          for module in api ui updater control hal vision voice; do
+          for module in api ui updater config control hal vision voice; do
             [ -d "src/$module" ] || continue
             mkdir -p "$STAGING/src/$module"
             find "src/$module" -maxdepth 1 -name "*.py" \

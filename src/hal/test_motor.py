@@ -133,36 +133,43 @@ class TestMotorCalibration(unittest.TestCase):
             board=board,
             max_duty=50,
             disabled_channels={3},
-            block_on_disabled_channels=True,
         )
         hal.arm()
 
         with self.assertRaises(MotorSafetyError):
             hal.set_velocity(VelocityCommand(linear_mps=0.2, angular_rps=0.0))
+        self.assertEqual(board.calls, [])  # nothing written to the driver
 
     @pytest.mark.fake_board_adapter  # R21: vendor adapter around an injected fake board
-    def test_vendor_hal_zeroes_disabled_channel_when_non_blocking(self):
+    def test_wheel_fault_block_cannot_be_disabled(self):
+        # S1-2 / interface 7.2: the non-blocking mode is removed. There is no
+        # constructor argument and no config key that permits motion on a disabled channel.
         board = FakeBoard()
-        hal = HiwonderTurboPiMotorHAL(
-            board=board,
-            max_duty=50,
-            disabled_channels={3},
-            block_on_disabled_channels=False,
-        )
-        hal.arm()
+        with self.assertRaises(TypeError):
+            HiwonderTurboPiMotorHAL(board=board, max_duty=50, disabled_channels={3}, block_on_disabled_channels=False)
+        from config import ConfigError
+        with patch.dict(os.environ, {'HAL_MOTOR_BLOCK_ON_DISABLED_CHANNELS': 'false'}, clear=False):
+            with self.assertRaises(ConfigError):
+                HiwonderTurboPiMotorHAL(board=board, max_duty=50)
 
-        hal.set_velocity(VelocityCommand(linear_mps=0.2, angular_rps=0.0))
-        self.assertEqual(board.calls[-1], [[1, -20], [2, 20], [3, 0], [4, 20]])
+    @pytest.mark.fake_board_adapter  # R21: vendor adapter around an injected fake board
+    def test_disabled_channel_allows_zero_output(self):
+        board = FakeBoard()
+        hal = HiwonderTurboPiMotorHAL(board=board, max_duty=50, disabled_channels={3})
+        hal.arm()
+        hal.stop()
         self.assertEqual(hal.backend_name(), 'vendor')
         self.assertEqual(hal.disabled_channels(), [3])
-        self.assertTrue(hal.degraded_reason().startswith('disabled_channels'))
 
-    def test_factory_returns_sim_when_vendor_backend_unavailable(self):
+    def test_vendor_backend_refused_by_config_in_sim_mode(self):
+        # S1-2: a vendor backend without a hardware-valid config is E_CONFIG, and the
+        # vendor class is never constructed (no silent fallback that hides the error).
         with patch.dict(os.environ, {'HAL_MOTOR_BACKEND': 'vendor'}, clear=False):
-            with patch('hal.motor.HiwonderTurboPiMotorHAL', side_effect=MotorSafetyError('unavailable')):
-                hal = create_motor_hal_from_env()
-
-        self.assertIsInstance(hal, SimulatedMotorHAL)
+            with patch('hal.motor.HiwonderTurboPiMotorHAL') as vendor_cls:
+                with self.assertRaises(MotorSafetyError) as ctx:
+                    create_motor_hal_from_env()
+        vendor_cls.assert_not_called()
+        self.assertIn('E_CONFIG', str(ctx.exception))
 
     def test_factory_can_require_vendor_backend(self):
         with patch.dict(
@@ -191,3 +198,18 @@ class TestMotorCalibration(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+import r21_guard  # noqa: E402
+
+
+class TestFalseyBoardCannotOpenHardware(unittest.TestCase):
+    """PR #110 review: the SIM guard and the board selection use the same predicate."""
+
+    def test_falsey_board_in_sim_config_is_refused_before_vendor_build(self):
+        for falsey in (False, 0, ''):
+            with patch.object(HiwonderTurboPiMotorHAL, '_build_vendor_board') as build:
+                with self.assertRaises(Exception):
+                    HiwonderTurboPiMotorHAL(board=falsey)
+            build.assert_not_called()
+        r21_guard.pending()  # drain: these refusals are the expected, recorded outcome

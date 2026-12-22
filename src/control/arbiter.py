@@ -2,39 +2,18 @@
 """Safety-aware control arbiter for manual teleoperation."""
 
 import logging
-import os
 import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
+from config import get_config
+from control.battery import BatteryAction, BatteryMonitor, BatteryThresholds, SimulatedBatterySource
 from control.behavior import BehaviorCommand
 from hal.head import HeadPosition, HeadSafetyError, create_head_hal_from_env
 from hal.motor import MotorSafetyError, VelocityCommand, create_motor_hal_from_env
 
 
 logger = logging.getLogger(__name__)
-
-
-def _get_float(name: str, default: float) -> float:
-    """Read float config values with safe defaults."""
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        return default
-
-
-def _get_int(name: str, default: int) -> int:
-    """Read integer config values with safe defaults."""
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return default
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
@@ -66,6 +45,8 @@ class ControlState:
     head_tilt_min_deg: float
     head_tilt_max_deg: float
     head_backend: str
+    battery: Optional[Dict[str, object]] = None
+    battery_alarm: bool = False
 
     def to_dict(self) -> Dict[str, object]:
         """Serialize to JSON-friendly dictionary."""
@@ -90,22 +71,29 @@ class ControlState:
             'head_tilt_min_deg': self.head_tilt_min_deg,
             'head_tilt_max_deg': self.head_tilt_max_deg,
             'head_backend': self.head_backend,
+            'battery': self.battery,
+            'battery_alarm': self.battery_alarm,
         }
 
 
 class ControlArbiter:
     """Arbiter that enforces safety before forwarding commands to motor HAL."""
 
-    def __init__(self, motor_hal=None, head_hal=None):
-        self.motor_hal = motor_hal or create_motor_hal_from_env()
-        self.head_hal = head_hal or create_head_hal_from_env()
-        self.max_linear_speed = max(_get_float('MAX_LINEAR_SPEED', 0.5), 0.01)
-        self.max_angular_speed = max(_get_float('MAX_ANGULAR_SPEED', 1.2), 0.01)
-        self.deadman_timeout_s = max(_get_int('DEADMAN_TIMEOUT_MS', 500), 1) / 1000.0
-        self.manual_override_timeout_s = max(
-            _get_int('MANUAL_OVERRIDE_TIMEOUT_MS', int(self.deadman_timeout_s * 1000)),
-            1,
-        ) / 1000.0
+    def __init__(self, motor_hal=None, head_hal=None, config=None, battery_monitor=None, battery_source=None,
+                 config_guard=None):
+        # Optional callable returning a reason to refuse arming for configuration
+        # reasons (CR-03: reload failed, or a restart-required change is pending).
+        # Only arm consults it; STOP, E-STOP and disarm never depend on configuration.
+        self._config_guard = config_guard
+        # All limits come from the validated runtime config (S1-2); no literals.
+        # An invalid configuration raises ConfigError (E_CONFIG) before any HAL exists.
+        self.config = config or get_config()
+        self.motor_hal = motor_hal or create_motor_hal_from_env(self.config)
+        self.head_hal = head_hal or create_head_hal_from_env(self.config)
+        self.max_linear_speed = self.config['MAX_LINEAR_SPEED']
+        self.max_angular_speed = self.config['MAX_ANGULAR_SPEED']
+        self.deadman_timeout_s = self.config['DEADMAN_TIMEOUT_MS'] / 1000.0
+        self.manual_override_timeout_s = self.config['MANUAL_OVERRIDE_TIMEOUT_MS'] / 1000.0
         self.estop_latched = False
         self.deadman_triggered = False
         self.last_heartbeat = time.monotonic()
@@ -113,9 +101,68 @@ class ControlArbiter:
         self.last_linear = 0.0
         self.last_angular = 0.0
         self.autonomy_command: Optional[BehaviorCommand] = None
+        # Battery monitor (S1-3). SIM backends get simulated telemetry; any other
+        # backend has no telemetry source yet (E4), so the monitor stays UNKNOWN
+        # and arming is refused. NOT verified physical protection (R18).
+        thresholds = BatteryThresholds.from_config(self.config)
+        self.battery = battery_monitor or BatteryMonitor(thresholds)
+        if battery_source is None and thresholds is not None and self.motor_hal.backend_name() == 'sim':
+            try:
+                battery_source = SimulatedBatterySource(thresholds, profile=self.config['BATTERY_SIM_PROFILE'])
+            except ValueError as exc:
+                # Fail closed: no telemetry source, so the monitor stays UNKNOWN and arming is refused.
+                logger.error('Battery simulation unavailable: %s', exc)
+                battery_source = None
+        self.battery_source = battery_source
+        self.battery_alarm = False
+        self.battery_events = []
+
+    def _poll_battery(self) -> None:
+        """Feed due telemetry, detect staleness and apply the battery policy.
+
+        The policy is applied after *every* buffered sample, with the armed state
+        refreshed each time, so a LOW or latched condition confirmed inside a
+        drained buffer zeroes and disarms even if later samples recover (PR #99 review).
+        """
+        now = self.battery.now_ms()
+        if self.battery_source is not None:
+            for t_ms, mv in self.battery_source.poll(now):
+                armed = self.motor_hal.get_state().armed
+                # Staleness is checked at each sample's timestamp before it is used.
+                self.battery.on_sample(mv, t_ms, armed=armed)
+                self._apply_battery_policy()
+        self.battery.tick(self.motor_hal.get_state().armed, now)
+        self._apply_battery_policy()
+
+    def _apply_battery_policy(self) -> None:
+        armed = self.motor_hal.get_state().armed
+        action = self.battery.required_action(armed)
+        self.battery_alarm = action == BatteryAction.ALARM
+        if action == BatteryAction.FAULT and armed:
+            self._zero_and_disarm()
+            self.battery_events.append(('battery_fault', self.battery.state.value))
+            logger.error('Battery %s: zero output, latched FAULT', self.battery.state.value)
+        elif action == BatteryAction.DISARM:
+            self._zero_and_disarm()
+            self.battery_events.append(('battery_low_disarm', self.battery.state.value))
+            logger.warning('Battery LOW while armed: zero output, DISARMED')
+
+    def _zero_and_disarm(self) -> None:
+        try:
+            self.motor_hal.stop()
+        except MotorSafetyError as exc:
+            logger.error('Motor stop failed: %s', exc)
+        self.disarm()
+
+    def clear_battery_fault(self) -> Dict[str, object]:
+        """Operator clear of a latched battery fault (needs the dwell to have elapsed)."""
+        self._poll_battery()
+        ok, reason = self.battery.clear_fault()
+        return {'status': 'cleared' if ok else 'blocked', 'message': reason}
 
     def get_state(self) -> ControlState:
         """Return current control state for API/UI status updates."""
+        self._poll_battery()
         current_mode = 'disabled'
         active_behavior = None
         if self.motor_hal.get_state().armed:
@@ -146,12 +193,21 @@ class ControlArbiter:
             head_tilt_min_deg=self.head_hal.calibration.tilt_min_deg,
             head_tilt_max_deg=self.head_hal.calibration.tilt_max_deg,
             head_backend=self.head_hal.backend_name(),
+            battery=self.battery.snapshot(),
+            battery_alarm=self.battery_alarm,
         )
 
     def arm(self) -> Dict[str, object]:
         """Arm control path unless E-Stop is latched."""
         if self.estop_latched:
             return {'status': 'blocked', 'message': 'Cannot arm while E-Stop is latched'}
+        reason = self._config_guard() if self._config_guard is not None else None
+        if reason:
+            return {'status': 'blocked', 'code': 'E_CONFIG', 'message': f'Cannot arm: {reason}'}
+        self._poll_battery()
+        permitted, reason = self.battery.arm_permitted()
+        if not permitted:
+            return {'status': 'blocked', 'message': f'Cannot arm: {reason}'}
 
         self.motor_hal.arm()
         self.deadman_triggered = False
@@ -197,6 +253,7 @@ class ControlArbiter:
 
     def apply_drive(self, linear_mps: float, angular_rps: float) -> Dict[str, object]:
         """Validate and route manual drive command through motor HAL."""
+        self._poll_battery()
         self._enforce_deadman()
         if self.estop_latched:
             return {'status': 'blocked', 'message': 'E-Stop is latched'}
@@ -223,6 +280,7 @@ class ControlArbiter:
 
     def apply_autonomy(self, command: BehaviorCommand) -> Dict[str, object]:
         """Apply autonomous behavior command unless manual control has priority."""
+        self._poll_battery()
         self._enforce_deadman()
         self.heartbeat()
         if self.estop_latched:
@@ -303,7 +361,8 @@ class ControlArbiter:
         return self.stop()
 
     def check_safety(self) -> None:
-        """Public hook for timers/loops to enforce deadman timeout."""
+        """Public hook for timers/loops: battery policy, then deadman timeout."""
+        self._poll_battery()
         self._enforce_deadman()
 
     def _enforce_deadman(self) -> None:

@@ -68,12 +68,15 @@ class TestHeadHAL(unittest.TestCase):
         self.assertEqual(position.pan_deg, 5.0)
         self.assertEqual(position.tilt_deg, -3.0)
 
-    def test_invalid_backend_falls_back_to_sim(self):
+    def test_vendor_backend_refused_by_config_in_sim_mode(self):
+        # S1-2: a vendor backend without a hardware-valid config is E_CONFIG, and the
+        # vendor class is never constructed (no silent fallback that hides the error).
         with patch.dict(os.environ, {'HAL_HEAD_BACKEND': 'vendor'}, clear=False):
-            with patch('hal.head.HiwonderTurboPiHeadHAL', side_effect=HeadSafetyError('missing')):
-                hal = create_head_hal_from_env()
-
-        self.assertEqual(hal.backend_name(), 'sim')
+            with patch('hal.head.HiwonderTurboPiHeadHAL') as vendor_cls:
+                with self.assertRaises(HeadSafetyError) as ctx:
+                    create_head_hal_from_env()
+        vendor_cls.assert_not_called()
+        self.assertIn('E_CONFIG', str(ctx.exception))
 
     def test_factory_can_require_vendor_backend(self):
         with patch.dict(
@@ -124,3 +127,19 @@ class TestHeadHAL(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+import r21_guard  # noqa: E402
+
+
+class TestFalseyBoardCannotOpenHardware(unittest.TestCase):
+    """PR #110 review: the SIM guard and the board selection use the same predicate."""
+
+    def test_falsey_board_in_sim_config_is_refused_before_vendor_build(self):
+        from hal.head import HiwonderTurboPiHeadHAL
+        for falsey in (False, 0, ''):
+            with patch.object(HiwonderTurboPiHeadHAL, '_build_vendor_board') as build:
+                with self.assertRaises(Exception):
+                    HiwonderTurboPiHeadHAL(board=falsey)
+            build.assert_not_called()
+        r21_guard.pending()  # drain: these refusals are the expected, recorded outcome
