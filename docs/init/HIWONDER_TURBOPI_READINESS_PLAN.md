@@ -6,6 +6,36 @@ This document captures hardware/software facts verified from available TurboPi v
 the current repository readiness status, blocking gaps, and a concrete plan to complete
 robot bring-up safely.
 
+## Revival Update (2026-12-22): verified on the recovery card
+
+This section supersedes the conflicting statements later in this document. Evidence tags: **[OBSERVED]** verified on the unit or its image in 2026-12; **[HIST]** recorded earlier in this document and not re-verified; **[PROPOSED]** plan. Details: [`docs/revival/`](../revival/README.md), in particular `E1_RECOVERY_VERIFICATION.md` and `JARVIS_REVIVAL_DISCOVERY.md`.
+
+**Reference preservation (E1.2/E1.3):**
+- The original card is imaged into encrypted storage and verified twice by SHA-256. It is now archived and unmodified.
+- A 64 GB recovery card was restored from that image. It boots to the same OS, kernel, packages and runtime (release `0.1.18`), with the API healthy and control disarmed. It is now the working card.
+
+**Verified hardware and runtime facts (read-only):**
+
+| Item | Verified value |
+|---|---|
+| Board | Raspberry Pi 5 Model B Rev 1.0, 8 GB |
+| OS / kernel | Debian 12 vendor desktop image (based on RPi reference 2023-12-05) / `6.6.20+rpt-rpi-2712` |
+| Expansion board link | UART0 (`/dev/ttyAMA0`, `dtparam=uart0=on`); vendor framed protocol |
+| I2C-1 devices | Sonar/RGB module and line follower present per vendor material; not probed. Addresses are recorded privately (vendor-derived, ADR-0008). |
+| Keys / LEDs | Two keys and two LEDs on the Pi GPIO; pin map recorded privately (vendor-derived) |
+| Camera | USB UVC `32e6:9005`; no microphone present |
+| Servo centres | Unit calibration; recorded privately only, and **not validated** (E6.6) |
+
+**New findings that change bring-up risk:**
+1. [OBSERVED] **The vendor low-battery alarm had been locally weakened** so that it would not trigger at the observed readings. Our runtime has **no** battery monitoring. Battery telemetry is below the vendor-documented warning level and disagrees with an owner meter reading. The battery is **not** considered healthy until E1.1 triage. No threshold is treated as validated.
+2. [OBSERVED] **The channel-3 safety gate is not applied** on the deployed runtime. `/control/state` reports `motor_disabled_channels: []`, despite the CH3 hardening note below. Also, **the deployed motor duty cap was raised from 35 % to 100 %**, found in the E1.4 offline extraction. The new architecture enforces conservative, evidence-based limits, and wheel faults cannot be bypassed by configuration (P25 requirement; interface §7). RECOVERY's live configuration is **not** being changed now; P23 is deferred. The historical 35 % value is not an approved limit.
+3. [OBSERVED] **Two writers to the motor controller.** The vendor app and our API both open the expansion-board UART. This is fixed by E1.5 containment, and later by `jarvis-board` as the exclusive owner (ADR-0004).
+4. [OBSERVED] **A vendor key handler can start an actuator self-test** that drives the motors. With the battery switch ON, that moves the wheels. It is removed by E1.5 containment.
+5. [OBSERVED] **Vendor network services enlarge the attack surface.** The assessment is kept in private evidence until it is remediated (E1.5, E5).
+6. The statement "Software integration work is complete" below is **superseded**. Remaining work is tracked in `docs/revival/BACKLOG.md`: failsafe gate E6, security baseline E5, provenance E8.
+
+**Physical-test preconditions:** see [ADR-0012](../revival/adr/0012-hardware-authorization-levels.md) authorization levels. The project is at **L0**. The battery switch stays OFF until the L2 entry conditions are met; motion needs L3 (approved protocol, cutoff verified, validated minimum calibration).
+
 ## Source Inputs Used
 
 - Vendor manual pages and tutorial PDFs exported from Google Drive bundle roots:
@@ -35,20 +65,8 @@ robot bring-up safely.
   - Vendor camera code opens camera via `cv2.VideoCapture(-1)`
   - Vendor defaults set to `640x480`, `30 FPS`, YUYV fourcc
 - Servo configuration observed from vendor files:
-  - `servo1: 1535`
-  - `servo2: 1500`
-- Vendor drivetrain mapping observed from `HiwonderSDK/mecanum.py`:
-  - Motor channels are `1..4`
-  - Vendor wheel layout comment maps channels to positions:
-    - `1`: front-left
-    - `2`: front-right
-    - `3`: rear-left
-    - `4`: rear-right
-  - Vendor sign convention in mixed command is:
-    - `1`: inverted (`-v1`)
-    - `2`: non-inverted (`v2`)
-    - `3`: inverted (`-v3`)
-    - `4`: non-inverted (`v4`)
+  - Servo centre values: unit calibration, now recorded privately only (removed from this public document, 2026-12-22, review R05). They are not validated.
+- Vendor drivetrain channel-to-wheel mapping and sign convention: vendor-derived. Recorded privately only, and **not validated** on this unit (E6.5, ADR-0008). Removed from this public document on 2026-12-22 (review R20). Earlier revisions remain in git history (P27).
 - Motor probe on physical robot (wheels lifted, low duty) indicated:
   - Channels `1`, `2`, `4` respond
   - Channel `3` initially produced stuck/noise behavior and did not spin normally
@@ -95,8 +113,7 @@ robot bring-up safely.
 - Added a config-selectable motor HAL backend with safe fallback:
   - `HAL_MOTOR_BACKEND=sim` (default)
   - `HAL_MOTOR_BACKEND=vendor` (Hiwonder SDK when available)
-- Added vendor-proven motor channel/sign mapping in HAL adapter:
-  - `1:-left`, `2:right`, `3:-left`, `4:right`
+- Added a motor channel/sign mapping in the HAL adapter, derived from vendor material. It is unvalidated and subject to the ADR-0008 provenance review.
 - Added hardening control for unhealthy channels:
   - `HAL_MOTOR_DISABLED_CHANNELS` (for example `3`)
   - `HAL_MOTOR_BLOCK_ON_DISABLED_CHANNELS=true` to fail safe on degraded path
@@ -178,7 +195,7 @@ Exit criteria:
 
 1. Run and record the M3/M4 swap isolation test result to classify channel `3` issue as board-path vs motor/cable-path.
 2. Record final channel-to-wheel and polarity table from live probe results after isolation.
-3. Start Phase 1 coding with a hardware adapter that uses the vendor-proven channel/sign convention and keeps disarmed startup.
+3. Start Phase 1 coding with a hardware adapter that uses a channel/sign convention that has been validated by bench evidence (E6.5) and keeps disarmed startup.
 4. Gate hardware activation behind config and keep simulation fallback path intact.
 5. Run safety regression tests focused on estop/deadman/disconnect before any floor motion tests.
 
