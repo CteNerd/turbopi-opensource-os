@@ -349,7 +349,33 @@ def _command_tokens(args) -> list:
     return tokens
 
 
-def _check_command(args, executable=None) -> None:
+#: Shell evaluation the static scan cannot model: expansion and substitution ($, `),
+#: eval/source, and piping into a shell or interpreter. Shell text using any of them
+#: is refused in tests outright (PR #97 review, round 10). The container (CR-01:
+#: no network, no capabilities, non-root) remains the primary control.
+_SHELL_EVAL_RE = re.compile(r"[$`]|(^|[\s;&|(])(eval|source|\.)\s|\|\s*(\S*/)?(sh|bash|dash|zsh|ksh|python3?)\b")
+_SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
+
+
+def _shell_texts(args) -> list:
+    """The parts of a command that a shell will evaluate."""
+    if isinstance(args, (str, bytes)):
+        return [os.fsdecode(args)]
+    try:
+        items = [os.fsdecode(a) if isinstance(a, (str, bytes, os.PathLike)) else str(a) for a in args]
+    except TypeError:
+        return []
+    if items and os.path.basename(items[0]) in _SHELLS and "-c" in items[1:]:
+        return items[items.index("-c", 1) + 1:][:1]
+    return []
+
+
+def _check_command(args, executable=None, shell=False) -> None:
+    texts = _shell_texts(args) if (shell or not isinstance(args, (str, bytes))) else []
+    for text in texts:
+        if _SHELL_EVAL_RE.search(text):
+            _record(f"system command: unsupported shell evaluation: {text[:200]}")
+            raise SystemCommandBlocked("[R21] shell expansion/eval is not allowed in tests")
     tokens = _command_tokens(args)
     if executable:
         tokens = [os.fsdecode(executable)] + tokens
@@ -371,12 +397,14 @@ _real_os_system = os.system
 
 
 def _guarded_execute_child(self, args, executable, *rest, **kwargs):
-    _check_command(args, executable)
+    # With shell=True, Popen passes the raw command string here: treat any string
+    # args as shell text (conservative; a plain program name has no $ or eval).
+    _check_command(args, executable, shell=isinstance(args, (str, bytes)))
     return _real_execute_child(self, args, executable, *rest, **kwargs)
 
 
 def _guarded_os_system(command):
-    _check_command(command)
+    _check_command(command, shell=True)
     return _real_os_system(command)
 
 

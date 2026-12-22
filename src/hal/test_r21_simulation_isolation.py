@@ -452,6 +452,29 @@ class TestSystemCommandsBlocked(unittest.TestCase):
                         os.system(text)
                 self.assertTrue(any(v.startswith('system command:') for v in r21_guard.pending()))
 
+    def test_shell_parameter_expansion_and_eval_refused(self):
+        # Round 10: the shell can assemble a command name the static scan never sees.
+        cases = [lambda: os.system('part=re; "${part}boot"'),
+                 lambda: os.system('eval re""boot'),
+                 lambda: os.system('echo cmVib290 | base64 -d | sh'),
+                 lambda: subprocess.run(['/bin/sh', '-c', 'part=re; "${part}boot"'], check=False),
+                 lambda: subprocess.run('x=$HOME; true', shell=True, check=False)]
+        for i, call in enumerate(cases):
+            with self.subTest(case=i):
+                r21_guard.pending()
+                with patch.object(r21_guard, '_real_os_system', side_effect=AssertionError('reached the shell')), \
+                        patch.object(r21_guard, '_real_execute_child', side_effect=AssertionError('reached exec')):
+                    with self.assertRaises(r21_guard.SystemCommandBlocked):
+                        call()
+                self.assertTrue(any('shell evaluation' in v for v in r21_guard.pending()))
+
+    def test_plain_shell_text_and_argv_still_allowed(self):
+        r21_guard.pending()
+        self.assertEqual(os.system('true'), 0)
+        self.assertEqual(subprocess.run(['sh', '-c', 'true && true'], check=False).returncode, 0)
+        self.assertEqual(subprocess.run([sys.executable, '-c', 'print(1)'], capture_output=True).returncode, 0)
+        self.assertEqual(r21_guard.pending(), [])
+
     def test_falsey_injected_board_cannot_reach_vendor_construction(self):
         from hal.motor import HiwonderTurboPiMotorHAL
         for falsey in (False, 0, ''):
