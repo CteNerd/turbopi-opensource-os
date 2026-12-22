@@ -136,6 +136,7 @@ class BoardServer:
         self._threads: List[threading.Thread] = []
         self._listener: Optional[socket.socket] = None
         core.on_flush = self._flush_motion
+        core.on_void = self._void_queued
         core.listeners.append(self._on_event)
 
     # ------------------------------------------------------------------ lifecycle
@@ -196,6 +197,8 @@ class BoardServer:
             while not self._stop.is_set() and conn.alive:
                 try:
                     chunk = conn.sock.recv(4096)
+                except socket.timeout:
+                    continue                      # the writer's send timeout shares this socket
                 except OSError:
                     break
                 if not chunk:
@@ -242,11 +245,10 @@ class BoardServer:
             conn.send(error_response(_seq_of(obj), exc.code, exc.message))
             return True
         if obj['op'] == 'estop':                  # priority path: ahead of the control queue
-            self._process(conn, obj, self.core.estop_epoch)
-            self._void_after_estop()
+            self._process(conn, obj, self.core.estop_epoch, self.core.now_ms(), before_ack=self._void_queued)
             return True
         try:
-            self.queue.put_nowait((conn, obj, self.core.estop_epoch))
+            self.queue.put_nowait((conn, obj, self.core.estop_epoch, self.core.now_ms()))
         except queue.Full:
             conn.send(error_response(_seq_of(obj), 'E_LIMIT', 'control queue full'))
         return True
@@ -254,20 +256,26 @@ class BoardServer:
     def _worker(self) -> None:
         while not self._stop.is_set():
             try:
-                conn, obj, epoch = self.queue.get(timeout=0.05)
+                conn, obj, epoch, received = self.queue.get(timeout=0.05)
             except queue.Empty:
                 continue
-            self._process(conn, obj, epoch)
+            self._process(conn, obj, epoch, received)
 
-    def _process(self, conn: _Conn, obj: Dict[str, Any], admitted_epoch: int) -> None:
+    def _process(self, conn: _Conn, obj: Dict[str, Any], admitted_epoch: int, received_ms: Optional[int] = None,
+                 before_ack=None) -> None:
         with conn.dlock:
             if not conn.alive:
                 return                              # a dropped connection never creates or keeps a session
             if obj['op'] == 'hello' and conn.sid:   # a new handshake ends the connection's previous session
                 self.core.session_closed(conn.sid)
                 conn.sid = None
-            out = self.core.handle(obj, admitted_epoch=admitted_epoch)
             seq = _seq_of(obj)
+            if obj['op'] != 'hello' and obj.get('sid') != conn.sid:   # a SID is usable only on its own connection
+                conn.send(error_response(seq, 'E_SESSION', 'sid is not bound to this connection'))
+                return
+            out = self.core.handle(obj, admitted_epoch=admitted_epoch, received_ms=received_ms)
+            if out.get('ok') and before_ack:
+                before_ack()                        # accepted E-stop voids the queue before its ACK is visible
             if out.get('ok'):
                 if obj['op'] == 'hello':
                     conn.sid = out['sid']
@@ -279,16 +287,16 @@ class BoardServer:
         conn.send(resp)
 
     def _answer_removed(self, removed, message: str) -> None:
-        for conn, obj, _epoch in removed:
+        for conn, obj, *_rest in removed:
             conn.send(error_response(_seq_of(obj), 'E_SESSION', message))
 
     def _flush_motion(self) -> None:
         """Called by the core when ARMED is left: queued motion commands can never resume motion."""
         self._answer_removed(self.queue.remove_if(lambda i: i[1]['op'] in MOTION_OPS), 'flushed: arm epoch ended')
 
-    def _void_after_estop(self) -> None:
-        """An E-stop voids queued arm, clear and motion requests: recovery needs fresh actions."""
-        self._answer_removed(self.queue.remove_if(lambda i: i[1]['op'] in ESTOP_VOIDED_OPS), 'voided by E-stop')
+    def _void_queued(self) -> None:
+        """An accepted E-stop or a lease loss voids queued arm, clear and motion requests: recovery needs fresh actions."""
+        self._answer_removed(self.queue.remove_if(lambda i: i[1]['op'] in ESTOP_VOIDED_OPS), 'voided by E-stop or lease loss')
 
     def _on_event(self, event: Dict[str, Any]) -> None:
         for conn in list(self._conns.values()):

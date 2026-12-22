@@ -61,6 +61,9 @@ class SimOutput:
         self.set(t_ms, (0.0, 0.0, 0.0, 0.0), tag)
 
 
+LEASE_OPS = ('arm', 'drive', 'hold')
+
+
 class BoardCore(ReferenceChecker):
     def __init__(self, *, clock: Callable[[], float], config=None, config_error: Optional[str] = None,
                  calibration: Optional[Dict[str, Any]] = None, state_dir: Optional[str] = None,
@@ -73,7 +76,7 @@ class BoardCore(ReferenceChecker):
         #: Shared secret for arm-class grants. In the sim it is injected or random per process (never real).
         self.grant_key = grant_key if grant_key is not None else secrets.token_bytes(32)
         self.shutting_down = False
-        self.estop_epoch = 0                      # advances on every E-stop; stamps queued requests
+        self.estop_epoch = 0                      # fence epoch: advances on every E-stop and lease loss; stamps queued requests
         self.config = config
         self.config_error = config_error
         self.calibration = SYNTHETIC_CALIBRATION if calibration is None else calibration
@@ -82,6 +85,7 @@ class BoardCore(ReferenceChecker):
         self.events: List[Dict[str, Any]] = []
         self.listeners: List[Callable[[Dict[str, Any]], None]] = []
         self.on_flush: Optional[Callable[[], None]] = None
+        self.on_void: Optional[Callable[[], None]] = None   # queued arm/clear/motion voided by a fence
         self._eseq = 0
         self.started = False
         # machine state
@@ -255,8 +259,9 @@ class BoardCore(ReferenceChecker):
 
     def _latch_fault(self, code: str, reason: str) -> None:
         self._leave_armed(reason)
-        if code not in self.faults:
-            self.faults[code] = None
+        newly = code not in self.faults
+        self.faults[code] = None                  # every occurrence restarts the recovery dwell
+        if newly:
             self._persist()
             self._emit('fault_latched', codes=[code])
         self._sync_state(reason)
@@ -281,7 +286,10 @@ class BoardCore(ReferenceChecker):
     def _expire_lease(self, now: int) -> None:
         if self.armed and self.lease_deadline_ms is not None and now >= self.lease_deadline_ms:
             epoch = self.arm_epoch
+            self.estop_epoch += 1                 # fence: requests queued before the loss cannot re-arm
             self._leave_armed('lease_lost')
+            if self.on_void:
+                self.on_void()
             self._emit('lease_lost', arm_epoch=epoch)
             self._sync_state('lease_lost')
 
@@ -336,7 +344,7 @@ class BoardCore(ReferenceChecker):
 
     # ------------------------------------------------------------------ request handling
     def handle(self, obj: Dict[str, Any], now_ms: Optional[int] = None,
-               admitted_epoch: Optional[int] = None) -> Dict[str, Any]:
+               admitted_epoch: Optional[int] = None, received_ms: Optional[int] = None) -> Dict[str, Any]:
         """``admitted_epoch`` is the E-stop epoch when the request was queued: arm, clear and motion
         requests that predate an E-stop are refused, so recovery needs fresh operator actions."""
         with self.lock:
@@ -350,7 +358,13 @@ class BoardCore(ReferenceChecker):
                 return {'ok': False, 'error': 'E_STATE', 'message': 'board is shutting down'}
             if admitted_epoch is not None and admitted_epoch != self.estop_epoch and op in ESTOP_VOIDED_OPS:
                 return {'ok': False, 'error': 'E_SESSION', 'message': 'request predates an E-stop'}
+            lease_ms = obj.get('lease_ms') if op in LEASE_OPS else None
+            if received_ms is not None and isinstance(lease_ms, int) and received_ms + lease_ms <= now:
+                return {'ok': False, 'error': 'E_LEASE', 'message': 'lease deadline passed while queued'}
             out = super().handle(obj, now)
+            if (out.get('ok') and received_ms is not None and isinstance(lease_ms, int)
+                    and self.lease_deadline_ms is not None):
+                self.lease_deadline_ms = min(self.lease_deadline_ms, received_ms + lease_ms)  # §3.1: from receipt
             self._sync_state('request')
             if not out.get('ok'):
                 out['message'] = self.last_error_message[:200] or out['error']
