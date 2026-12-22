@@ -112,7 +112,8 @@ class TestConcurrentControlStress(unittest.TestCase):
 
         deadline = time.monotonic() + STRESS_SECONDS
         errors, snapshots = [], []
-        counts = {'estop': 0, 'arm_ok': 0, 'drive_ok': 0, 'stale': 0, 'takeover': 0}
+        counts = {'estop': 0, 'arm_ok': 0, 'drive_ok': 0, 'stale': 0, 'takeover': 0,
+                  'disarm': 0, 'clear_attempt': 0}
         count_lock = threading.Lock()
 
         def bump(key):
@@ -151,6 +152,17 @@ class TestConcurrentControlStress(unittest.TestCase):
                 bump('estop')
                 time.sleep(rng.uniform(0.02, 0.1))
                 post('/control/estop/reset')
+
+        def http_disarm_and_clear():
+            # CR-04: disarm and battery-fault clear race with arm, drive, the safety
+            # loop's battery polling and state reads.
+            rng = random.Random(4)
+            while time.monotonic() < deadline:
+                time.sleep(rng.uniform(0.1, 0.4))
+                post('/control/disarm')
+                bump('disarm')
+                post('/control/battery/clear')
+                bump('clear_attempt')
 
         def http_state_reader():
             while time.monotonic() < deadline:
@@ -193,7 +205,8 @@ class TestConcurrentControlStress(unittest.TestCase):
                     ws.recv(timeout=5)
 
         workers = [threading.Thread(target=guard(f)) for f in
-                   (http_arm, http_estop, http_state_reader, http_state_reader, ws_driver, ws_takeover)]
+                   (http_arm, http_estop, http_disarm_and_clear, http_state_reader, http_state_reader,
+                    ws_driver, ws_takeover)]
         try:
             for w in workers:
                 w.start()
@@ -209,7 +222,7 @@ class TestConcurrentControlStress(unittest.TestCase):
         self.assertEqual(errors, [])
         check_log(hal.log)
         # Every scenario was actually exercised.
-        for key in ('estop', 'arm_ok', 'drive_ok', 'stale', 'takeover'):
+        for key in ('estop', 'arm_ok', 'drive_ok', 'stale', 'takeover', 'disarm', 'clear_attempt'):
             self.assertGreater(counts[key], 0, (key, counts))
         self.assertGreater(len(hal.nonzero_outputs()), 0)
         self.assertGreater(len(snapshots), 50)
@@ -217,6 +230,7 @@ class TestConcurrentControlStress(unittest.TestCase):
         self.assertIn(('battery_latched',), hal.log)
         after = hal.log[hal.log.index(('battery_latched',)):]
         self.assertNotIn(('arm',), after)
+        self.assertNotIn(('battery_clear',), after)  # CRITICAL persists: a clear never succeeds
         self.assertEqual([e for e in after if e[0] == 'out' and (e[1] or e[2])], [])
         final = arbiter.get_state()
         self.assertFalse(final.armed)

@@ -12,6 +12,15 @@ Implementation: `control/battery.py`. Spec: interface rev 3, section 8 (R14, R17
   - `LOW` zeroes output and goes to DISARMED (not latched);
   - `CRITICAL`, `SENSOR_FAULT` and `STALE` zero output and latch FAULT.
 - **Latched faults** clear only when the condition has been absent for `BATTERY_DWELL_MS`, **and** an operator clear arrives (`POST /control/battery/clear`). After a clear, the state is `UNKNOWN` and is re-confirmed over N samples. The monitor never re-arms anything.
+- **`clear_fault` enforces its own conditions (CR-05),** whatever the caller did:
+  - the last valid sample is no older than `BATTERY_STALE_MS` at clear time (otherwise `telemetry_stale`, and the dwell restarts);
+  - the most recent sample was valid and at or above critical + hysteresis;
+  - that condition held for `BATTERY_DWELL_MS`, measured between samples actually received. A gap longer than `BATTERY_STALE_MS` restarts the dwell, and it is never extrapolated past the last valid sample.
+- **Sample ordering (CR-06):**
+  - sample timestamps (monotonic ms) must strictly increase and may not be later than the monitor's clock;
+  - a duplicate, out-of-order or future sample is rejected before use: it never refreshes freshness, advances the staleness clock or counts toward a recovery dwell;
+  - rejections are counted (`rejected_samples`) and count toward the error streak, so a persistently misordered stream becomes `SENSOR_FAULT`.
+- **Bounded backlog (CR-07):** one poll of `SimulatedBatterySource` never replays more than `max(BATTERY_STALE_MS, initial history)` of samples. After a longer scheduling delay only the newest sample is delivered, so the gap appears as `STALE` (latched if armed) instead of being filled with buffered history. Memory and time do not grow with the delay.
 - **Transitions:**
   - downward transitions need N consecutive confirming samples (`BATTERY_CONFIRM_SAMPLES`);
   - `CRITICAL` and `SENSOR_FAULT` are immediate;
@@ -34,6 +43,7 @@ The same block appears in `GET /control/state` as `battery`, with a sibling `bat
 | `mv` | int or null | Last valid sample, in mV |
 | `age_ms` | int or null | Monotonic age of the last valid sample |
 | `arm_permitted` | bool | Whether the battery allows arming now |
+| `rejected_samples` | int | Samples rejected for a duplicate, out-of-order or future timestamp (CR-06) |
 | `thresholds` | object or null | `warn_mv`, `low_mv`, `critical_mv`, `hysteresis_mv`, `stale_ms` |
 | `threshold_provenance` | string or null | `synthetic-sim-default`, or `config:<file\|env>` |
 | `physical_protection_verified` | bool | Always `false` until hardware validation (L2+) |

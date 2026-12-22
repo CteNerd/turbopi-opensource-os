@@ -40,28 +40,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
+      - name: Build the restricted Python 3.11 test image
+        # Network is used only to build the image (CR-01, P28).
+        run: docker build -t jarvis-test-py311 tools/test-env
 
-      - name: Install dependencies
-        run: pip install -r tools/test-env/requirements-test.txt
-
-      - name: Run full test suite (single invocation, simulation-isolated)
+      - name: Run full test suite in the restricted container
         run: |
-          # S1-1: every suite, including the API suites, in one invocation.
-          # The root conftest enforces simulation isolation (review R21):
+          # CR-01: tests run with no network, no devices, no privileges and every
+          # capability dropped (tools/test-env/run.sh). The Python-level R21
+          # guards in the root conftest stay active as defense in depth:
           # hardware device opens, vendor SDK imports and non-sim backends fail the run.
-          # Tests bind ephemeral ports only; no fixed ports, no /opt writes.
-          python -m pytest src -v --tb=short
+          tools/test-env/run.sh src -v --tb=short
 
   # -----------------------------------------------------------------------
   # Release job — only on vX.Y.Z tags, blocked until tests pass
   # -----------------------------------------------------------------------
+  # -----------------------------------------------------------------------
+  # Release gate (CR-08): refuses to publish unless the version-controlled
+  # RELEASE_STAGE file declares a deployable robot release. The development /
+  # simulation-only stage always fails here, before anything is built.
+  # -----------------------------------------------------------------------
+  release-gate:
+    name: Release stage gate
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check RELEASE_STAGE
+        run: python3 tools/release/check_release_gate.py RELEASE_STAGE
+
   release:
     name: Build and publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
+    needs: [test, release-gate]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -40,3 +40,16 @@ The tests use the unmodified production `ControlArbiter`. Its optional `on_event
   - a 10 s stress test with parallel HTTP (arm, E-stop, reset, state reads) and WebSocket clients (drive, stop, stale drives, takeover) against the real handlers, with a battery CRITICAL injected at 7.5 s;
   - the stop-on-exit hooks.
 - `src/ui/test_ui_server.py` and `src/updater/test_release_layout.py`: regressions.
+
+## CR-04 evidence (#104)
+CR-04 asks for concurrent battery polling, arming, disarming, drive commands, fault clearing and state reads to be handled. S1-4 satisfies it as follows:
+
+| Operation | How it is serialized | Test evidence |
+|---|---|---|
+| Battery polling and policy | `_poll_battery` and `_apply_battery_policy` run only inside locked entry points (`check_safety`, `arm`, `apply_*`, `clear_battery_fault`, `get_state`) | `TestProductionLocking`; stress test (CRITICAL injected while all clients run) |
+| Arm, disarm | `@_locked`. Arm also re-checks battery and config inside the same critical section | Stress test (HTTP arm and HTTP disarm clients); `check_log`: no arm while a fault is latched |
+| Drive | `@_locked` plus epoch fencing | Deterministic interleavings; stale-drive WebSocket client in the stress test |
+| Fault clearing | `@_locked`. ESTOP outranks it (`E_ESTOP`). `BatteryMonitor.clear_fault` enforces freshness and dwell itself (CR-05) | Stress test (HTTP clear client; no clear succeeds after CRITICAL); seeded fault injection (successful clears asserted); `TestPrecedence` |
+| State reads | `get_state` is `@_locked`, so snapshots are consistent | `test_state_read_never_sees_a_half_applied_estop`; `check_snapshot` on every stress-test read |
+
+Mutation checks: removing `@_locked` from `engage_estop`, or removing the shutdown latch, makes these tests fail.

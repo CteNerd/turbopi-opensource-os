@@ -32,3 +32,10 @@ cd src && python -m config.check /etc/turbopi/config.env   # exit 0 valid, 1 rej
 - `config_hash` includes only whether a secret is set, not its value.
 
 Passing validation is logic verification only. It is never evidence that a physical limit is safe (ADR-0005).
+
+## Lifecycle (CR-03)
+- **Restart-required keys:** every safety key, every `HAL_*` key, `JARVIS_MODE`, `JARVIS_EVIDENCE_IDS`, the listening hosts and ports, and `MANUAL_OVERRIDE_TIMEOUT_MS` (`schema.restart_required`). The arbiter and the HALs read these once, when they are built.
+- **A valid edit that changes any of them is not applied.** The whole previous snapshot stays active, including any hot keys edited at the same time, so the reported configuration always matches the running arbiter and HALs. `/health` lists the pending keys in `config_restart_required` (names only), and **arming is refused** (`E_CONFIG`) until the service is restarted or the edit is reverted.
+- **An invalid edit** keeps the last-known-good snapshot. It is reported in `config_reload_error`, and arming is refused until it is fixed.
+- **STOP, E-STOP and disarm never consult the configuration**, so they stay available after any edit.
+- Other keys (logging, update settings, names) hot-reload.

@@ -406,6 +406,7 @@ class TestDeterministicFaultInjection(unittest.TestCase):
                     self.fail('HAL fault was not followed by zero and disarm')
         seen['hal_fault'] = sum(1 for e in hal.log if e[0] == 'hal_fault')
         seen['battery_latched'] = sum(1 for e in hal.log if e[0] == 'battery_latched')
+        seen['battery_clear'] = sum(1 for e in hal.log if e[0] == 'battery_clear')  # CR-04
         for key, count in seen.items():
             self.assertGreater(count, 0, f'fault/scenario never exercised: {key} ({seen})')
 

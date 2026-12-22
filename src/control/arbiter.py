@@ -107,7 +107,7 @@ class ControlArbiter:
     """Arbiter that enforces safety before forwarding commands to motor HAL."""
 
     def __init__(self, motor_hal=None, head_hal=None, config=None, battery_monitor=None, battery_source=None,
-                 on_event=None):
+                 on_event=None, config_guard=None):
         self._lock = threading.RLock()
         self.arm_epoch = 0
         # Terminal latch set by shutdown(): rejects every arm and motion command afterwards.
@@ -117,6 +117,10 @@ class ControlArbiter:
         # synchronization of its own, so tests observe the production locking only.
         self._on_event = on_event
         self._battery_latch_seen = False
+        # Optional callable returning a reason to refuse arming for configuration
+        # reasons (CR-03: reload failed, or a restart-required change is pending).
+        # Only arm consults it; STOP, E-STOP and disarm never depend on configuration.
+        self._config_guard = config_guard
         # All limits come from the validated runtime config (S1-2); no literals.
         # An invalid configuration raises ConfigError (E_CONFIG) before any HAL exists.
         self.config = config or get_config()
@@ -301,6 +305,9 @@ class ControlArbiter:
             return self._shutdown_blocked()
         if self.estop_latched:
             return {'status': 'blocked', 'message': 'Cannot arm while E-Stop is latched'}
+        reason = self._config_guard() if self._config_guard is not None else None
+        if reason:
+            return {'status': 'blocked', 'code': 'E_CONFIG', 'message': f'Cannot arm: {reason}'}
         self._poll_battery()
         permitted, reason = self.battery.arm_permitted()
         if not permitted:

@@ -280,7 +280,9 @@ class TestRuntimeWiring(unittest.TestCase):
         with os.fdopen(fd, 'w') as fh:
             fh.write('LOG_LEVEL=INFO\n')
         self.addCleanup(os.remove, path)
-        with patch.dict(os.environ, {'JARVIS_CONFIG_FILE': path}):
+        import config.runtime as runtime
+        with patch.dict(runtime._active, _fresh_runtime(), clear=True), \
+                patch.dict(os.environ, {'JARVIS_CONFIG_FILE': path}):
             good = active_config()
             self.assertIsNone(reload_error())
             with open(path, 'w') as fh:
@@ -314,15 +316,103 @@ class TestRuntimeWiring(unittest.TestCase):
             self.assertIn('UTF-8', reload_error())
 
     def test_restart_required_keys_come_from_startup_snapshot(self):
-        from config import active_config, startup_config
-        first = startup_config()
+        import config.runtime as runtime
+        from config import active_config, pending_restart, startup_config
         fd, path = tempfile.mkstemp(suffix='.env')
         with os.fdopen(fd, 'w') as fh:
             fh.write('UI_PORT=9123\n')
         self.addCleanup(os.remove, path)
-        with patch.dict(os.environ, {'JARVIS_CONFIG_FILE': path}):
-            self.assertEqual(active_config()['UI_PORT'], 9123)
+        with patch.dict(runtime._active, _fresh_runtime(), clear=True), \
+                patch.dict(os.environ, {'JARVIS_CONFIG_FILE': path}):
+            first = startup_config()
+            self.assertEqual(first['UI_PORT'], 9123)
+            _rewrite(path, 'UI_PORT=9124\n')
+            self.assertEqual(active_config()['UI_PORT'], 9123)  # CR-03: not hot-applied
+            self.assertEqual(pending_restart(), ('UI_PORT',))
             self.assertIs(startup_config(), first)
+
+
+def _fresh_runtime():
+    return {"fingerprint": None, "config": None, "error": None, "startup": None, "restart": ()}
+
+
+def _rewrite(path, text):
+    """Rewrite a config file so the fingerprint always changes (size or mtime)."""
+    before = os.stat(path).st_mtime_ns
+    with open(path, 'w') as fh:
+        fh.write(text)
+    os.utime(path, ns=(before + 10_000_000, before + 10_000_000))
+
+
+class TestConfigLifecycle(unittest.TestCase):
+    """CR-03: restart-required keys never silently diverge from the running arbiter/HALs."""
+
+    def setUp(self):
+        import config.runtime as runtime
+        fd, self.path = tempfile.mkstemp(suffix='.env')
+        with os.fdopen(fd, 'w') as fh:
+            fh.write('MAX_LINEAR_SPEED=0.4\nLOG_LEVEL=INFO\n')
+        self.addCleanup(os.remove, self.path)
+        for p in (patch.dict(runtime._active, _fresh_runtime(), clear=True),
+                  patch.dict(os.environ, {'JARVIS_CONFIG_FILE': self.path})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_safety_edit_is_not_hot_applied_and_refuses_arm(self):
+        from config import active_config, arm_block_reason, pending_restart
+        from control.arbiter import ControlArbiter
+        arbiter = ControlArbiter(config=active_config(), config_guard=arm_block_reason)
+        self.assertIsNone(arm_block_reason())
+        _rewrite(self.path, 'MAX_LINEAR_SPEED=0.3\nLOG_LEVEL=INFO\n')
+        self.assertEqual(active_config()['MAX_LINEAR_SPEED'], 0.4)
+        self.assertEqual(arbiter.max_linear_speed, active_config()['MAX_LINEAR_SPEED'])  # no divergence
+        self.assertEqual(pending_restart(), ('MAX_LINEAR_SPEED',))
+        self.assertIn('restart required', arm_block_reason())
+        result = arbiter.arm()
+        self.assertEqual((result['status'], result['code']), ('blocked', 'E_CONFIG'))
+        # STOP, E-STOP and disarm never depend on configuration.
+        self.assertEqual(arbiter.stop()['status'], 'stopped')
+        self.assertEqual(arbiter.engage_estop()['status'], 'estop_engaged')
+        self.assertEqual(arbiter.disarm()['status'], 'disarmed')
+        # Reverting the edit clears the pending restart.
+        _rewrite(self.path, 'MAX_LINEAR_SPEED=0.4\nLOG_LEVEL=INFO\n')
+        self.assertEqual(pending_restart(), ())
+        self.assertIsNone(arm_block_reason())
+
+    def test_hot_key_edit_applies(self):
+        from config import active_config, arm_block_reason, pending_restart
+        active_config()
+        _rewrite(self.path, 'MAX_LINEAR_SPEED=0.4\nLOG_LEVEL=DEBUG\n')
+        self.assertEqual(active_config()['LOG_LEVEL'], 'DEBUG')
+        self.assertEqual(pending_restart(), ())
+        self.assertIsNone(arm_block_reason())
+
+    def test_mixed_edit_applies_nothing(self):
+        from config import active_config, pending_restart
+        active_config()
+        _rewrite(self.path, 'MAX_LINEAR_SPEED=0.3\nLOG_LEVEL=DEBUG\n')
+        cfg = active_config()
+        self.assertEqual((cfg['MAX_LINEAR_SPEED'], cfg['LOG_LEVEL']), (0.4, 'INFO'))
+        self.assertEqual(pending_restart(), ('MAX_LINEAR_SPEED',))
+
+    def test_invalid_edit_refuses_arm_but_not_stop(self):
+        from config import active_config, arm_block_reason
+        from control.arbiter import ControlArbiter
+        arbiter = ControlArbiter(config=active_config(), config_guard=arm_block_reason)
+        _rewrite(self.path, 'MAX_LINEAR_SPEED=0.4\nMAX_LINEAR_SPEED=0.4\n')
+        self.assertIn('reload failed', arm_block_reason())
+        self.assertEqual(arbiter.arm()['code'], 'E_CONFIG')
+        self.assertEqual(arbiter.engage_estop()['status'], 'estop_engaged')
+
+    def test_restart_required_classification(self):
+        from config.schema import SCHEMA, restart_required
+        for name, spec in SCHEMA.items():
+            if spec.safety or name.startswith('HAL_'):
+                self.assertTrue(restart_required(name), name)
+        for name in ('JARVIS_MODE', 'API_PORT', 'API_WS_PORT', 'UI_PORT', 'UI_HOST', 'API_HOST'):
+            self.assertTrue(restart_required(name), name)
+        for name in ('LOG_LEVEL', 'AUTO_UPDATE', 'ROBOT_NAME', 'AUTO_UPDATE_SCHEDULE_UTC'):
+            self.assertFalse(restart_required(name), name)
 
 
 class TestSimCamera(unittest.TestCase):

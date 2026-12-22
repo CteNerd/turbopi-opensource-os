@@ -24,3 +24,6 @@ The repository's old `.venv` is corrupted. It is left untouched (do not delete i
 python3.11 -m venv ~/.venvs/turbopi-test && ~/.venvs/turbopi-test/bin/pip install -r tools/test-env/requirements-test.txt
 ~/.venvs/turbopi-test/bin/python -m pytest src
 ```
+
+## CI (CR-01)
+GitHub Actions builds this image and runs the suite through `run.sh`, with the same restrictions: no network, no devices, no privileges, every capability dropped, and a non-root user. The Python-level R21 guards stay active inside the container as defense in depth.
