@@ -191,7 +191,9 @@ def _guard_hal_class(cls) -> None:
 
         def __init__(self, *a, **kw):
             board = kw["board"] if "board" in kw else (a[1] if len(a) > 1 else None)
-            if board is None:
+            # Falsey boards count as missing: the HALs use 'board or _build_vendor_board()',
+            # so board=False would otherwise reach real construction (PR #97 review).
+            if not board:
                 _record(f"non-sim backend init: {name} (no injected board)")
 
                 def _blocked_board(*_a, **_kw):
