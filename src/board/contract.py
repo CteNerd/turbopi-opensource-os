@@ -111,6 +111,7 @@ class ReferenceChecker:
         self.control_sid: Optional[str] = None
         self.seen_nonces: Set[str] = set()
         self.replays_logged: List[Tuple[str, int]] = []
+        self.last_error_message = ''
 
     # -- public ---------------------------------------------------------------------------
     def handle_raw(self, raw: bytes, now_ms: int = 0) -> Dict[str, Any]:
@@ -124,6 +125,7 @@ class ReferenceChecker:
             check_request(obj)
             return self._dispatch(obj, now_ms)
         except ProtocolError as exc:
+            self.last_error_message = exc.message
             return {'ok': False, 'error': exc.code}
 
     # -- internals ------------------------------------------------------------------------
@@ -144,6 +146,14 @@ class ReferenceChecker:
         if op == 'set_mode':
             self._check_set_mode(req)
         session['last_seq'] = req['seq']
+        return self.apply(req, now_ms)
+
+    def apply(self, req: Dict[str, Any], now_ms: int) -> Dict[str, Any]:
+        """Op semantics after every protocol check passed. The daemon (S1-6) overrides this and may
+        raise ``ProtocolError`` with a state-machine code. The oracle only tracks mode and profile."""
+        if req['op'] == 'set_mode':
+            self.mode = req['mode']
+            self.policy_profile = req.get('policy_profile', 'none')
         return {'ok': True}
 
     def _hello(self, req: Dict[str, Any]) -> Dict[str, Any]:
@@ -154,8 +164,15 @@ class ReferenceChecker:
         if role == 'control':
             if self.control_sid is not None:  # takeover: the old session ends
                 self.sessions[self.control_sid]['ended'] = True
+                self.session_ended(self.control_sid, 'takeover')
             self.control_sid = sid
         self.sessions[sid] = {'last_seq': 0, 'ended': False, 'role': role}
+        return self.hello_result(sid, role)
+
+    def session_ended(self, sid: str, reason: str) -> None:
+        """Hook: a session ended (takeover or close). The oracle has no output to zero."""
+
+    def hello_result(self, sid: str, role: str) -> Dict[str, Any]:
         return {'ok': True, 'sid': sid}
 
     def _check_grant(self, req: Dict[str, Any], now_ms: int) -> None:
@@ -173,5 +190,3 @@ class ReferenceChecker:
             raise ProtocolError('E_MODE', 'policy profiles are SIM-only (P33)')
         if self.backend == 'sim' and req['mode'] != 'SIM':
             raise ProtocolError('E_MODE', 'sim backend allows mode SIM only')
-        self.mode = req['mode']
-        self.policy_profile = profile

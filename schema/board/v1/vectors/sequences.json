@@ -1,6 +1,6 @@
 {
  "synthetic": true,
- "$comment": "Protocol-layer vectors. The state machine (leases, epochs, latches, battery) is S1-6. sids and boot ids are injected for determinism.",
+ "$comment": "Protocol-layer vectors. The reference checker and the S1-6 daemon both run them. A step may carry daemon_expect where the state machine (S1-6) refuses a protocol-valid message. sids and boot ids are injected for determinism.",
  "vectors": [
   {
    "name": "replayed seq is rejected",
@@ -1082,6 +1082,10 @@
      "now_ms": 0,
      "expect": {
       "ok": true
+     },
+     "daemon_expect": {
+      "ok": false,
+      "error": "E_STATE"
      }
     }
    ]

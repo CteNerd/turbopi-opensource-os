@@ -1,0 +1,543 @@
+"""Simulated ``jarvis-board`` core: the interface section 4 state machine on the ``sim`` backend (S1-6).
+
+L1 SIMULATION ONLY. There is no hardware backend here: no serial device, no GPIO, no vendor SDK.
+Passing tests verify state-machine and protocol *logic*. They are not evidence of physical safety (ADR-0005).
+
+Protocol layers (framing, schema, session, ``seq``, grant binding, P33 profile rule) come from the S1-5
+``ReferenceChecker``. This class adds the state machine on top: BOOT self-checks (S1-2 config and
+calibration validation), battery gating (S1-3), leases and epoch fencing, E-stop and fault latches with
+persistence and precedence (R15), bound grants (R16) and the BENCH/AUTONOMY policy profiles (P33).
+
+All time is the injected monotonic clock. Wall-clock time is never read.
+"""
+import json
+import os
+import secrets
+import threading
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+
+from board.calibration import (SYNTHETIC_CALIBRATION, calibration_hash, open_fault_channels, validate_calibration)
+from board.contract import ProtocolError, ReferenceChecker
+from control.battery import BatteryAction, BatteryMonitor, BatteryState, BatteryThresholds, SimulatedBatterySource
+
+STATES = ('BOOT', 'FAULT', 'DISARMED', 'ARMED', 'ESTOP')
+#: Synthetic SIM-only constants. They describe no real unit and are not safety thresholds (R10, P25).
+SIM_SLEW_PER_S = 4.0
+SIM_HEAD_LIMIT_DEG = 45.0
+SIM_FAULT_DWELL_MS = 500
+SIM_CRC_STORM_STREAK = 5
+HOLD_PERIOD_MS = 100
+SOURCE_POLICY = {'none': ('operator', 'behavior', 'core', 'voice'),
+                 'BENCH': ('operator',),                       # ADR-0012: BENCH rejects non-operator sources
+                 'AUTONOMY': ('operator', 'behavior', 'core')}  # operator-armed AUTONOMY; voice never drives
+
+
+def _provenance(value: Optional[str]) -> str:
+    text = str(value or 'null')
+    if text.startswith('synthetic'):
+        return 'synthetic'
+    return text if text.startswith('bench-evidence:') else 'null'
+
+
+class SimOutput:
+    """The only 'actuator' in the sim: a log of commanded duty vectors. Nothing leaves the process."""
+
+    def __init__(self):
+        self.duty: Tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)
+        self.log: List[Tuple[int, Tuple[float, ...], str]] = []
+        self.head = (0.0, 0.0)
+
+    def set(self, t_ms: int, duty, tag: str) -> None:
+        self.duty = tuple(duty)
+        self.log.append((t_ms, self.duty, tag))
+
+    def zero(self, t_ms: int, tag: str) -> None:
+        self.set(t_ms, (0.0, 0.0, 0.0, 0.0), tag)
+
+
+class BoardCore(ReferenceChecker):
+    def __init__(self, *, clock: Callable[[], float], config=None, config_error: Optional[str] = None,
+                 calibration: Optional[Dict[str, Any]] = None, state_dir: Optional[str] = None,
+                 boot_id: Optional[str] = None, sid_source: Optional[Iterator[str]] = None,
+                 battery_profile: Optional[str] = None):
+        self._clock = clock
+        super().__init__(boot_id or secrets.token_hex(16),
+                         sid_source or iter(lambda: secrets.token_hex(16), None), backend='sim', mode='SIM')
+        self.lock = threading.RLock()
+        self.config = config
+        self.config_error = config_error
+        self.calibration = SYNTHETIC_CALIBRATION if calibration is None else calibration
+        self.state_dir = state_dir
+        self.output = SimOutput()
+        self.events: List[Dict[str, Any]] = []
+        self.listeners: List[Callable[[Dict[str, Any]], None]] = []
+        self.on_flush: Optional[Callable[[], None]] = None
+        self._eseq = 0
+        self.started = False
+        # machine state
+        self.armed = False
+        self.arm_epoch = 0
+        self.lease_deadline_ms: Optional[int] = None
+        self.estop = False
+        self.estop_key_pressed = False
+        self.faults: Dict[str, Optional[int]] = {}   # code -> time its condition has been absent since
+        self.link_healthy = True
+        self.crc_errors = 0
+        self._crc_streak = 0
+        self.head = (0.0, 0.0)
+        self._last_output_ms: Optional[int] = None
+        self._state = 'BOOT'
+        self._battery_latch_seen = False
+        self._alarm_state: Optional[str] = None
+        self.battery = None
+        self.battery_source = None
+        self.config_errors: List[str] = []
+        self.battery_profile = battery_profile
+        self.hold_period_ms = HOLD_PERIOD_MS
+
+    # ------------------------------------------------------------------ time and events
+    def now_ms(self) -> int:
+        return int(self._clock() * 1000)
+
+    def _emit(self, name: str, **fields) -> Dict[str, Any]:
+        self._eseq += 1
+        event = {'v': 1, 'event': name, 'eseq': self._eseq, **fields}
+        self.events.append(event)
+        for listener in list(self.listeners):
+            listener(event)
+        return event
+
+    # ------------------------------------------------------------------ BOOT (section 2)
+    def start(self) -> None:
+        """Startup sequence: validate, zero output, restore latches, read telemetry, then DISARMED or FAULT."""
+        with self.lock:
+            now = self.now_ms()
+            problems: List[str] = []
+            if self.config is None:
+                problems.append(self.config_error or 'E_CONFIG: no configuration')
+            problems += [f'E_CONFIG: {e}' for e in validate_calibration(self.calibration)]
+            self.config_errors = problems
+            self.output.zero(now, 'boot')                      # step 3: all-zero output; step 4: no servo output
+            if self.config is not None:
+                thresholds = BatteryThresholds.from_config(self.config)
+                self.battery = BatteryMonitor(thresholds, clock=self._clock)
+                if thresholds is not None and not problems:
+                    self.battery_source = SimulatedBatterySource(
+                        thresholds, profile=self.battery_profile or self.config['BATTERY_SIM_PROFILE'], clock=self._clock)
+            if problems:
+                self.faults['E_CONFIG'] = None                 # never opens output; cannot be cleared without a restart
+            self._restore_latches()
+            self.started = True
+            self._state = 'BOOT'
+            self._housekeeping(now)                            # step 5: first telemetry
+            self._sync_state('boot_complete')
+
+    def _latch_path(self) -> Optional[str]:
+        return os.path.join(self.state_dir, 'latched') if self.state_dir else None
+
+    def _restore_latches(self) -> None:
+        path = self._latch_path()
+        if not path or not os.path.exists(path):
+            return
+        try:
+            with open(path, encoding='utf-8') as fh:
+                data = json.load(fh)
+            self.estop = bool(data['estop'])
+            for code in data['faults']:
+                self.faults[str(code)] = None
+        except (OSError, ValueError, KeyError, TypeError):
+            self.faults['LATCH_STATE_INVALID'] = None          # fail closed on an unreadable latch file
+
+    def _persist(self) -> None:
+        path = self._latch_path()
+        if not path:
+            return
+        codes = sorted(set(self.faults) | set(self._battery_codes()))
+        tmp = path + '.tmp'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump({'estop': self.estop, 'faults': codes}, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+
+    # ------------------------------------------------------------------ derived state
+    def _battery_codes(self) -> List[str]:
+        if self.battery is not None and self.battery.latched is not None:
+            return ['BATTERY_' + self.battery.latched.value]
+        return []
+
+    def fault_codes(self) -> List[str]:
+        return sorted(set(self.faults) | set(self._battery_codes()))
+
+    def _derive(self) -> str:
+        if not self.started:
+            return 'BOOT'
+        if self.estop:
+            return 'ESTOP'                                      # ESTOP > FAULT > DISARMED > ARMED
+        if self.fault_codes():
+            return 'FAULT'
+        return 'ARMED' if self.armed else 'DISARMED'
+
+    def _sync_state(self, reason: str) -> None:
+        new = self._derive()
+        if new != self._state:
+            old, self._state = self._state, new
+            self._emit('state_changed', **{'from': old, 'to': new, 'reason': reason})
+
+    @property
+    def state(self) -> str:
+        return self._derive()
+
+    # ------------------------------------------------------------------ output and leaving ARMED
+    def _zero(self, tag: str) -> None:
+        now = self.now_ms()
+        self.output.zero(now, tag)
+        self._last_output_ms = now
+
+    def _leave_armed(self, reason: str) -> None:
+        """Invariant 1: zero first. Then DISARMED, new epoch, queue flushed, lease void."""
+        self._zero(reason)
+        if self.armed:
+            self.armed = False
+            self.arm_epoch += 1
+            self.lease_deadline_ms = None
+            if self.on_flush:
+                self.on_flush()
+
+    def _latch_fault(self, code: str, reason: str) -> None:
+        self._leave_armed(reason)
+        if code not in self.faults:
+            self.faults[code] = None
+            self._persist()
+            self._emit('fault_latched', codes=[code])
+        self._sync_state(reason)
+
+    # ------------------------------------------------------------------ housekeeping (control tick)
+    def tick(self) -> None:
+        """One control-loop period: battery, lease expiry, fault dwell, output re-send while leased."""
+        with self.lock:
+            if not self.started:
+                return
+            now = self.now_ms()
+            self._housekeeping(now)
+            if self.armed and self.lease_deadline_ms is not None:
+                self.output.set(now, self.output.duty, 'resend')   # only while the lease is valid
+
+    def _housekeeping(self, now: int) -> None:
+        self._poll_battery(now)
+        self._expire_lease(now)
+        self._track_fault_conditions(now)
+        self._sync_state('housekeeping')
+
+    def _expire_lease(self, now: int) -> None:
+        if self.armed and self.lease_deadline_ms is not None and now >= self.lease_deadline_ms:
+            epoch = self.arm_epoch
+            self._leave_armed('lease_lost')
+            self._emit('lease_lost', arm_epoch=epoch)
+            self._sync_state('lease_lost')
+
+    def _poll_battery(self, now: int) -> None:
+        if self.battery is None:
+            return
+        if self.battery_source is not None:
+            for t_ms, mv in self.battery_source.poll(now):
+                self.battery.on_sample(mv, t_ms, armed=self.armed)
+                self._apply_battery_policy()
+        self.battery.tick(self.armed, now)
+        self._apply_battery_policy()
+
+    def _apply_battery_policy(self) -> None:
+        latched = self.battery.latched is not None
+        if latched and not self._battery_latch_seen:
+            self._leave_armed('battery_fault')
+            self._persist()
+            self._emit('fault_latched', codes=self._battery_codes())
+        self._battery_latch_seen = latched
+        action = self.battery.required_action(self.armed)
+        if action == BatteryAction.FAULT and self.armed:
+            self._leave_armed('battery_fault')
+        elif action == BatteryAction.DISARM:
+            self._leave_armed('battery_low')
+        alarm = self.battery.state.value if action == BatteryAction.ALARM else None
+        if alarm != self._alarm_state:
+            self._alarm_state = alarm
+            if alarm:
+                self._emit('battery_alarm', state=alarm)
+
+    def _condition_absent(self, code: str) -> bool:
+        if code == 'LINK_LOST':
+            return self.link_healthy
+        if code == 'CRC_STORM':
+            return self._crc_streak == 0
+        if code == 'BOARD_RESET':
+            return True
+        if code.startswith('BATTERY_') and self.battery is not None:
+            return self.battery.state == BatteryState.OK and self.battery.latched is None
+        return False   # E_CONFIG and unreadable latch state: only a restart with valid inputs helps
+
+    def _track_fault_conditions(self, now: int) -> None:
+        for code in self.faults:
+            if self._condition_absent(code):
+                if self.faults[code] is None:
+                    self.faults[code] = now
+            else:
+                self.faults[code] = None
+
+    # ------------------------------------------------------------------ request handling
+    def handle(self, obj: Dict[str, Any], now_ms: Optional[int] = None) -> Dict[str, Any]:
+        with self.lock:
+            if not self.started:
+                raise RuntimeError('BoardCore.start() has not completed')
+            now = self.now_ms() if now_ms is None else now_ms
+            self._housekeeping(now)
+            self.last_error_message = ''
+            out = super().handle(obj, now)
+            self._sync_state('request')
+            if not out.get('ok'):
+                out['message'] = self.last_error_message[:200] or out['error']
+            return out
+
+    def session_closed(self, sid: str) -> None:
+        """Socket close or client death on a session: it ends. A control session ends ARMED to DISARMED."""
+        with self.lock:
+            session = self.sessions.get(sid)
+            if session is None or session['ended']:
+                return
+            session['ended'] = True
+            if sid == self.control_sid:
+                self.control_sid = None
+            self.session_ended(sid, 'closed')
+
+    def session_ended(self, sid: str, reason: str) -> None:
+        if sid == self.control_sid or reason == 'closed':
+            was_control = self.sessions[sid]['role'] == 'control'
+            if was_control and self.armed:
+                self._leave_armed('session_end')
+        self._emit('session_ended', sid=sid, reason=reason)
+        self._sync_state('session_end')
+
+    def hello_result(self, sid: str, role: str) -> Dict[str, Any]:
+        self.sessions[sid]['subs'] = None
+        return {'ok': True, 'sid': sid, 'result': {
+            'sid': sid, 'role': role, 'proto': 1, 'board_id': 'synthetic-sim-board', 'hw_rev': None,
+            'backend': 'sim', 'mode': self.mode, 'policy_profile': self.policy_profile,
+            'limits': {'lease_max_ms': self.lease_max_ms(), 'hold_period_ms': self.hold_period_ms},
+            'config_hash': self._config_hash(), 'calibration_hash': calibration_hash(self.calibration),
+            'evidence_ids': []}}
+
+    def lease_max_ms(self) -> int:
+        return int(self.config['CONTROL_LEASE_MS']) if self.config is not None else 1
+
+    def _config_hash(self) -> str:
+        return self.config.config_hash.split(':')[-1] if self.config is not None else '0' * 64
+
+    # ------------------------------------------------------------------ op semantics
+    def apply(self, req: Dict[str, Any], now_ms: int) -> Dict[str, Any]:
+        op = req['op']
+        handler = getattr(self, '_op_' + op)
+        result = handler(req, now_ms)
+        out: Dict[str, Any] = {'ok': True}
+        if result is not None:
+            out['result'] = result
+        return out
+
+    def _require_state(self, *allowed: str) -> None:
+        state = self._derive()
+        if state in allowed:
+            return
+        code = {'ESTOP': 'E_ESTOP', 'FAULT': 'E_FAULT'}.get(state, 'E_STATE')
+        raise ProtocolError(code, f'not allowed in {state}')
+
+    def _op_get_state(self, req, now):
+        return {'snapshot': self.snapshot(now)}
+
+    def _op_subscribe(self, req, now):
+        self.sessions[req['sid']]['subs'] = (tuple(req['topics']), int(req['hz']))
+
+    def _op_set_mode(self, req, now):
+        self._require_state('DISARMED')                       # section 3.3: only while DISARMED
+        self.mode = req['mode']
+        self.policy_profile = req.get('policy_profile', 'none')
+
+    def _arm_refusal(self, req, now) -> None:
+        self._require_state('DISARMED')
+        if self.config is None or self.config_errors:
+            raise ProtocolError('E_CONFIG', 'configuration or calibration invalid')
+        if req['lease_ms'] > self.lease_max_ms():
+            raise ProtocolError('E_LIMIT', 'lease_ms above lease_max_ms')
+        if not self.link_healthy:
+            raise ProtocolError('E_LINK', 'link unhealthy')
+        ok, reason = self.battery.arm_permitted(now)
+        if not ok:
+            state = self.battery.state
+            if self.battery.latched is not None or state in (BatteryState.SENSOR_FAULT, BatteryState.CRITICAL):
+                raise ProtocolError('E_BATT_FAULT', reason)
+            if state in (BatteryState.UNKNOWN, BatteryState.STALE) or reason == 'battery_stale':
+                raise ProtocolError('E_BATT_STALE', reason)
+            raise ProtocolError('E_BATT_LOW', reason)
+
+    def _op_arm(self, req, now):
+        self._arm_refusal(req, now)
+        self.armed = True
+        self.arm_epoch += 1
+        self.lease_deadline_ms = now + req['lease_ms']       # a zero-motion lease starts at arm
+        self._zero('arm')
+        self._sync_state('arm')
+        return {'arm_epoch': self.arm_epoch, 'lease_ms': req['lease_ms']}
+
+    def _op_disarm(self, req, now):
+        if self.armed:
+            self._leave_armed('disarm')                       # latches are preserved, never cleared here
+        else:
+            self._zero('disarm')
+
+    def _op_estop(self, req, now):
+        self._leave_armed('estop')
+        newly = not self.estop
+        self.estop = True
+        if req['source'] == 'key':
+            self.estop_key_pressed = True
+        if newly:
+            self._persist()
+            self._emit('estop_latched', source=req['source'])
+        self._sync_state('estop')
+
+    def _op_clear_estop(self, req, now):
+        if not self.estop:
+            raise ProtocolError('E_STATE', 'no E-stop latched')
+        if self.estop_key_pressed:
+            raise ProtocolError('E_ESTOP', 'E-stop key still pressed')
+        self.estop = False                                    # to FAULT if a fault is latched, else DISARMED
+        self._persist()
+        self._emit('estop_cleared')
+        self._sync_state('estop_cleared')
+
+    def _op_clear_fault(self, req, now):
+        if self.estop:
+            raise ProtocolError('E_ESTOP', 'clear E-stop first')
+        latched = set(self.fault_codes())
+        if not latched:
+            raise ProtocolError('E_STATE', 'no fault latched')
+        cleared: List[str] = []
+        for code in req['codes']:
+            if code not in latched:
+                continue
+            if code in self.faults:
+                since = self.faults[code]
+                if since is not None and now - since >= SIM_FAULT_DWELL_MS:
+                    del self.faults[code]
+                    cleared.append(code)
+            elif code in self._battery_codes():
+                ok, _reason = self.battery.clear_fault(now)
+                if ok:
+                    self._battery_latch_seen = False
+                    cleared.append(code)
+        if not cleared:
+            raise ProtocolError('E_FAULT', 'fault conditions still present or dwell not elapsed')
+        self._persist()
+        self._emit('fault_cleared', codes=sorted(cleared))
+        self._sync_state('fault_cleared')   # FAULT -> DISARMED only when none remain
+
+    def _armed_op(self, req, now) -> None:
+        self._require_state('ARMED')
+        if req['arm_epoch'] != self.arm_epoch:
+            raise ProtocolError('E_SESSION', 'stale arm_epoch')
+        if self.lease_deadline_ms is None or now >= self.lease_deadline_ms:
+            raise ProtocolError('E_LEASE', 'lease expired')
+
+    def _renew(self, req, now) -> None:
+        if req['lease_ms'] > self.lease_max_ms():
+            raise ProtocolError('E_LIMIT', 'lease_ms above lease_max_ms')
+        self.lease_deadline_ms = now + req['lease_ms']
+
+    def _mix(self, vx: float, vy: float, wz: float) -> List[float]:
+        raw = [vx - vy - wz, vx + vy + wz, vx + vy - wz, vx - vy + wz]       # FL FR RL RR
+        peak = max(1.0, max(abs(v) for v in raw))
+        cap = self.config['HAL_MOTOR_MAX_DUTY'] / 100.0
+        w = self.calibration['wheels']
+        return [cap * v / peak * w['sign'][i] * w['scale'][i] for i, v in enumerate(raw)]
+
+    def _op_drive(self, req, now):
+        self._armed_op(req, now)
+        if req['source'] not in SOURCE_POLICY[self.policy_profile]:
+            raise ProtocolError('E_MODE', f'source {req["source"]} rejected by {self.policy_profile} policy')
+        duty = self._mix(req['vx'], req['vy'], req['wz'])
+        faulted = open_fault_channels(self.calibration)
+        if any(abs(duty[ch - 1]) > 0 for ch in faulted):
+            raise ProtocolError('E_CALIB', 'non-zero output on a channel with an open wheel fault')
+        dt = max((now - (self._last_output_ms if self._last_output_ms is not None else now)) / 1000.0, 0.02)
+        step = SIM_SLEW_PER_S * dt
+        duty = [max(prev - step, min(prev + step, new)) for prev, new in zip(self.output.duty, duty)]
+        self._renew(req, now)
+        self.output.set(now, [round(d, 6) for d in duty], 'drive')
+        self._last_output_ms = now
+
+    def _op_hold(self, req, now):
+        self._armed_op(req, now)
+        self._renew(req, now)
+        self._zero('hold')
+
+    def _op_stop(self, req, now):
+        self._armed_op(req, now)
+        self._zero('stop')                                    # stays ARMED; the current lease continues
+
+    def _op_head(self, req, now):
+        self._armed_op(req, now)
+        lim = SIM_HEAD_LIMIT_DEG
+        self.head = (max(-lim, min(lim, float(req['pan_deg']))), max(-lim, min(lim, float(req['tilt_deg']))))
+        self.output.head = self.head
+
+    def _op_indicator(self, req, now):
+        if self._derive() == 'ESTOP':
+            raise ProtocolError('E_ESTOP', 'E-stop latched')
+
+    # ------------------------------------------------------------------ snapshot
+    def snapshot(self, now: Optional[int] = None) -> Dict[str, Any]:
+        now = self.now_ms() if now is None else now
+        b = self.battery.snapshot(now) if self.battery is not None else {
+            'state': 'UNKNOWN', 'mv': None, 'age_ms': None, 'threshold_provenance': 'null'}
+        left = 0
+        if self.armed and self.lease_deadline_ms is not None:
+            left = max(0, min(5000, self.lease_deadline_ms - now))
+        return {
+            'mode': self.mode, 'policy_profile': self.policy_profile, 'state': self._derive(),
+            'faults': self.fault_codes(), 'estop': self.estop, 'lease_ms_left': left, 'arm_epoch': self.arm_epoch,
+            'boot_id': self.boot_id,
+            'battery': {'state': b['state'], 'mv': b['mv'], 'age_ms': b['age_ms'],
+                        'thresholds_provenance': _provenance(b['threshold_provenance'])},
+            'link': {'healthy': self.link_healthy, 'rx_age_ms': 0 if self.link_healthy else None,
+                     'crc_errors': self.crc_errors},
+            'duty': list(self.output.duty), 'head': {'pan_deg': self.head[0], 'tilt_deg': self.head[1]},
+            'config_hash': self._config_hash(), 'calibration_hash': calibration_hash(self.calibration),
+            'backend': 'sim'}
+
+    # ------------------------------------------------------------------ sim fault injection (SIM only)
+    def inject_link_loss(self) -> None:
+        with self.lock:
+            self.link_healthy = False
+            self._latch_fault('LINK_LOST', 'link_lost')
+
+    def inject_link_restore(self) -> None:
+        with self.lock:
+            self.link_healthy = True
+            self._emit('link_restored')            # clears nothing by itself
+
+    def inject_board_reset(self) -> None:
+        with self.lock:
+            self._latch_fault('BOARD_RESET', 'board_reset')
+
+    def inject_crc_error(self, n: int = 1) -> None:
+        with self.lock:
+            self.crc_errors += n
+            self._crc_streak += n
+            if self._crc_streak >= SIM_CRC_STORM_STREAK:
+                self._latch_fault('CRC_STORM', 'crc_storm')
+
+    def inject_valid_frame(self) -> None:
+        with self.lock:
+            self._crc_streak = 0
+
+    def release_estop_key(self) -> None:
+        with self.lock:
+            self.estop_key_pressed = False

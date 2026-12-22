@@ -56,7 +56,7 @@ A frame is exactly one UTF-8 JSON object followed by one `\n`, at most **4096 by
 - **Hardware backends never accept it.** `set_mode` with a profile on `vendor-private` or `native`, or with any mode other than `SIM`, is `E_MODE`. The response schemas make `policy_profile != none` valid only with `mode = SIM` **and** `backend = sim`. Tests: `TestPolicyProfileIsSimOnly`.
 - Real BENCH/NORMAL/AUTONOMY modes remain gated by ADR-0012 levels and ADR-0005 evidence. A profile is never evidence for them.
 
-Status: implemented as the S1-5 recommendation. The owner confirms the decision when merging (see `DECISIONS_PENDING.md`).
+Status: **approved by the owner 2026-12-22** (see `DECISIONS_PENDING.md`, P33 / #107). The S1-6 sim board enforces it: a BENCH profile rejects every non-operator `drive` source (`E_MODE`); an AUTONOMY profile accepts `operator`, `behavior` and `core` but never `voice`; plain `SIM` accepts all four.
 
 ## Compatibility policy
 - `v` is the major version and equals the directory (`v1`). `hello.proto` negotiates it.
@@ -68,3 +68,22 @@ Status: implemented as the S1-5 recommendation. The owner confirms the decision 
 ## Test notes
 - The restricted test image has no `jsonschema`. `src/board/schema_check.py` is a small stdlib validator for exactly the keywords used. It raises on any other keyword, so a schema cannot pass because a keyword was silently ignored. The schemas are standard draft 2020-12. Switching to the `jsonschema` package later needs an owner-approved image change.
 - `ReferenceChecker` is the protocol-layer oracle. S1-6's daemon must give the same answers for `vectors/sequences.json` and add state-machine vectors in the same format.
+
+## S1-6: the simulated board (`src/board/`)
+**L1 simulation only. There is no hardware backend: no serial device, GPIO, vendor SDK or network socket exists in the package.** Passing tests are logic verification, not evidence of physical safety (ADR-0005).
+
+| Module | Role |
+|---|---|
+| `core.py` | `BoardCore`: interface §4 state machine on top of the S1-5 `ReferenceChecker` (framing, schema, session, `seq`, grants, P33 rule). Injected monotonic clock only. |
+| `server.py` | Unix-socket daemon in a caller-supplied directory (mode 0600; no `SO_PEERCRED` allow-list in the sim). One control queue, one worker. `estop` bypasses the queue. Leaving ARMED flushes queued motion commands (`E_SESSION`). A closed socket ends its session. |
+| `calibration.py` | Strict structural validation of the §7.2 calibration (unknown keys rejected). The default is a labelled synthetic one. |
+| `__main__.py` | `python -m board --socket DIR/control.sock --state-dir DIR` runs the sim daemon with synthetic config. |
+
+- **BOOT:** validate config (S1-2) and calibration, zero output, no servo output, restore latches, read first telemetry (S1-3 battery, simulated), then DISARMED, FAULT or ESTOP. Invalid inputs give `FAULT(E_CONFIG)` and output is never non-zero. That fault clears only by restart with valid inputs.
+- **Latches (R15):** ESTOP and FAULT survive disarm, stop, session end, takeover, `set_mode`, and a restart (a `0600` latch file in the state directory; an unreadable file fails closed as `LATCH_STATE_INVALID`). Precedence ESTOP > FAULT > DISARMED > ARMED. `clear_estop` goes to FAULT if a fault remains, else DISARMED, never ARMED. `clear_fault` is refused in ESTOP and needs the condition absent for a dwell (synthetic 500 ms).
+- **Grants (R16):** every `arm`, `clear_estop` and `clear_fault` consumes its nonce once the grant is bound correctly, whether or not the state machine then accepts the op. A restart changes `boot_id`, so earlier grants die (`E_AUTH`).
+- **Leases and epochs:** `arm` starts a zero-motion lease and a new `arm_epoch`; any exit from ARMED zeroes first, advances the epoch and voids the lease. `stop` zeroes and keeps the lease running. Expiry is detected on every control tick and on every request. Output is re-sent only while a lease is valid.
+- **Fault injection (sim only):** `inject_link_loss`, `inject_link_restore`, `inject_board_reset`, `inject_crc_error`, plus the battery profiles of S1-3. The `link_restored` event clears nothing.
+- **Wheel faults** in the calibration make non-zero output on that channel `E_CALIB`; there is no flag to bypass it.
+- **Synthetic constants** (slew, head limit, fault dwell, CRC storm streak) are labelled in `core.py`. They are not operating values (P25).
+- **Vectors:** `sequences.json` runs against both the oracle and the daemon over the socket. A step may carry `daemon_expect` where the state machine refuses a protocol-valid message (for example `clear_fault` with nothing latched is `E_STATE`). Sequences for hardware backends run against the oracle only, because the daemon has no hardware backend.
