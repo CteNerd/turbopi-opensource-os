@@ -17,6 +17,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 
 # --------------------------------------------------------------------------
 # 2. Simulation isolation guard
@@ -56,6 +57,9 @@ class VendorSDKBlocked(ImportError):
 
 
 _violations: list[str] = []
+#: Guards _violations and the ledger offset: a record from another thread can never
+#: fall between pending()'s snapshot and its clear (PR #97 review, round 7).
+_state_lock = threading.RLock()
 
 GUARD_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -103,8 +107,9 @@ def _candidates(p: str, dir_fd=None) -> list:
 
 
 def _record(entry: str) -> None:
-    _violations.append(entry)
-    _ledger_append(entry)
+    with _state_lock:
+        _violations.append(entry)
+        _ledger_append(entry)
 
 
 def _check_path(path, dir_fd=None) -> None:
@@ -296,7 +301,9 @@ _BLOCKED_COMMANDS = {"reboot", "shutdown", "poweroff", "halt", "init", "telinit"
 _SYSTEMCTL_READONLY = {"is-active", "is-enabled", "is-failed", "status", "show", "list-units", "list-unit-files", "cat"}
 
 
-_SHELL_META = set(" \t\n;&|`$()<>")
+#: Characters that make an argv element possible shell text. Quotes and backslash
+#: are included: the shell turns 're"boot"' or '\\reboot' into reboot (round 7).
+_SHELL_META = set(" \t\n;&|`$()<>'\"\\")
 
 
 def _shell_tokens(s: str) -> list:
@@ -419,19 +426,20 @@ def violations() -> list:
 def pending() -> list:
     """Return and consume every unconsumed attempt: this process's and its children's."""
     global _ledger_offset
-    out = list(_violations)
-    del _violations[:]
-    path = os.environ.get(LEDGER_ENV)
-    if path and os.environ.get(_PARENT_PID_ENV) == str(os.getpid()):
-        try:
-            with _real_open(path, "r", encoding="utf-8") as fh:
-                fh.seek(_ledger_offset)
-                data = fh.read()
-                _ledger_offset = fh.tell()
-            out.extend(line for line in data.splitlines() if line)
-        except OSError:
-            pass
-    return out
+    with _state_lock:
+        out = list(_violations)
+        del _violations[:]
+        path = os.environ.get(LEDGER_ENV)
+        if path and os.environ.get(_PARENT_PID_ENV) == str(os.getpid()):
+            try:
+                with _real_open(path, "r", encoding="utf-8") as fh:
+                    fh.seek(_ledger_offset)
+                    data = fh.read()
+                    _ledger_offset = fh.tell()
+                out.extend(line for line in data.splitlines() if line)
+            except OSError:
+                pass
+        return out
 
 
 

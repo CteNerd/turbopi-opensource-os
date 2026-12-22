@@ -376,6 +376,32 @@ class TestNonSimBackendConstruction(unittest.TestCase):
         self.assertTrue(os.path.exists(ledger), 'a nested pytest run deleted the parent ledger')
 
 
+class TestPendingIsAtomic(unittest.TestCase):
+    """A record from another thread is never lost between pending()'s snapshot and clear (round 7)."""
+
+    def test_concurrent_record_during_pending_is_not_lost(self):
+        import threading
+
+        entry = 'synthetic concurrent record (test)'
+        recorder = threading.Thread(target=r21_guard._record, args=(entry,), daemon=True)
+
+        class RacingList(list):
+            def __delitem__(inner, key):
+                # Start a recorder after pending() took its snapshot but before it
+                # clears, and give it time to run: the window the review reproduced.
+                if recorder.ident is None:
+                    recorder.start()
+                    recorder.join(0.3)
+                return super().__delitem__(key)
+
+        r21_guard.pending()
+        with patch.object(r21_guard, '_violations', RacingList()):
+            first = r21_guard.pending()
+            recorder.join(5)
+            second = r21_guard.pending()
+        self.assertIn(entry, first + second, 'the concurrent record was lost')
+
+
 class TestSystemCommandsBlocked(unittest.TestCase):
     """Power, privilege and service-changing commands never run from tests (PR #97 review, round 4)."""
 
@@ -412,6 +438,16 @@ class TestSystemCommandsBlocked(unittest.TestCase):
             with self.assertRaises(r21_guard.SystemCommandBlocked):
                 call()
         r21_guard.pending()
+
+    def test_shell_quoting_and_escapes_blocked(self):
+        # The shell removes quotes and backslashes: each of these runs 'reboot' (round 7).
+        for text in ('re"boot"', "re'boot'", '\\reboot', "r''eboot", 's"u"do id'):
+            with self.subTest(text=text):
+                r21_guard.pending()
+                with patch.object(r21_guard, '_real_os_system', side_effect=AssertionError('reached the shell')):
+                    with self.assertRaises(r21_guard.SystemCommandBlocked):
+                        os.system(text)
+                self.assertTrue(any(v.startswith('system command:') for v in r21_guard.pending()))
 
     def test_vendor_tree_import_of_hal_named_module_blocked(self):
         import re
