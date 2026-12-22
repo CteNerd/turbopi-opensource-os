@@ -315,11 +315,18 @@ class ControlArbiter:
 
         # Every epoch starts from zero output: a repeated arm while moving must not
         # leave the previous epoch's output running (its commands are now stale).
+        # The HAL logs and swallows a failed zero write, so check its flag too: never
+        # start an epoch while the previous output may still be applied (PR #103 review).
         try:
             self.motor_hal.stop()
+            stop_failed = getattr(self.motor_hal, 'last_stop_failed', False)
         except MotorSafetyError as exc:
             logger.error('Motor stop before arm failed: %s', exc)
-            return {'status': 'error', 'message': f'Cannot arm: {exc}'}
+            stop_failed = True
+        if stop_failed:
+            self._zero_and_disarm()
+            return {'status': 'error', 'code': 'E_HAL',
+                    'message': 'Cannot arm: zero output could not be confirmed; disarmed'}
         self.last_linear = 0.0
         self.last_angular = 0.0
         self.autonomy_command = None

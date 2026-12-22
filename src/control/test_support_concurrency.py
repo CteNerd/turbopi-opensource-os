@@ -25,6 +25,7 @@ class RecordingMotorHAL(SimulatedMotorHAL):
         self.log = []
         self._log_lock = threading.Lock()
         self.fail_next = False
+        self.fail_zero_next = False  # one-shot failure of a zero write
         self.block_nonzero = None   # threading.Event to wait on, or None
         self.entered_nonzero = threading.Event()
         self.block_disarm = None
@@ -47,6 +48,10 @@ class RecordingMotorHAL(SimulatedMotorHAL):
 
     def _apply_outputs(self, left_output, right_output):
         nonzero = abs(left_output) > 1e-12 or abs(right_output) > 1e-12
+        if not nonzero and self.fail_zero_next:
+            self.fail_zero_next = False
+            self.mark('zero_fault')
+            raise MotorSafetyError('injected zero-write fault (synthetic)')
         if nonzero and self.fail_next:
             self.fail_next = False
             self.mark('hal_fault')

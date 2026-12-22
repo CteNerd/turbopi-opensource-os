@@ -98,10 +98,16 @@ class BaseMotorHAL(ABC):
         self._state = MotorState(armed=False)
 
     def stop(self) -> None:
-        """Force a zero-velocity command through the HAL."""
+        """Force a zero-velocity command through the HAL.
+
+        A failed zero write is logged and recorded in ``last_stop_failed`` so callers
+        (the arbiter) can refuse to start a new epoch on top of unknown output.
+        """
+        self.last_stop_failed = False
         try:
             self._apply_outputs(0.0, 0.0)
         except MotorSafetyError as exc:
+            self.last_stop_failed = True
             logger.error('Failed to stop motor output: %s', exc)
         self._state = MotorState(
             armed=self._state.armed,

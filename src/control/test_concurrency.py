@@ -250,6 +250,21 @@ class TestEpochFencing(unittest.TestCase):
         self.assertEqual((state.linear_mps, state.angular_rps), (0.0, 0.0))
         check_log(hal.log)
 
+    def test_failed_zero_write_refuses_rearm_and_disarms(self):
+        arbiter, hal, _ = make_arbiter()
+        arbiter.arm()
+        self.assertEqual(arbiter.apply_drive(0.3, 0.0)['status'], 'ok')
+        epoch = arbiter.current_epoch()
+        hal.fail_zero_next = True
+        result = arbiter.arm()  # repeated arm while moving; its zero write fails once
+        self.assertEqual((result['status'], result['code']), ('error', 'E_HAL'))
+        state = arbiter.get_state()
+        self.assertFalse(state.armed)
+        self.assertEqual(hal.applied_outputs[-1], (0.0, 0.0))  # the disarm's retry zeroed it
+        self.assertEqual(arbiter.current_epoch(), epoch + 1)   # left ARMED once; no new arm epoch
+        self.assertNotEqual(arbiter.apply_drive(0.3, 0.0)['status'], 'ok')
+        check_log(hal.log)
+
     def test_future_client_epoch_cannot_pass_behind_a_concurrent_arm(self):
         arbiter, hal, _ = make_arbiter()
         bridge = ControlWebSocketBridge(arbiter)
