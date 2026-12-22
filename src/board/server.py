@@ -3,23 +3,31 @@
 One control queue is processed in arrival order by a single worker. ``estop`` bypasses the queue on a
 priority path: it is handled on the reader thread as soon as it is decoded, so output is zero before any
 queued command is examined, even when the queue is full (interface 3.2). Leaving ARMED flushes queued
-motion commands, which are answered ``E_SESSION`` (epoch fencing, 4.1).
+motion commands, and an E-stop also voids queued ``arm``/``clear_estop``/``clear_fault`` requests, so
+recovery needs fresh operator actions after the stop. Both are answered ``E_SESSION``.
+
+Safety processing never waits on a client: every connection has a bounded output queue drained by its own
+writer thread, and a consumer that cannot keep up is disconnected. Shutdown zeroes output first.
 
 The socket lives in a caller-supplied directory (tests use a temp dir). No device node is opened and no
 network socket is created.
 """
+import collections
 import json
 import os
 import queue
 import socket
 import threading
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from board.contract import MAX_FRAME_BYTES, ProtocolError, check_request, decode_frame
 from board.core import BoardCore
 
 MOTION_OPS = ('drive', 'hold', 'head', 'stop')
+ESTOP_VOIDED_OPS = MOTION_OPS + ('arm', 'clear_estop', 'clear_fault')
 RESULT_OPS = ('hello', 'get_state', 'arm')
+OUTBOX_LIMIT = 64
+SEND_TIMEOUT_S = 1.0
 
 
 def _seq_of(obj: Any) -> int:
@@ -36,21 +44,82 @@ def error_response(seq: int, code: str, message: str) -> Dict[str, Any]:
     return {'v': 1, 'seq': seq, 'ok': False, 'error': {'code': code, 'message': message[:200]}}
 
 
+class ControlQueue:
+    """Bounded FIFO whose flush is atomic with admission (no drain-and-reinsert window)."""
+
+    def __init__(self, maxsize: int, gate: Optional[threading.Event] = None):
+        self.maxsize = maxsize
+        self.gate = gate                     # when set, nothing is handed out (test hook)
+        self._items: 'collections.deque' = collections.deque()
+        self._cv = threading.Condition()
+
+    def put_nowait(self, item) -> None:
+        with self._cv:
+            if len(self._items) >= self.maxsize:
+                raise queue.Full
+            self._items.append(item)
+            self._cv.notify()
+
+    def get(self, timeout: float):
+        with self._cv:
+            if not self._items or (self.gate is not None and self.gate.is_set()):
+                self._cv.wait(timeout)
+            if not self._items or (self.gate is not None and self.gate.is_set()):
+                raise queue.Empty
+            return self._items.popleft()
+
+    def remove_if(self, pred) -> List[Any]:
+        with self._cv:
+            removed = [i for i in self._items if pred(i)]
+            if removed:
+                self._items = collections.deque(i for i in self._items if not pred(i))
+            return removed
+
+    def qsize(self) -> int:
+        with self._cv:
+            return len(self._items)
+
+
 class _Conn:
     def __init__(self, sock: socket.socket):
         self.sock = sock
         self.sid: Optional[str] = None
-        self.wlock = threading.Lock()
-        self.last_telemetry_ms = 0
+        self.dlock = threading.RLock()       # session binding is atomic with disconnect cleanup
         self.alive = True
+        self.last_telemetry_ms = 0
+        self.outbox: 'queue.Queue' = queue.Queue(maxsize=OUTBOX_LIMIT)
+        self.writer: Optional[threading.Thread] = None
 
     def send(self, obj: Dict[str, Any]) -> None:
-        data = (json.dumps(obj, separators=(',', ':')) + '\n').encode()
-        with self.wlock:
+        """Never blocks: a consumer that fills its outbox is disconnected."""
+        if not self.alive:
+            return
+        try:
+            self.outbox.put_nowait((json.dumps(obj, separators=(',', ':')) + '\n').encode())
+        except queue.Full:
+            self.kill()
+
+    def kill(self) -> None:
+        self.alive = False
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)   # unblocks the reader and the writer
+        except OSError:
+            pass
+
+    def write_loop(self) -> None:
+        while True:
             try:
+                data = self.outbox.get(timeout=0.1)
+            except queue.Empty:
+                if not self.alive:
+                    return
+                continue
+            try:
+                self.sock.settimeout(SEND_TIMEOUT_S)
                 self.sock.sendall(data)
             except OSError:
-                self.alive = False
+                self.kill()
+                return
 
 
 class BoardServer:
@@ -58,13 +127,13 @@ class BoardServer:
                  run_loop: bool = True):
         self.core = core
         self.path = socket_path
-        self.queue: 'queue.Queue' = queue.Queue(maxsize=queue_size)
+        self.paused = threading.Event()          # test hook: hold the worker so the queue can fill
+        self.queue = ControlQueue(queue_size, gate=self.paused)
         self.loop_period_s = loop_period_ms / 1000.0
         self.run_loop = run_loop
-        self.paused = threading.Event()          # test hook: hold the worker so the queue can fill
         self._stop = threading.Event()
         self._conns: Dict[int, _Conn] = {}
-        self._threads = []
+        self._threads: List[threading.Thread] = []
         self._listener: Optional[socket.socket] = None
         core.on_flush = self._flush_motion
         core.listeners.append(self._on_event)
@@ -82,18 +151,24 @@ class BoardServer:
         if self.run_loop:
             targets.append(self._control_loop)
         for target in targets:
-            thread = threading.Thread(target=target, daemon=True)
-            thread.start()
-            self._threads.append(thread)
+            self._spawn(target)
+
+    def _spawn(self, target, *args) -> threading.Thread:
+        thread = threading.Thread(target=target, args=args, daemon=True)
+        thread.start()
+        self._threads.append(thread)
+        return thread
+
+    def shutdown(self) -> None:
+        """Zero first: refuse further commands and disarm atomically, then close sockets and join threads."""
+        self.core.shutdown()
+        self.stop()
 
     def stop(self) -> None:
         self._stop.set()
         self.paused.clear()
         for conn in list(self._conns.values()):
-            try:
-                conn.sock.close()
-            except OSError:
-                pass
+            conn.kill()
         if self._listener:
             self._listener.close()
         for thread in self._threads:
@@ -112,14 +187,13 @@ class BoardServer:
                 return
             conn = _Conn(sock)
             self._conns[id(conn)] = conn
-            thread = threading.Thread(target=self._reader, args=(conn,), daemon=True)
-            thread.start()
-            self._threads.append(thread)
+            conn.writer = self._spawn(conn.write_loop)
+            self._spawn(self._reader, conn)
 
     def _reader(self, conn: _Conn) -> None:
         buf = b''
         try:
-            while not self._stop.is_set():
+            while not self._stop.is_set() and conn.alive:
                 try:
                     chunk = conn.sock.recv(4096)
                 except OSError:
@@ -141,10 +215,15 @@ class BoardServer:
             self._drop(conn)
 
     def _drop(self, conn: _Conn) -> None:
-        conn.alive = False
+        with conn.dlock:                          # atomic with session binding in _process
+            conn.alive = False
+            sid, conn.sid = conn.sid, None
         self._conns.pop(id(conn), None)
-        if conn.sid:
-            self.core.session_closed(conn.sid)    # a dead client ends its session: zero output, DISARMED
+        if sid:
+            self.core.session_closed(sid)         # a dead client ends its session: zero output, DISARMED
+        # let the writer flush a final error response, then close
+        if conn.writer is not None:
+            conn.writer.join(timeout=0.3)
         try:
             conn.sock.close()
         except OSError:
@@ -163,58 +242,62 @@ class BoardServer:
             conn.send(error_response(_seq_of(obj), exc.code, exc.message))
             return True
         if obj['op'] == 'estop':                  # priority path: ahead of the control queue
-            self._process(conn, obj)
+            self._process(conn, obj, self.core.estop_epoch)
+            self._void_after_estop()
             return True
         try:
-            self.queue.put_nowait((conn, obj))
+            self.queue.put_nowait((conn, obj, self.core.estop_epoch))
         except queue.Full:
             conn.send(error_response(_seq_of(obj), 'E_LIMIT', 'control queue full'))
         return True
 
     def _worker(self) -> None:
         while not self._stop.is_set():
-            if self.paused.is_set():
-                self._stop.wait(0.01)
-                continue
             try:
-                conn, obj = self.queue.get(timeout=0.05)
+                conn, obj, epoch = self.queue.get(timeout=0.05)
             except queue.Empty:
                 continue
-            self._process(conn, obj)
+            self._process(conn, obj, epoch)
 
-    def _process(self, conn: _Conn, obj: Dict[str, Any]) -> None:
-        out = self.core.handle(obj)
-        seq = _seq_of(obj)
-        if out.get('ok'):
-            if obj['op'] == 'hello':
-                conn.sid = out['sid']
-            resp: Dict[str, Any] = {'v': 1, 'seq': seq, 'ok': True}
-            if obj['op'] in RESULT_OPS:
-                resp['result'] = out['result']
-        else:
-            resp = error_response(seq, out['error'], out.get('message', ''))
+    def _process(self, conn: _Conn, obj: Dict[str, Any], admitted_epoch: int) -> None:
+        with conn.dlock:
+            if not conn.alive:
+                return                              # a dropped connection never creates or keeps a session
+            if obj['op'] == 'hello' and conn.sid:   # a new handshake ends the connection's previous session
+                self.core.session_closed(conn.sid)
+                conn.sid = None
+            out = self.core.handle(obj, admitted_epoch=admitted_epoch)
+            seq = _seq_of(obj)
+            if out.get('ok'):
+                if obj['op'] == 'hello':
+                    conn.sid = out['sid']
+                resp: Dict[str, Any] = {'v': 1, 'seq': seq, 'ok': True}
+                if obj['op'] in RESULT_OPS:
+                    resp['result'] = out['result']
+            else:
+                resp = error_response(seq, out['error'], out.get('message', ''))
         conn.send(resp)
+
+    def _answer_removed(self, removed, message: str) -> None:
+        for conn, obj, _epoch in removed:
+            conn.send(error_response(_seq_of(obj), 'E_SESSION', message))
 
     def _flush_motion(self) -> None:
         """Called by the core when ARMED is left: queued motion commands can never resume motion."""
-        keep = []
-        while True:
-            try:
-                conn, obj = self.queue.get_nowait()
-            except queue.Empty:
-                break
-            if obj['op'] in MOTION_OPS:
-                conn.send(error_response(_seq_of(obj), 'E_SESSION', 'flushed: arm epoch ended'))
-            else:
-                keep.append((conn, obj))
-        for item in keep:
-            self.queue.put_nowait(item)
+        self._answer_removed(self.queue.remove_if(lambda i: i[1]['op'] in MOTION_OPS), 'flushed: arm epoch ended')
+
+    def _void_after_estop(self) -> None:
+        """An E-stop voids queued arm, clear and motion requests: recovery needs fresh actions."""
+        self._answer_removed(self.queue.remove_if(lambda i: i[1]['op'] in ESTOP_VOIDED_OPS), 'voided by E-stop')
 
     def _on_event(self, event: Dict[str, Any]) -> None:
         for conn in list(self._conns.values()):
             session = self.core.sessions.get(conn.sid or '')
             subs = session.get('subs') if session else None
-            if subs and 'events' in subs[0]:
+            if not subs:
+                continue
+            topics = subs[0]
+            if 'events' in topics or ('state' in topics and event['event'] == 'state_changed'):
                 conn.send(event)
 
     def _control_loop(self) -> None:
@@ -226,8 +309,4 @@ class BoardServer:
                 subs = session.get('subs') if session else None
                 if subs and 'telemetry' in subs[0] and now - conn.last_telemetry_ms >= 1000 // subs[1]:
                     conn.last_telemetry_ms = now
-                    with self.core.lock:
-                        self.core._eseq += 1
-                        eseq = self.core._eseq
-                        snap = self.core.snapshot(now)
-                    conn.send({'v': 1, 'event': 'telemetry', 'eseq': eseq, 'snapshot': snap})
+                    conn.send(self.core.telemetry_event(now))

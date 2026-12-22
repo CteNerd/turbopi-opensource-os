@@ -10,16 +10,22 @@ persistence and precedence (R15), bound grants (R16) and the BENCH/AUTONOMY poli
 
 All time is the injected monotonic clock. Wall-clock time is never read.
 """
+import hmac
 import json
 import os
+import re
 import secrets
 import threading
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from board.calibration import (SYNTHETIC_CALIBRATION, calibration_hash, open_fault_channels, validate_calibration)
-from board.contract import ProtocolError, ReferenceChecker
+from board.contract import ProtocolError, ReferenceChecker, grant_mac
 from control.battery import BatteryAction, BatteryMonitor, BatteryState, BatteryThresholds, SimulatedBatterySource
 
+ESTOP_VOIDED_OPS = ('drive', 'hold', 'head', 'stop', 'arm', 'clear_estop', 'clear_fault')
+_FAULT_CODE = re.compile(r'^[A-Z0-9_]{1,32}$')
+#: Faults recomputed from the current inputs at every BOOT, never restored from the latch file.
+RECOMPUTED_FAULTS = ('E_CONFIG',)
 STATES = ('BOOT', 'FAULT', 'DISARMED', 'ARMED', 'ESTOP')
 #: Synthetic SIM-only constants. They describe no real unit and are not safety thresholds (R10, P25).
 SIM_SLEW_PER_S = 4.0
@@ -59,11 +65,15 @@ class BoardCore(ReferenceChecker):
     def __init__(self, *, clock: Callable[[], float], config=None, config_error: Optional[str] = None,
                  calibration: Optional[Dict[str, Any]] = None, state_dir: Optional[str] = None,
                  boot_id: Optional[str] = None, sid_source: Optional[Iterator[str]] = None,
-                 battery_profile: Optional[str] = None):
+                 battery_profile: Optional[str] = None, grant_key: Optional[bytes] = None):
         self._clock = clock
         super().__init__(boot_id or secrets.token_hex(16),
                          sid_source or iter(lambda: secrets.token_hex(16), None), backend='sim', mode='SIM')
         self.lock = threading.RLock()
+        #: Shared secret for arm-class grants. In the sim it is injected or random per process (never real).
+        self.grant_key = grant_key if grant_key is not None else secrets.token_bytes(32)
+        self.shutting_down = False
+        self.estop_epoch = 0                      # advances on every E-stop; stamps queued requests
         self.config = config
         self.config_error = config_error
         self.calibration = SYNTHETIC_CALIBRATION if calibration is None else calibration
@@ -84,10 +94,14 @@ class BoardCore(ReferenceChecker):
         self.link_healthy = True
         self.crc_errors = 0
         self._crc_streak = 0
-        self.head = (0.0, 0.0)
+        self._head_from = (0.0, 0.0)
+        self._head_to = (0.0, 0.0)
+        self._head_start_ms = 0
+        self._head_duration_ms = 0
+        self.target_duty: Tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)
         self._last_output_ms: Optional[int] = None
         self._state = 'BOOT'
-        self._battery_latch_seen = False
+        self._battery_latch_code: Optional[str] = None
         self._alarm_state: Optional[str] = None
         self.battery = None
         self.battery_source = None
@@ -125,7 +139,7 @@ class BoardCore(ReferenceChecker):
                     self.battery_source = SimulatedBatterySource(
                         thresholds, profile=self.battery_profile or self.config['BATTERY_SIM_PROFILE'], clock=self._clock)
             if problems:
-                self.faults['E_CONFIG'] = None                 # never opens output; cannot be cleared without a restart
+                self.faults['E_CONFIG'] = None                 # recomputed each boot; clears only by restart
             self._restore_latches()
             self.started = True
             self._state = 'BOOT'
@@ -142,17 +156,24 @@ class BoardCore(ReferenceChecker):
         try:
             with open(path, encoding='utf-8') as fh:
                 data = json.load(fh)
-            self.estop = bool(data['estop'])
-            for code in data['faults']:
-                self.faults[str(code)] = None
+            faults = data['faults']
+            if (not isinstance(data, dict) or set(data) != {'estop', 'faults'} or not isinstance(data['estop'], bool)
+                    or not isinstance(faults, list) or len(set(faults)) != len(faults)
+                    or not all(isinstance(c, str) and _FAULT_CODE.match(c) for c in faults)):
+                raise ValueError('latch structure')
         except (OSError, ValueError, KeyError, TypeError):
-            self.faults['LATCH_STATE_INVALID'] = None          # fail closed on an unreadable latch file
+            self.faults['LATCH_STATE_INVALID'] = None          # fail closed on an unreadable or malformed file
+            return
+        self.estop = data['estop']
+        for code in faults:
+            if code not in RECOMPUTED_FAULTS:
+                self.faults[code] = None
 
     def _persist(self) -> None:
         path = self._latch_path()
         if not path:
             return
-        codes = sorted(set(self.faults) | set(self._battery_codes()))
+        codes = sorted((set(self.faults) | set(self._battery_codes())) - set(RECOMPUTED_FAULTS))
         tmp = path + '.tmp'
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as fh:
@@ -189,14 +210,41 @@ class BoardCore(ReferenceChecker):
     def state(self) -> str:
         return self._derive()
 
-    # ------------------------------------------------------------------ output and leaving ARMED
+    # ------------------------------------------------------------------ output, head and leaving ARMED
     def _zero(self, tag: str) -> None:
         now = self.now_ms()
+        self.target_duty = (0.0, 0.0, 0.0, 0.0)
         self.output.zero(now, tag)
+        self._last_output_ms = now
+
+    def _head_at(self, now: int) -> Tuple[float, float]:
+        if self._head_duration_ms <= 0 or now >= self._head_start_ms + self._head_duration_ms:
+            return self._head_to
+        f = max(0.0, (now - self._head_start_ms) / self._head_duration_ms)
+        return tuple(a + (b - a) * f for a, b in zip(self._head_from, self._head_to))
+
+    @property
+    def head(self) -> Tuple[float, float]:
+        return self._head_at(self.now_ms())
+
+    def _freeze_head(self, now: int) -> None:
+        """Cancel any timed head movement where it stands."""
+        here = self._head_at(now)
+        self._head_from = self._head_to = here
+        self._head_duration_ms = 0
+
+    def _slew_to_target(self, now: int) -> None:
+        """Move output toward the target by at most SIM_SLEW_PER_S x the real elapsed time (never per message)."""
+        last = self._last_output_ms if self._last_output_ms is not None else now
+        step = SIM_SLEW_PER_S * max(0, now - last) / 1000.0
+        new = [round(max(c - step, min(c + step, t)), 6) for c, t in zip(self.output.duty, self.target_duty)]
+        if tuple(new) != self.output.duty or self._last_output_ms != now:
+            self.output.set(now, new, 'slew')
         self._last_output_ms = now
 
     def _leave_armed(self, reason: str) -> None:
         """Invariant 1: zero first. Then DISARMED, new epoch, queue flushed, lease void."""
+        self._freeze_head(self.now_ms())
         self._zero(reason)
         if self.armed:
             self.armed = False
@@ -222,7 +270,7 @@ class BoardCore(ReferenceChecker):
             now = self.now_ms()
             self._housekeeping(now)
             if self.armed and self.lease_deadline_ms is not None:
-                self.output.set(now, self.output.duty, 'resend')   # only while the lease is valid
+                self._slew_to_target(now)                          # re-sent only while the lease is valid
 
     def _housekeeping(self, now: int) -> None:
         self._poll_battery(now)
@@ -248,12 +296,14 @@ class BoardCore(ReferenceChecker):
         self._apply_battery_policy()
 
     def _apply_battery_policy(self) -> None:
-        latched = self.battery.latched is not None
-        if latched and not self._battery_latch_seen:
-            self._leave_armed('battery_fault')
-            self._persist()
-            self._emit('fault_latched', codes=self._battery_codes())
-        self._battery_latch_seen = latched
+        codes = self._battery_codes()
+        code = codes[0] if codes else None
+        if code != self._battery_latch_code:
+            self._battery_latch_code = code
+            if code is not None:                    # a new latch, or a superseding one (CRITICAL -> SENSOR_FAULT)
+                self._leave_armed('battery_fault')
+                self._persist()
+                self._emit('fault_latched', codes=[code])
         action = self.battery.required_action(self.armed)
         if action == BatteryAction.FAULT and self.armed:
             self._leave_armed('battery_fault')
@@ -270,8 +320,8 @@ class BoardCore(ReferenceChecker):
             return self.link_healthy
         if code == 'CRC_STORM':
             return self._crc_streak == 0
-        if code == 'BOARD_RESET':
-            return True
+        if code in ('BOARD_RESET', 'LATCH_STATE_INVALID'):
+            return True            # event-based, or an operator-confirmed reset of an unreadable latch file
         if code.startswith('BATTERY_') and self.battery is not None:
             return self.battery.state == BatteryState.OK and self.battery.latched is None
         return False   # E_CONFIG and unreadable latch state: only a restart with valid inputs helps
@@ -285,18 +335,46 @@ class BoardCore(ReferenceChecker):
                 self.faults[code] = None
 
     # ------------------------------------------------------------------ request handling
-    def handle(self, obj: Dict[str, Any], now_ms: Optional[int] = None) -> Dict[str, Any]:
+    def handle(self, obj: Dict[str, Any], now_ms: Optional[int] = None,
+               admitted_epoch: Optional[int] = None) -> Dict[str, Any]:
+        """``admitted_epoch`` is the E-stop epoch when the request was queued: arm, clear and motion
+        requests that predate an E-stop are refused, so recovery needs fresh operator actions."""
         with self.lock:
             if not self.started:
                 raise RuntimeError('BoardCore.start() has not completed')
             now = self.now_ms() if now_ms is None else now_ms
             self._housekeeping(now)
             self.last_error_message = ''
+            op = obj.get('op') if isinstance(obj, dict) else None
+            if self.shutting_down and op != 'estop':
+                return {'ok': False, 'error': 'E_STATE', 'message': 'board is shutting down'}
+            if admitted_epoch is not None and admitted_epoch != self.estop_epoch and op in ESTOP_VOIDED_OPS:
+                return {'ok': False, 'error': 'E_SESSION', 'message': 'request predates an E-stop'}
             out = super().handle(obj, now)
             self._sync_state('request')
             if not out.get('ok'):
                 out['message'] = self.last_error_message[:200] or out['error']
             return out
+
+    def shutdown(self) -> Dict[str, Any]:
+        """Zero-first shutdown (interface 2): refuse further commands and zero and disarm atomically."""
+        with self.lock:
+            self.shutting_down = True
+            self._leave_armed('shutdown')
+            self._sync_state('shutdown')
+        return {'ok': True}
+
+    def telemetry_event(self, now: int) -> Dict[str, Any]:
+        with self.lock:
+            self._eseq += 1
+            return {'v': 1, 'event': 'telemetry', 'eseq': self._eseq, 'snapshot': self.snapshot(now)}
+
+    def verify_grant_mac(self, grant: Dict[str, Any]) -> bool:
+        return hmac.compare_digest(grant['mac'], grant_mac(self.grant_key, grant))
+
+    def sign_grant(self, grant: Dict[str, Any]) -> Dict[str, Any]:
+        """Sim helper standing in for jarvis-api (which shares the key in the real system)."""
+        return dict(grant, mac=grant_mac(self.grant_key, grant))
 
     def session_closed(self, sid: str) -> None:
         """Socket close or client death on a session: it ends. A control session ends ARMED to DISARMED."""
@@ -396,6 +474,7 @@ class BoardCore(ReferenceChecker):
         self._leave_armed('estop')
         newly = not self.estop
         self.estop = True
+        self.estop_epoch += 1
         if req['source'] == 'key':
             self.estop_key_pressed = True
         if newly:
@@ -423,15 +502,16 @@ class BoardCore(ReferenceChecker):
         for code in req['codes']:
             if code not in latched:
                 continue
-            if code in self.faults:
+            if code in self._battery_codes():            # the live monitor decides first, then any restored copy
+                ok, _reason = self.battery.clear_fault(now)
+                if ok:
+                    self._battery_latch_code = None
+                    self.faults.pop(code, None)
+                    cleared.append(code)
+            elif code in self.faults:
                 since = self.faults[code]
                 if since is not None and now - since >= SIM_FAULT_DWELL_MS:
                     del self.faults[code]
-                    cleared.append(code)
-            elif code in self._battery_codes():
-                ok, _reason = self.battery.clear_fault(now)
-                if ok:
-                    self._battery_latch_seen = False
                     cleared.append(code)
         if not cleared:
             raise ProtocolError('E_FAULT', 'fault conditions still present or dwell not elapsed')
@@ -466,12 +546,9 @@ class BoardCore(ReferenceChecker):
         faulted = open_fault_channels(self.calibration)
         if any(abs(duty[ch - 1]) > 0 for ch in faulted):
             raise ProtocolError('E_CALIB', 'non-zero output on a channel with an open wheel fault')
-        dt = max((now - (self._last_output_ms if self._last_output_ms is not None else now)) / 1000.0, 0.02)
-        step = SIM_SLEW_PER_S * dt
-        duty = [max(prev - step, min(prev + step, new)) for prev, new in zip(self.output.duty, duty)]
         self._renew(req, now)
-        self.output.set(now, [round(d, 6) for d in duty], 'drive')
-        self._last_output_ms = now
+        self.target_duty = tuple(round(d, 6) for d in duty)
+        self._slew_to_target(now)                  # bounded by real elapsed time: a burst gains nothing
 
     def _op_hold(self, req, now):
         self._armed_op(req, now)
@@ -485,8 +562,10 @@ class BoardCore(ReferenceChecker):
     def _op_head(self, req, now):
         self._armed_op(req, now)
         lim = SIM_HEAD_LIMIT_DEG
-        self.head = (max(-lim, min(lim, float(req['pan_deg']))), max(-lim, min(lim, float(req['tilt_deg']))))
-        self.output.head = self.head
+        self._head_from = self._head_at(now)
+        self._head_to = (max(-lim, min(lim, float(req['pan_deg']))), max(-lim, min(lim, float(req['tilt_deg']))))
+        self._head_start_ms = now
+        self._head_duration_ms = int(req['duration_ms'])     # timed: interpolated on the injected clock
 
     def _op_indicator(self, req, now):
         if self._derive() == 'ESTOP':
@@ -508,7 +587,7 @@ class BoardCore(ReferenceChecker):
                         'thresholds_provenance': _provenance(b['threshold_provenance'])},
             'link': {'healthy': self.link_healthy, 'rx_age_ms': 0 if self.link_healthy else None,
                      'crc_errors': self.crc_errors},
-            'duty': list(self.output.duty), 'head': {'pan_deg': self.head[0], 'tilt_deg': self.head[1]},
+            'duty': list(self.output.duty), 'head': {'pan_deg': self._head_at(now)[0], 'tilt_deg': self._head_at(now)[1]},
             'config_hash': self._config_hash(), 'calibration_hash': calibration_hash(self.calibration),
             'backend': 'sim'}
 

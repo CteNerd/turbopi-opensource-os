@@ -70,8 +70,12 @@ class Cli:
         Cli._nonce += 1
         g = {'op': op, 'sid': self.sid, 'mode': self.core.mode, 'boot_id': self.core.boot_id,
              'nonce': '%032x' % (0x1000 + Cli._nonce), 'operator': 'synthetic-operator',
-             'exp_mono_ms': self.core.now_ms() + 5000, 'mac': MAC}
+             'exp_mono_ms': self.core.now_ms() + 5000}
+        mac = over.pop('mac', None)
         g.update(over)
+        g = self.core.sign_grant(g)
+        if mac is not None:
+            g['mac'] = mac
         return g
 
     def arm(self, lease_ms=300):
@@ -208,12 +212,12 @@ class TestLeaseAndArm(unittest.TestCase):
     def test_output_is_resent_only_while_the_lease_is_valid(self):
         self.cli.arm(lease_ms=100)
         advance(self.core, self.clock, 60)
-        resends = [e for e in self.core.output.log if e[2] == 'resend']
+        resends = [e for e in self.core.output.log if e[2] == 'slew']
         self.assertTrue(resends)
         advance(self.core, self.clock, 200)
-        count = len([e for e in self.core.output.log if e[2] == 'resend'])
+        count = len([e for e in self.core.output.log if e[2] == 'slew'])
         advance(self.core, self.clock, 200)
-        self.assertEqual(len([e for e in self.core.output.log if e[2] == 'resend']), count)
+        self.assertEqual(len([e for e in self.core.output.log if e[2] == 'slew']), count)
 
     def test_slew_limit_bounds_each_step(self):
         self.cli.arm(lease_ms=500)
@@ -563,6 +567,11 @@ class SockClient:
 
 
 class SocketHarness(unittest.TestCase):
+    def grant(self, sid, n, op='arm'):
+        return self.core.sign_grant({'op': op, 'sid': sid, 'mode': 'SIM', 'boot_id': self.core.boot_id,
+                                     'nonce': '%032x' % n, 'operator': 'synthetic-operator',
+                                     'exp_mono_ms': self.core.now_ms() + 5000})
+
     def start(self, **kw):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -599,21 +608,31 @@ class TestSocketDaemon(SocketHarness):
                 clock = FakeClock()
                 self.start(clock=clock, sids=vec['sids'], boot_id=vec['boot_id'])
                 base_ms = int(clock.t * 1000)
-                client = SockClient(self.server.path)
+                clients = []      # one connection per session, as in the real protocol
+                by_sid = {}
                 for i, step in enumerate(vec['steps']):
                     clock.t = (base_ms + step['now_ms']) / 1000.0
                     msg = json.loads(json.dumps(step['send']))
                     if 'grant' in msg:
                         msg['grant']['exp_mono_ms'] += base_ms          # vectors use board-relative time
+                        msg['grant'] = self.core.sign_grant({k: v for k, v in msg['grant'].items() if k != 'mac'})
+                    if msg['op'] == 'hello':
+                        clients.append(SockClient(self.server.path))
+                        client = clients[-1]
+                    else:
+                        client = by_sid.get(msg['sid'], clients[0])
                     client.send(msg)
                     resp = client.recv()
+                    if msg['op'] == 'hello' and resp['ok']:
+                        by_sid[resp['result']['sid']] = client
                     want = step.get('daemon_expect', step['expect'])
                     self.assertEqual(resp['ok'], want['ok'], f'step {i}: {resp}')
                     if 'error' in want:
                         self.assertEqual(resp['error']['code'], want['error'], f'step {i}')
                     schema = 'error' if not resp['ok'] else {'hello': 'hello', 'get_state': 'get_state', 'arm': 'arm'}.get(msg['op'], 'ack')
                     self.assertEqual(schema_validate(contract.store(), contract.schema_id('responses', schema), resp), [], resp)
-                client.close()
+                for client in clients:
+                    client.close()
                 self.server.stop()
 
     def test_framing_errors(self):
@@ -634,8 +653,7 @@ class TestSocketDaemon(SocketHarness):
         a, _ = self.hello()
         b, _ = self.hello(role='telemetry')
         a.send({'v': 1, 'sid': a.sid, 'seq': 2, 'op': 'arm', 'lease_ms': 500,
-                'grant': {'op': 'arm', 'sid': a.sid, 'mode': 'SIM', 'boot_id': BOOT, 'nonce': '%032x' % 0x77,
-                          'operator': 'synthetic-operator', 'exp_mono_ms': self.core.now_ms() + 5000, 'mac': MAC}})
+                'grant': self.grant(a.sid, 0x77)})
         arm = a.recv()
         self.assertTrue(arm['ok'], arm)
         epoch = arm['result']['arm_epoch']
@@ -662,8 +680,7 @@ class TestSocketDaemon(SocketHarness):
         self.start()
         a, _ = self.hello()
         a.send({'v': 1, 'sid': a.sid, 'seq': 2, 'op': 'arm', 'lease_ms': 500,
-                'grant': {'op': 'arm', 'sid': a.sid, 'mode': 'SIM', 'boot_id': BOOT, 'nonce': '%032x' % 0x78,
-                          'operator': 'synthetic-operator', 'exp_mono_ms': self.core.now_ms() + 5000, 'mac': MAC}})
+                'grant': self.grant(a.sid, 0x78)})
         epoch = a.recv()['result']['arm_epoch']
         a.send({'v': 1, 'sid': a.sid, 'seq': 3, 'op': 'drive', 'arm_epoch': epoch, 'vx': 1.0, 'vy': 0.0, 'wz': 0.0,
                 'lease_ms': 500, 'source': 'operator'})
@@ -698,8 +715,7 @@ class TestSocketDaemonRealTime(SocketHarness):
         c.send({'v': 1, 'sid': sid, 'seq': 1, 'op': 'subscribe', 'topics': ['events'], 'hz': 1})
         self.assertTrue(c.recv()['ok'])
         c.send({'v': 1, 'sid': sid, 'seq': 2, 'op': 'arm', 'lease_ms': 100,
-                'grant': {'op': 'arm', 'sid': sid, 'mode': 'SIM', 'boot_id': self.core.boot_id, 'nonce': '%032x' % 0x79,
-                          'operator': 'synthetic-operator', 'exp_mono_ms': self.core.now_ms() + 5000, 'mac': MAC}})
+                'grant': self.grant(sid, 0x79)})
         seen = []
         deadline = time.time() + 3
         while time.time() < deadline and 'lease_lost' not in seen:
@@ -707,6 +723,439 @@ class TestSocketDaemonRealTime(SocketHarness):
             seen.append(msg.get('event') or ('resp' if 'ok' in msg else '?'))
         self.assertIn('lease_lost', seen)
         self.assertEqual(self.core.state, 'DISARMED')
+
+
+class TestPr113Core(unittest.TestCase):
+    """Regressions for the PR #113 review findings (core subsystems)."""
+
+    # --- grant authentication
+    def test_grant_mac_is_verified_before_the_nonce_is_consumed(self):
+        core, _ = make_core()
+        cli = Cli(core)
+        bad = cli.grant('arm', mac='1' * 64)
+        self.assertEqual(cli.send('arm', grant=bad, lease_ms=100)['error'], 'E_AUTH')
+        good = core.sign_grant({k: v for k, v in bad.items() if k != 'mac'})
+        self.assertTrue(cli.send('arm', grant=good, lease_ms=100)['ok'])      # same nonce: it was not burned
+
+    def test_grant_signed_with_another_key_or_tampered_is_refused_for_every_grant_op(self):
+        core, _ = make_core()
+        other, _ = make_core()
+        cli = Cli(core)
+        foreign = other.sign_grant({k: v for k, v in cli.grant('arm').items() if k != 'mac'})
+        self.assertEqual(cli.send('arm', grant=foreign, lease_ms=100)['error'], 'E_AUTH')
+        tampered = cli.grant('clear_estop')
+        tampered['operator'] = 'someone-else'
+        self.assertEqual(cli.send('clear_estop', grant=tampered)['error'], 'E_AUTH')
+        self.assertEqual(cli.send('clear_fault', grant=cli.grant('clear_fault', mac='0' * 64), codes=['X'])['error'],
+                         'E_AUTH')
+
+    # --- sequence handling
+    def test_rejected_request_does_not_advance_last_seq(self):
+        core, _ = make_core()
+        cli = Cli(core)
+        out = core.handle({'v': 1, 'sid': cli.sid, 'seq': 5, 'op': 'drive', 'arm_epoch': 1, 'vx': 0, 'vy': 0,
+                           'wz': 0, 'lease_ms': 100, 'source': 'operator'})
+        self.assertEqual(out['error'], 'E_STATE')
+        again = core.handle({'v': 1, 'sid': cli.sid, 'seq': 5, 'op': 'get_state'})
+        self.assertTrue(again['ok'], again)                                    # same seq is still fresh
+        self.assertEqual(core.handle({'v': 1, 'sid': cli.sid, 'seq': 5, 'op': 'get_state'})['error'], 'E_REPLAY')
+
+    # --- shutdown
+    def test_shutdown_zeroes_first_and_refuses_further_commands(self):
+        core, clock = make_core()
+        cli = Cli(core)
+        cli.arm(lease_ms=500)
+        for _ in range(8):
+            cli.drive(vx=1.0, lease_ms=500)
+            advance(core, clock, 20)
+        self.assertTrue(nonzero(core))
+        core.shutdown()
+        self.assertEqual((core.output.duty, core.state), ((0.0,) * 4, 'DISARMED'))
+        self.assertEqual(cli.arm()['error'], 'E_STATE')
+        self.assertEqual(cli.send('get_state')['error'], 'E_STATE')
+        self.assertTrue(cli.send('estop', source='operator')['ok'])             # E-stop is always accepted
+
+    # --- E-stop invalidation of in-flight requests
+    def test_requests_admitted_before_an_estop_cannot_arm_or_clear_after_it(self):
+        core, _ = make_core()
+        cli = Cli(core)
+        epoch = core.estop_epoch
+        cli.send('estop', source='operator')
+        stale_arm = {'v': 1, 'sid': cli.sid, 'seq': 50, 'op': 'arm', 'grant': cli.grant('arm'), 'lease_ms': 100}
+        self.assertEqual(core.handle(stale_arm, admitted_epoch=epoch)['error'], 'E_SESSION')
+        stale_clear = {'v': 1, 'sid': cli.sid, 'seq': 51, 'op': 'clear_estop', 'grant': cli.grant('clear_estop')}
+        self.assertEqual(core.handle(stale_clear, admitted_epoch=epoch)['error'], 'E_SESSION')
+        self.assertEqual(core.state, 'ESTOP')
+        fresh = dict(stale_clear, seq=52, grant=cli.grant('clear_estop'))
+        self.assertTrue(core.handle(fresh, admitted_epoch=core.estop_epoch)['ok'])
+
+    # --- fault persistence and recovery
+    def test_malformed_latch_structures_fail_closed(self):
+        for bad in ('{"estop": null, "faults": {}}', '{"estop": false, "faults": ["bad code"]}',
+                    '{"estop": false, "faults": ["A", "A"]}', '{"estop": false, "faults": [], "x": 1}', '[]',
+                    '{"estop": "no", "faults": []}', '{"faults": []}'):
+            with tempfile.TemporaryDirectory() as d:
+                with open(os.path.join(d, 'latched'), 'w') as fh:
+                    fh.write(bad)
+                core, _ = make_core(state_dir=d)
+                self.assertEqual((core.state, core.fault_codes()), ('FAULT', ['LATCH_STATE_INVALID']), bad)
+                self.assertEqual(Cli(core).arm()['error'], 'E_FAULT')
+
+    def test_invalid_latch_state_is_clearable_by_an_operator_after_the_dwell(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'latched'), 'w') as fh:
+                fh.write('{broken')
+            core, clock = make_core(state_dir=d)
+            cli = Cli(core)
+            advance(core, clock, SIM_FAULT_DWELL_MS + 40)
+            self.assertTrue(cli.clear_fault(['LATCH_STATE_INVALID'])['ok'])
+            self.assertEqual(core.state, 'DISARMED')
+
+    def test_config_fault_is_recomputed_not_restored(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad, _ = make_core(state_dir=d, config=None, config_error='E_X: synthetic')
+            Cli(bad).send('estop', source='operator')
+            with open(os.path.join(d, 'latched')) as fh:
+                self.assertEqual(json.load(fh), {'estop': True, 'faults': []})   # E_CONFIG is never persisted
+            fixed, clock = make_core(state_dir=d)                                 # corrected inputs
+            self.assertEqual((fixed.state, fixed.fault_codes()), ('ESTOP', []))
+            cli = Cli(fixed)
+            self.assertTrue(cli.clear_estop()['ok'])
+            self.assertEqual(fixed.state, 'DISARMED')
+
+    def test_superseding_battery_latch_is_persisted_and_announced(self):
+        from control.battery import BatteryState
+        with tempfile.TemporaryDirectory() as d:
+            core, clock = make_core(state_dir=d)
+            t = core.now_ms()
+            core.battery._latch(BatteryState.CRITICAL, t, 'synthetic')
+            Cli(core).send('get_state')
+            self.assertEqual(json.load(open(os.path.join(d, 'latched')))['faults'], ['BATTERY_CRITICAL'])
+            core.battery._sensor_fault(t, 'synthetic')                 # supersedes CRITICAL while latched
+            Cli(core).send('get_state')
+            self.assertEqual(json.load(open(os.path.join(d, 'latched')))['faults'], ['BATTERY_SENSOR_FAULT'])
+            codes = [e['codes'] for e in core.events if e['event'] == 'fault_latched']
+            self.assertEqual(codes, [['BATTERY_CRITICAL'], ['BATTERY_SENSOR_FAULT']])
+            reborn, _ = make_core(state_dir=d)
+            self.assertEqual(reborn.fault_codes(), ['BATTERY_SENSOR_FAULT'])
+
+    def test_restored_battery_fault_clears_through_the_live_monitor(self):
+        from control.battery import BatteryState
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'latched'), 'w') as fh:
+                json.dump({'estop': False, 'faults': ['BATTERY_CRITICAL']}, fh)
+            core, clock = make_core(state_dir=d)
+            self.assertEqual(core.fault_codes(), ['BATTERY_CRITICAL'])
+            core.battery._latch(BatteryState.CRITICAL, core.now_ms(), 'synthetic')    # the live latch too
+            cli = Cli(core)
+            advance(core, clock, 900)                                  # healthy samples satisfy the monitor's dwell
+            self.assertTrue(cli.clear_fault(['BATTERY_CRITICAL'])['ok'])
+            self.assertEqual((core.state, core.fault_codes()), ('DISARMED', []))
+            self.assertEqual(json.load(open(os.path.join(d, 'latched')))['faults'], [])
+
+    # --- calibration
+    def test_calibration_validation_is_recursive_and_strict(self):
+        from board.calibration import validate_calibration
+        base = json.loads(json.dumps(SYNTHETIC_CALIBRATION))
+        self.assertEqual(validate_calibration(base), [])
+        def with_(**kw):
+            cal = json.loads(json.dumps(base))
+            for path, value in kw.items():
+                node = cal
+                keys = path.split('__')
+                for k in keys[:-1]:
+                    node = node[k]
+                node[keys[-1]] = value
+            return cal
+        bad = [with_(limits={}), with_(battery={}), with_(servos={'pan': {'unexpected': 1}, 'tilt': base['servos']['tilt']}),
+               with_(limits__slew_per_s=-1), with_(limits__duty_cap={'BENCH': 2, 'NORMAL': None, 'AUTONOMY': None}),
+               with_(limits__duty_cap={'BENCH': None}), with_(servos__pan__min_us=900, servos__pan__max_us=800,
+                                                               servos__pan__center_us=850),
+               with_(servos__pan__extra=1), with_(battery__thresholds_mv={'warn': 1, 'low': 2, 'critical': 3}),
+               with_(battery__stale_ms='x'), with_(wheels__faults=[{'channel': 3.0, 'status': 'open'}]),
+               with_(wheels__faults=[{'channel': True, 'status': 'open'}]),
+               with_(wheels__faults=[{'channel': 3, 'status': 'open', 'surprise': 1}]),
+               with_(wheels__faults=[{'status': 'open'}]), with_(hw_rev=5), with_(wheels__sign=[1, 1, 1, True])]
+        for cal in bad:
+            self.assertTrue(validate_calibration(cal), cal)
+            core, _ = make_core(calibration=cal)
+            self.assertEqual((core.state, core.fault_codes()), ('FAULT', ['E_CONFIG']))
+
+    def test_integral_float_fault_channel_cannot_crash_a_drive(self):
+        cal = json.loads(json.dumps(SYNTHETIC_CALIBRATION))
+        cal['wheels']['faults'] = [{'channel': 3.0, 'status': 'open'}]
+        core, _ = make_core(calibration=cal)
+        self.assertEqual(core.state, 'FAULT')                      # refused at BOOT, never reaches _op_drive
+
+    def test_documented_sim_nulls_and_values_are_accepted(self):
+        from board.calibration import validate_calibration
+        cal = json.loads(json.dumps(SYNTHETIC_CALIBRATION))
+        cal['servos']['pan'] = {'id': 1, 'min_us': 500, 'max_us': 2500, 'center_us': 1500}
+        cal['limits'] = {'duty_cap': {'BENCH': 0.2, 'NORMAL': None, 'AUTONOMY': None}, 'slew_per_s': 3.0}
+        self.assertEqual(validate_calibration(cal), [])
+
+    # --- simulated motor slew and timed head
+    def test_a_burst_of_drives_at_one_timestamp_cannot_exceed_the_slew_limit(self):
+        core, clock = make_core()
+        cli = Cli(core)
+        cli.arm(lease_ms=500)
+        advance(core, clock, 100)
+        for _ in range(50):
+            cli.drive(vx=1.0, lease_ms=500)                       # no time passes between messages
+        self.assertEqual(core.output.duty, (0.0,) * 4)
+        advance(core, clock, 20)
+        self.assertLessEqual(max(abs(d) for d in core.output.duty), SIM_SLEW_PER_S * 0.02 + 1e-9)
+        advance(core, clock, 100)
+        cap = core.config['HAL_MOTOR_MAX_DUTY'] / 100.0
+        self.assertLessEqual(max(abs(d) for d in core.output.duty), cap + 1e-9)
+
+    def test_output_never_changes_faster_than_slew_between_log_entries(self):
+        core, clock = make_core()
+        cli = Cli(core)
+        cli.arm(lease_ms=500)
+        for _ in range(30):
+            cli.drive(vx=1.0, lease_ms=500)
+            advance(core, clock, 20)
+        log = [e for e in core.output.log if e[2] in ('slew', 'zero', 'arm')]
+        for a, b in zip(log, log[1:]):
+            step = max(abs(x - y) for x, y in zip(a[1], b[1]))
+            self.assertLessEqual(step, SIM_SLEW_PER_S * (b[0] - a[0]) / 1000.0 + 1e-6, (a, b))
+
+    def test_head_moves_over_the_requested_duration_and_stops_when_leaving_armed(self):
+        core, clock = make_core()
+        cli = Cli(core)
+        cli.arm(lease_ms=500)
+        self.assertTrue(cli.send('head', arm_epoch=cli.epoch, pan_deg=40, tilt_deg=-20, duration_ms=1000)['ok'])
+        self.assertEqual(core.snapshot()['head']['pan_deg'], 0.0)             # not instantaneous
+        for _ in range(10):
+            cli.hold(lease_ms=500)
+            advance(core, clock, 50)
+        mid = core.snapshot()['head']
+        self.assertTrue(0 < mid['pan_deg'] < 40 and -20 < mid['tilt_deg'] < 0, mid)
+        cli.send('disarm')                                                     # leaving ARMED cancels the movement
+        frozen = core.snapshot()['head']
+        advance(core, clock, 1000)
+        self.assertEqual(core.snapshot()['head'], frozen)
+        cli.arm(lease_ms=500)
+        cli.send('head', arm_epoch=cli.epoch, pan_deg=10, tilt_deg=10, duration_ms=0)
+        self.assertEqual(core.snapshot()['head'], {'pan_deg': 10.0, 'tilt_deg': 10.0})
+
+    def test_head_requests_are_clamped_to_the_sim_limit(self):
+        core, _ = make_core()
+        cli = Cli(core)
+        cli.arm(lease_ms=500)
+        cli.send('head', arm_epoch=cli.epoch, pan_deg=170, tilt_deg=-170, duration_ms=0)
+        self.assertEqual(core.snapshot()['head'], {'pan_deg': 45.0, 'tilt_deg': -45.0})
+
+
+class _StuckSocket:
+    """A peer that never reads: sendall blocks until released."""
+
+    def __init__(self):
+        self.release = threading.Event()
+        self.killed = False
+
+    def sendall(self, data):
+        self.release.wait(5)
+        raise OSError('released')
+
+    def settimeout(self, t):
+        pass
+
+    def shutdown(self, how):
+        self.killed = True
+        self.release.set()
+
+    def close(self):
+        self.release.set()
+
+
+class TestPr113Server(SocketHarness):
+    def hello(self, role='control', seq=1):
+        c = SockClient(self.server.path)
+        c.send({'v': 1, 'seq': seq, 'op': 'hello', 'client': 'synthetic-client', 'proto': [1], 'role': role})
+        resp = c.recv()
+        c.sid = resp['result']['sid']
+        return c
+
+    def call(self, c, seq, op, **kw):
+        c.send({'v': 1, 'sid': c.sid, 'seq': seq, 'op': op, **kw})
+        while True:
+            msg = c.recv()
+            if 'event' not in msg:          # skip pushed events: this helper wants the response
+                return msg
+
+    def arm(self, c, seq, nonce, lease=500):
+        out = self.call(c, seq, 'arm', grant=self.grant(c.sid, nonce), lease_ms=lease)
+        self.assertTrue(out['ok'], out)
+        return out['result']['arm_epoch']
+
+    def test_shutdown_zeroes_before_any_socket_is_closed_or_thread_joined(self):
+        self.start()
+        a = self.hello()
+        epoch = self.arm(a, 2, 0x90)
+        for seq in range(3, 12):
+            self.call(a, seq, 'drive', arm_epoch=epoch, vx=1.0, vy=0.0, wz=0.0, lease_ms=500, source='operator')
+            self.clock.t += 0.02
+            self.core.tick()
+        self.assertTrue(nonzero(self.core))
+        seen = {}
+        real_stop = self.server.stop
+
+        def spy():
+            seen['duty'] = self.core.output.duty
+            seen['state'] = self.core.state
+            real_stop()
+        self.server.stop = spy
+        self.server.shutdown()
+        self.assertEqual((seen['duty'], seen['state']), ((0.0,) * 4, 'DISARMED'))
+        self.assertEqual(self.core.handle({'v': 1, 'sid': a.sid, 'seq': 99, 'op': 'get_state'})['error'], 'E_STATE')
+
+    def test_a_consumer_that_stops_reading_cannot_stall_ticks_or_lease_expiry(self):
+        from board.server import _Conn
+        self.start(clock=time.monotonic, run_loop=True)
+        a = self.hello()
+        self.call(a, 2, 'subscribe', topics=['events', 'telemetry'], hz=10)
+        stuck = _Conn(_StuckSocket())
+        stuck.sid = 'f' * 32
+        self.core.sessions[stuck.sid] = {'last_seq': 0, 'ended': False, 'role': 'telemetry',
+                                         'subs': (('events', 'telemetry'), 10)}
+        self.server._conns[id(stuck)] = stuck
+        stuck.writer = self.server._spawn(stuck.write_loop)
+        self.arm(a, 3, 0x91, lease=100)
+        deadline = time.time() + 3
+        while self.core.state == 'ARMED' and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(self.core.state, 'DISARMED')               # expired on time although a consumer is stuck
+        self.assertGreater(stuck.outbox.qsize(), 0)                 # its backlog queued up without blocking anyone
+        stuck.kill()
+
+    def test_connection_send_never_blocks_and_disconnects_on_overflow(self):
+        from board.server import OUTBOX_LIMIT, _Conn
+        conn = _Conn(_StuckSocket())
+        threading.Thread(target=conn.write_loop, daemon=True).start()
+        start = time.time()
+        for i in range(OUTBOX_LIMIT * 3):
+            conn.send({'v': 1, 'n': i})
+        self.assertLess(time.time() - start, 1.0)
+        self.assertFalse(conn.alive)
+
+    def test_a_connection_dropped_with_a_queued_hello_creates_no_session(self):
+        self.start()
+        a = self.hello()
+        epoch = self.arm(a, 2, 0x92)
+        self.server.paused.set()
+        time.sleep(0.1)
+        b = SockClient(self.server.path)
+        b.send({'v': 1, 'seq': 1, 'op': 'hello', 'client': 'synthetic-client', 'proto': [1]})
+        time.sleep(0.1)
+        self.assertEqual(self.server.queue.qsize(), 1)
+        b.close()
+        deadline = time.time() + 2
+        while len(self.server._conns) > 1 and time.time() < deadline:
+            time.sleep(0.01)
+        sessions_before = len(self.core.sessions)
+        self.server.paused.clear()
+        time.sleep(0.3)
+        self.assertEqual(len(self.core.sessions), sessions_before)           # nothing was created
+        self.assertEqual((self.core.control_sid, self.core.state), (a.sid, 'ARMED'))   # a was not taken over
+
+    def test_a_second_hello_on_a_connection_ends_its_previous_session(self):
+        self.start()
+        a = self.hello()
+        epoch = self.arm(a, 2, 0x93)
+        self.call(a, 3, 'drive', arm_epoch=epoch, vx=1.0, vy=0.0, wz=0.0, lease_ms=500, source='operator')
+        a.send({'v': 1, 'seq': 4, 'op': 'hello', 'client': 'synthetic-client', 'proto': [1], 'role': 'telemetry'})
+        resp = a.recv()
+        self.assertTrue(resp['ok'])
+        self.assertEqual((self.core.state, self.core.output.duty), ('DISARMED', (0.0,) * 4))
+        self.assertTrue(self.core.sessions[a.sid]['ended'])
+        self.assertNotEqual(resp['result']['sid'], a.sid)
+
+    def test_estop_voids_queued_arm_and_clear_requests_even_when_already_disarmed(self):
+        self.start(queue_size=8)
+        a = self.hello()
+        b = self.hello(role='telemetry')
+        self.server.paused.set()
+        time.sleep(0.1)
+        a.send({'v': 1, 'sid': a.sid, 'seq': 2, 'op': 'arm', 'lease_ms': 100, 'grant': self.grant(a.sid, 0x94)})
+        a.send({'v': 1, 'sid': a.sid, 'seq': 3, 'op': 'clear_estop', 'grant': self.grant(a.sid, 0x95, 'clear_estop')})
+        a.send({'v': 1, 'sid': a.sid, 'seq': 4, 'op': 'get_state'})
+        time.sleep(0.1)
+        self.assertEqual(self.server.queue.qsize(), 3)
+        b.send({'v': 1, 'sid': b.sid, 'seq': 2, 'op': 'estop', 'source': 'operator'})
+        self.assertTrue(b.recv()['ok'])
+        voided = [a.recv()['error']['code'], a.recv()['error']['code']]
+        self.assertEqual(voided, ['E_SESSION', 'E_SESSION'])
+        self.assertEqual(self.server.queue.qsize(), 1)                       # unrelated get_state stays queued
+        self.server.paused.clear()
+        self.assertTrue(a.recv()['ok'])
+        self.assertEqual(self.core.state, 'ESTOP')
+
+    def test_flush_is_atomic_with_admission_under_concurrent_producers(self):
+        from board.server import ControlQueue
+        q = ControlQueue(8)
+        errors = []
+        stop = threading.Event()
+
+        def producer(op):
+            while not stop.is_set():
+                try:
+                    q.put_nowait((None, {'op': op}, 0))
+                except Exception as exc:                     # queue.Full is expected; anything else is a bug
+                    if type(exc).__name__ != 'Full':
+                        errors.append(exc)
+        threads = [threading.Thread(target=producer, args=(op,), daemon=True) for op in ('drive', 'get_state', 'drive')]
+        for t in threads:
+            t.start()
+        for _ in range(500):
+            q.remove_if(lambda i: i[1]['op'] == 'drive')
+            self.assertLessEqual(q.qsize(), 8)
+        stop.set()
+        for t in threads:
+            t.join(1)
+        self.assertEqual(errors, [])
+
+    def test_estop_under_concurrent_flooding_is_always_latched(self):
+        from board.server import _Conn
+        self.start(queue_size=4)
+        a = self.hello()
+        epoch = self.arm(a, 2, 0x96)
+        dummy = _Conn(_StuckSocket())
+        dummy.send = lambda obj: None
+        stop = threading.Event()
+
+        def flood():
+            n = 0
+            while not stop.is_set():
+                n += 1
+                try:
+                    self.server.queue.put_nowait((dummy, {'op': 'drive' if n % 2 else 'get_state', 'seq': n}, 0))
+                except Exception:
+                    pass
+        threads = [threading.Thread(target=flood, daemon=True) for _ in range(3)]
+        for t in threads:
+            t.start()
+        out = self.core.handle({'v': 1, 'sid': a.sid, 'seq': 3, 'op': 'estop', 'source': 'operator'})
+        stop.set()
+        for t in threads:
+            t.join(1)
+        self.assertTrue(out['ok'])
+        self.assertEqual(self.core.state, 'ESTOP')
+        self.assertTrue(json.load(open(os.path.join(self.tmp.name, 'latched')))['estop'])
+
+    def test_state_topic_delivers_state_changes_only(self):
+        self.start()
+        a = self.hello()
+        self.call(a, 2, 'subscribe', topics=['state'], hz=1)
+        self.core.inject_board_reset()                                       # fault_latched + state_changed
+        names = []
+        while 'state_changed' not in names:
+            names.append(a.recv()['event'])
+        self.assertEqual(names, ['state_changed'])                           # no fault_latched on a state-only topic
+        self.core.inject_link_restore()                                      # link_restored: not delivered
+        a.send({'v': 1, 'sid': a.sid, 'seq': 3, 'op': 'get_state'})
+        self.assertTrue(a.recv()['ok'])
 
 
 class TestNoHardwareReachable(unittest.TestCase):

@@ -9,6 +9,8 @@ answers. It is not a security boundary: the HMAC of a grant is verified by the d
 
 Simulation verifies protocol logic only. It is not evidence of physical safety (ADR-0005).
 """
+import hashlib
+import hmac
 import json
 import os
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
@@ -78,6 +80,12 @@ def _no_duplicate_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
     return out
 
 
+def grant_mac(key: bytes, grant: Dict[str, Any]) -> str:
+    """HMAC-SHA256 over the canonical JSON (sorted keys, compact) of the grant without ``mac``."""
+    body = {k: v for k, v in grant.items() if k != 'mac'}
+    return hmac.new(key, json.dumps(body, sort_keys=True, separators=(',', ':')).encode(), hashlib.sha256).hexdigest()
+
+
 def check_request(obj: Dict[str, Any]) -> None:
     """Validate a decoded request against its per-op schema, or raise ``E_PROTO``."""
     op = obj.get('op')
@@ -145,8 +153,9 @@ class ReferenceChecker:
             self._check_grant(req, now_ms)
         if op == 'set_mode':
             self._check_set_mode(req)
-        session['last_seq'] = req['seq']
-        return self.apply(req, now_ms)
+        out = self.apply(req, now_ms)
+        session['last_seq'] = req['seq']   # a rejected message never advances last_seq (section 5 of the contract)
+        return out
 
     def apply(self, req: Dict[str, Any], now_ms: int) -> Dict[str, Any]:
         """Op semantics after every protocol check passed. The daemon (S1-6) overrides this and may
@@ -180,9 +189,15 @@ class ReferenceChecker:
         if (grant['op'] != req['op'] or grant['sid'] != req['sid'] or grant['mode'] != self.mode
                 or grant['boot_id'] != self.boot_id or grant['exp_mono_ms'] <= now_ms):
             raise ProtocolError('E_AUTH', 'grant not bound to this op, session, mode, boot or time')
+        if not self.verify_grant_mac(grant):
+            raise ProtocolError('E_AUTH', 'grant MAC invalid')   # before the nonce is consumed
         if grant['nonce'] in self.seen_nonces:
             raise ProtocolError('E_REPLAY', 'grant nonce already used')
         self.seen_nonces.add(grant['nonce'])
+
+    def verify_grant_mac(self, grant: Dict[str, Any]) -> bool:
+        """Hook: the oracle checks structure only. The daemon verifies the HMAC (BOARD_CONTRACT_V1.md)."""
+        return True
 
     def _check_set_mode(self, req: Dict[str, Any]) -> None:
         profile = req.get('policy_profile', 'none')

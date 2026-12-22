@@ -25,8 +25,7 @@ def main() -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: done.set())
     done.wait()
-    server.stop()       # zero output before exit
-    core._zero('shutdown')
+    server.shutdown()   # zero output first, then close sockets and join threads
 
 
 if __name__ == '__main__':
