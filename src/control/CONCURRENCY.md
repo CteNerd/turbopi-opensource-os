@@ -1,0 +1,38 @@
+# Arbiter concurrency model (S1-4, #93)
+
+> Logic verification only (ADR-0005). Simulated HAL and synthetic values. Nothing here is evidence of physical safety.
+
+## Design: one lock (ADR-0003 amendment)
+`ControlArbiter` keeps all control state behind a single re-entrant lock (`threading.RLock`). Every public entry point runs as one critical section:
+- `arm`, `disarm`, `engage_estop`, `clear_estop`, `clear_battery_fault`;
+- `apply_drive`, `apply_autonomy`, `apply_head`, `center_head`, `stop`;
+- `heartbeat`, `on_disconnect`, `check_safety`, `get_state`.
+
+Each critical section includes its battery poll and policy, and every HAL output. Callers come from `ThreadingHTTPServer` request threads, the WebSocket event loop, the safety timer and the follow loop.
+
+I chose a lock over a command queue because it is the smallest change, keeps E-stop synchronous (the HTTP response means the E-stop has been applied), and makes snapshots trivially consistent.
+
+## Precedence
+**ESTOP > FAULT > DISARMED > ARMED**, reported as `control_state`:
+- E-stop latched: arm, drive, autonomy and head commands are rejected.
+- `clear_battery_fault` is rejected while E-stop is latched (`E_ESTOP`).
+- Clearing E-stop while a battery fault is latched gives `FAULT`, not `DISARMED`.
+
+## Arm epoch fencing
+`arm_epoch` advances on every successful arm and on every transition out of ARMED: disarm, E-stop, battery LOW or fault, HAL failure, WebSocket disconnect or takeover. Drive commands carry an epoch, either the one at receipt or the client's `arm_epoch`. If it isn't current, the command is rejected with `E_SESSION`, so a queued or delayed command can never resume motion.
+
+## Other S1-4 behaviour
+- **WebSocket disconnect or takeover:** zero output and **DISARM**. The new session must arm.
+- **HAL error during a drive or autonomy command:** zero output and disarm. A previous output is never left running.
+- **API process exit, SIGTERM or SIGINT:** `stop_on_exit` zeroes and disarms.
+- **UI server:** threaded, with a per-connection socket timeout, so an idle client cannot block it.
+
+## Tests
+- `src/control/test_concurrency.py`:
+  - deterministic interleavings: E-stop vs in-flight output, state read vs half-applied E-stop;
+  - epoch fencing, precedence and HAL failure;
+  - a seeded 3000-step fault-injection run with invariants checked after every step.
+- `src/api/test_control_concurrency_api.py`:
+  - a 10 s stress test with parallel HTTP (arm, E-stop, reset, state reads) and WebSocket clients (drive, stop, stale drives, takeover) against the real handlers, with a battery CRITICAL injected at 7.5 s;
+  - the stop-on-exit hooks.
+- `src/ui/test_ui_server.py` and `src/updater/test_release_layout.py`: regressions.

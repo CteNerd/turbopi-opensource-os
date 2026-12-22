@@ -2084,6 +2084,57 @@ class APIHandler(BaseHTTPRequestHandler):
             self.send_error(500, 'Internal Server Error: Unable to process conversation request')
 
 
+def stop_on_exit(arbiter) -> None:
+    """Zero all motion and disarm (S1-4): run at interpreter exit and on SIGTERM/SIGINT."""
+    try:
+        arbiter.disarm()
+        logging.info('Shutdown: motion zeroed and control disarmed')
+    except Exception:  # pragma: no cover - last-resort path
+        logging.exception('Shutdown stop failed')
+
+
+def install_stop_on_exit(arbiter) -> None:
+    """Register the stop-on-exit hook for normal exit and termination signals."""
+    import atexit
+    import signal
+
+    atexit.register(stop_on_exit, arbiter)
+
+    def _on_signal(signum, _frame):
+        stop_on_exit(arbiter)
+        raise SystemExit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, _on_signal)
+
+
+def build_ws_handler(bridge, ui_port: int):
+    """WebSocket control handler (shared by main() and the S1-4 concurrency tests)."""
+
+    async def ws_handler(websocket, path=None):
+        path = path if path is not None else getattr(websocket, 'path', None)
+        if path != '/ws/control':
+            await websocket.close(code=1008, reason='Invalid path')
+            return
+
+        origin = websocket.request_headers.get('Origin')
+        host_header = websocket.request_headers.get('Host')
+        if not is_valid_control_ws_origin(origin, host_header, ui_port):
+            await websocket.close(code=1008, reason='Forbidden origin')
+            return
+
+        connection_id = id(websocket)
+        bridge.connect(connection_id)
+        try:
+            async for message in websocket:
+                result = bridge.handle_text(connection_id, message)
+                await websocket.send(json.dumps(result))
+        finally:
+            bridge.disconnect(connection_id)
+
+    return ws_handler
+
+
 def main():
     """Main entry point for the API service"""
     # S1-2: validate the whole runtime configuration before anything starts.
@@ -2128,30 +2179,12 @@ def main():
     except Exception as exc:
         logging.exception('Failed to initialize control arbiter')
         sys.exit(1)
+    install_stop_on_exit(arbiter)
     bridge = ControlWebSocketBridge(arbiter)
     ui_port = cfg['UI_PORT']
+    ws_handler = build_ws_handler(bridge, ui_port)
 
     def run_websocket_server():
-        async def ws_handler(websocket, path):
-            if path != '/ws/control':
-                await websocket.close(code=1008, reason='Invalid path')
-                return
-
-            origin = websocket.request_headers.get('Origin')
-            host_header = websocket.request_headers.get('Host')
-            if not is_valid_control_ws_origin(origin, host_header, ui_port):
-                await websocket.close(code=1008, reason='Forbidden origin')
-                return
-
-            connection_id = id(websocket)
-            bridge.connect(connection_id)
-            try:
-                async for message in websocket:
-                    result = bridge.handle_text(connection_id, message)
-                    await websocket.send(json.dumps(result))
-            finally:
-                bridge.disconnect(connection_id)
-
         async def runner():
             async with ws_serve(ws_handler, host, ws_port):
                 logging.info(f"Control WebSocket listening on ws://{host}:{ws_port}/ws/control")

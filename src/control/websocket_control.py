@@ -49,13 +49,19 @@ class ControlWebSocketBridge:
             return self.arbiter.stop()
 
         if message_type == 'drive':
+            # Tag the command with the arm epoch at receipt (or the epoch the client
+            # last saw, if it sends one). If a disarm, E-stop or re-arm happens before
+            # it is applied, the arbiter rejects it (E_SESSION) instead of moving.
+            epoch = message.get('arm_epoch', self.arbiter.current_epoch())
+            if not isinstance(epoch, int) or isinstance(epoch, bool):
+                return {'status': 'error', 'message': 'invalid_arm_epoch'}
             self.arbiter.heartbeat()
             try:
                 linear = float(message.get('linear', 0.0))
                 angular = float(message.get('angular', 0.0))
             except (TypeError, ValueError):
                 return {'status': 'error', 'message': 'invalid_drive_values'}
-            return self.arbiter.apply_drive(linear, angular)
+            return self.arbiter.apply_drive(linear, angular, epoch=epoch)
 
         if message_type == 'head':
             if bool(message.get('center', False)):

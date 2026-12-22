@@ -11,7 +11,7 @@ This is a minimal skeleton implementation that provides:
 import os
 import sys
 import logging
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 
 # HTML template for the UI
@@ -1707,8 +1707,22 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 </html>"""
 
 
+#: Per-connection socket timeout (seconds): an idle or stalled client cannot hold
+#: a worker forever (S1-4 regression; the server was single-threaded without one).
+UI_SOCKET_TIMEOUT_S = 10
+
+
+def create_ui_server(host: str, port: int) -> ThreadingHTTPServer:
+    """Threaded UI server: one idle connection never blocks other requests."""
+    server = ThreadingHTTPServer((host, port), UIHandler)
+    server.daemon_threads = True
+    return server
+
+
 class UIHandler(SimpleHTTPRequestHandler):
     """Minimal HTTP handler for the UI service"""
+    timeout = UI_SOCKET_TIMEOUT_S
+
 
     def log_message(self, format, *args):
         """Override to log to stdout instead of stderr"""
@@ -1771,7 +1785,7 @@ def main():
     logging.info(f"Access UI at: http://{host}:{port}/")
 
     # Create and start HTTP server
-    server = HTTPServer((host, port), UIHandler)
+    server = create_ui_server(host, port)
     
     try:
         server.serve_forever()
