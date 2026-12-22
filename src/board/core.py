@@ -85,6 +85,7 @@ class BoardCore(ReferenceChecker):
         self.events: List[Dict[str, Any]] = []
         self.listeners: List[Callable[[Dict[str, Any]], None]] = []
         self.on_flush: Optional[Callable[[], None]] = None
+        self._received_ms: Optional[int] = None
         self.on_void: Optional[Callable[[], None]] = None   # queued arm/clear/motion voided by a fence
         self._eseq = 0
         self.started = False
@@ -358,13 +359,11 @@ class BoardCore(ReferenceChecker):
                 return {'ok': False, 'error': 'E_STATE', 'message': 'board is shutting down'}
             if admitted_epoch is not None and admitted_epoch != self.estop_epoch and op in ESTOP_VOIDED_OPS:
                 return {'ok': False, 'error': 'E_SESSION', 'message': 'request predates an E-stop'}
-            lease_ms = obj.get('lease_ms') if op in LEASE_OPS else None
-            if received_ms is not None and isinstance(lease_ms, int) and received_ms + lease_ms <= now:
-                return {'ok': False, 'error': 'E_LEASE', 'message': 'lease deadline passed while queued'}
-            out = super().handle(obj, now)
-            if (out.get('ok') and received_ms is not None and isinstance(lease_ms, int)
-                    and self.lease_deadline_ms is not None):
-                self.lease_deadline_ms = min(self.lease_deadline_ms, received_ms + lease_ms)  # §3.1: from receipt
+            self._received_ms = received_ms     # consumed by apply(), after session/seq/grant validation
+            try:
+                out = super().handle(obj, now)
+            finally:
+                self._received_ms = None
             self._sync_state('request')
             if not out.get('ok'):
                 out['message'] = self.last_error_message[:200] or out['error']
@@ -428,7 +427,17 @@ class BoardCore(ReferenceChecker):
     def apply(self, req: Dict[str, Any], now_ms: int) -> Dict[str, Any]:
         op = req['op']
         handler = getattr(self, '_op_' + op)
+        received = self._received_ms
+        lease = req.get('lease_ms') if op in LEASE_OPS else None
+        if isinstance(lease, float) and lease.is_integer():
+            lease = int(lease)                      # 100.0 and 1e2 are valid integers under the protocol
+        if received is not None and isinstance(lease, int) and not isinstance(lease, bool):
+            if received + lease <= now_ms:          # protocol checks have passed: now the queued-expiry check
+                raise ProtocolError('E_LEASE', 'lease deadline passed while queued')
         result = handler(req, now_ms)
+        if (received is not None and isinstance(lease, int) and not isinstance(lease, bool)
+                and self.lease_deadline_ms is not None):
+            self.lease_deadline_ms = min(self.lease_deadline_ms, received + lease)   # §3.1: from receipt
         out: Dict[str, Any] = {'ok': True}
         if result is not None:
             out['result'] = result

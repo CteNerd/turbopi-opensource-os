@@ -1204,6 +1204,31 @@ class TestIssue114Hardening(SocketHarness):
         self.assertTrue(ok['ok'], ok)
         self.assertEqual(core.lease_deadline_ms, now - 40 + 100)
 
+    def test_integer_valued_float_leases_are_still_clamped_and_expired(self):
+        core, clock = make_core()
+        c = Cli(core)
+        now = core.now_ms()
+        for lease in (100.0, 1e2):
+            late = core.handle({'v': 1, 'sid': c.sid, 'seq': c.seq + 1, 'op': 'arm', 'lease_ms': lease,
+                                'grant': c.grant('arm')}, received_ms=now - 200)
+            c.seq += 1
+            self.assertEqual(late['error'], 'E_LEASE')
+
+    def test_queued_expiry_is_checked_after_session_and_replay_validation(self):
+        core, clock = make_core()
+        c = Cli(core)
+        now = core.now_ms()
+        core.session_closed(c.sid)
+        gone = core.handle({'v': 1, 'sid': c.sid, 'seq': 2, 'op': 'arm', 'lease_ms': 100, 'grant': c.grant('arm')},
+                           received_ms=now - 500)
+        self.assertEqual(gone['error'], 'E_SESSION')            # not E_LEASE
+        c2 = Cli(core)
+        ok = core.handle({'v': 1, 'sid': c2.sid, 'seq': 2, 'op': 'get_state'}, received_ms=now - 500)
+        self.assertTrue(ok['ok'])
+        replay = core.handle({'v': 1, 'sid': c2.sid, 'seq': 2, 'op': 'arm', 'lease_ms': 100, 'grant': c2.grant('arm')},
+                             received_ms=now - 500)
+        self.assertEqual(replay['error'], 'E_REPLAY')           # not E_LEASE
+
     def test_a_sid_is_unusable_on_another_connection(self):
         self.start()
         a, _ = self.hello()
