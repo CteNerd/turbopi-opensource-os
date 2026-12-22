@@ -235,8 +235,10 @@ class TestSensorFaults(MonitorHarness):
     def test_error_streak(self):
         self.reach_ok()
         for _ in range(self.thr.error_streak - 1):
+            self.clock.advance_ms(10)  # distinct timestamps (CR-06)
             self.mon.on_sample(None, self.clock.ms, error=True)
         self.assertEqual(self.mon.state, S.OK)
+        self.clock.advance_ms(10)
         self.mon.on_sample(None, self.clock.ms, error=True)
         self.assertSensorFault('error_streak')
 
@@ -396,9 +398,9 @@ class TestReviewRegressions(MonitorHarness):
         t0 = self.clock.ms
         # Polling paused for 3.8 s; the buffer holds samples before and after a 1.9 s gap.
         times = [t0 + d for d in range(100, 600, 100)] + [t0 + d for d in range(2600, 3900, 100)]
+        self.clock.advance_ms(3800)  # the buffer is drained afterwards: samples are in the past
         for i, ts in enumerate(times):
             self.mon.on_sample(3600 + (i % 3) - 1, ts, armed=True)
-        self.clock.advance_ms(3800)
         self.mon.tick(True, self.clock.ms)
         self.assertEqual(self.mon.latched, S.STALE)
         self.assertEqual(self.mon.required_action(armed=True), BatteryAction.FAULT)
@@ -406,6 +408,7 @@ class TestReviewRegressions(MonitorHarness):
     def test_buffered_dropout_when_disarmed_is_not_latched(self):
         self.reach_ok()
         t0 = self.clock.ms
+        self.clock.advance_ms(2900)  # drained after the fact (CR-06: no future samples)
         for i, ts in enumerate([t0 + 100] + [t0 + d for d in range(2600, 3000, 100)]):
             self.mon.on_sample(3600 + (i % 3) - 1, ts, armed=False)
         self.assertIsNone(self.mon.latched)
@@ -413,6 +416,7 @@ class TestReviewRegressions(MonitorHarness):
     def test_each_severity_confirmed_independently(self):
         self.reach_ok()
         t = self.clock.ms
+        self.clock.advance_ms(500)  # samples are drained after they were taken (CR-06)
         for i, mv in enumerate((2500, 2501, 1500), start=1):
             self.mon.on_sample(mv, t + 100 * i)
         self.assertEqual(self.mon.state, S.WARN)  # only one sample supports LOW
@@ -531,3 +535,109 @@ class TestHealthEndpointBlock(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestCRFindings(MonitorHarness):
+    """CR-05, CR-06 and CR-07 (#104). Synthetic values; logic verification only."""
+
+    def latch_and_recover(self):
+        """Latch CRITICAL, then deliver a full dwell of recovered samples."""
+        self.reach_ok()
+        self.feed(900)
+        self.assertEqual(self.mon.latched, S.CRITICAL)
+        self.feed(3600, n=7)  # 600 ms above critical + hysteresis (dwell 500)
+
+    # ---------------------------------------------------------------- CR-05
+    def test_clear_refused_after_telemetry_goes_stale(self):
+        self.latch_and_recover()
+        # No caller polling at all: telemetry simply stops, then an operator clears.
+        self.clock.advance_ms(self.thr.stale_ms + 1)
+        self.assertEqual(self.mon.clear_fault(self.clock.ms), (False, 'telemetry_stale'))
+        self.assertEqual(self.mon.latched, S.CRITICAL)
+        # The dwell restarts once data resumes: one fresh sample is not enough.
+        self.feed(3600)
+        self.assertEqual(self.mon.clear_fault(self.clock.ms), (False, 'dwell_not_elapsed'))
+
+    def test_dwell_is_not_extrapolated_past_the_last_sample(self):
+        self.reach_ok()
+        self.feed(900)
+        self.feed(3600, n=2)                      # 100 ms of observed recovery
+        self.clock.advance_ms(self.thr.dwell_ms)  # time passes, but no samples arrive
+        self.assertEqual(self.mon.clear_fault(self.clock.ms), (False, 'dwell_not_elapsed'))
+
+    def test_clear_refused_when_latest_sample_is_an_error(self):
+        self.latch_and_recover()
+        self.clock.advance_ms(10)
+        self.mon.on_sample(None, self.clock.ms, error=True)
+        self.assertEqual(self.mon.clear_fault(self.clock.ms), (False, 'condition_present'))
+
+    def test_clear_still_succeeds_with_fresh_continuous_recovery(self):
+        self.latch_and_recover()
+        self.assertEqual(self.mon.clear_fault(self.clock.ms), (True, 'cleared'))
+
+    # ---------------------------------------------------------------- CR-06
+    def test_future_timestamp_rejected_without_extending_freshness(self):
+        self.reach_ok()
+        last_valid = self.mon._last_valid_ms
+        self.mon.on_sample(3600, self.clock.ms + 10_000)
+        self.assertEqual(self.mon.last_rejection, 'future_timestamp')
+        self.assertEqual(self.mon._last_valid_ms, last_valid)
+        self.clock.advance_ms(self.thr.stale_ms + 1)
+        self.mon.tick(True, self.clock.ms)
+        self.assertEqual(self.mon.latched, S.STALE)  # the future sample did not keep it fresh
+
+    def test_duplicate_and_out_of_order_rejected(self):
+        self.reach_ok()
+        t = self.clock.ms
+        before = self.mon.snapshot(t)['rejected_samples']
+        self.mon.on_sample(3601, t)          # duplicate of the last timestamp
+        self.assertEqual(self.mon.last_rejection, 'duplicate_timestamp')
+        self.mon.on_sample(3602, t - 50)     # out of order
+        self.assertEqual(self.mon.last_rejection, 'out_of_order_timestamp')
+        self.assertEqual(self.mon.snapshot(t)['rejected_samples'], before + 2)
+        self.assertEqual(self.mon.state, S.OK)
+
+    def test_misordered_samples_never_satisfy_recovery(self):
+        self.reach_ok()
+        self.feed(900)
+        t = self.clock.ms
+        # A burst of "recovered" samples, all stamped in the past or duplicated.
+        for i in range(10):
+            self.mon.on_sample(3600 + (i % 2), t - 1 - i)
+        self.clock.advance_ms(self.thr.dwell_ms + 100)
+        self.assertFalse(self.mon.clear_fault(self.clock.ms)[0])
+
+    def test_persistently_misordered_stream_becomes_sensor_fault(self):
+        self.reach_ok()
+        t = self.clock.ms
+        for i in range(self.thr.error_streak):
+            self.mon.on_sample(3600, t - 1 - i)
+        self.assertEqual(self.mon.latched, S.SENSOR_FAULT)
+
+    # ---------------------------------------------------------------- CR-07
+    def test_backlog_is_bounded_and_long_delay_surfaces_as_stale(self):
+        clock = FakeClock()
+        thr = self.thr
+        src = SimulatedBatterySource(thr, profile='nominal', clock=clock)
+        mon = BatteryMonitor(thr, clock=clock)
+        for t_ms, mv in src.poll(clock.ms):
+            mon.on_sample(mv, t_ms, armed=True)
+        self.assertEqual(mon.state, S.OK)
+        # A one-hour scheduling delay while armed.
+        clock.advance_ms(3_600_000)
+        batch = src.poll(clock.ms)
+        self.assertLessEqual(len(batch), src.max_backlog_ms // thr.telemetry_period_ms + 1)
+        self.assertGreater(src.dropped_samples, 30_000)
+        for t_ms, mv in batch:
+            mon.on_sample(mv, t_ms, armed=True)
+        self.assertEqual(mon.latched, S.STALE, 'the gap was hidden by replayed history')
+
+    def test_short_delay_within_window_is_replayed_in_full(self):
+        clock = FakeClock()
+        thr = self.thr
+        src = SimulatedBatterySource(thr, profile='nominal', clock=clock)
+        src.poll(clock.ms)
+        clock.advance_ms(thr.stale_ms // 2)
+        batch = src.poll(clock.ms)
+        self.assertEqual(len(batch), (thr.stale_ms // 2) // thr.telemetry_period_ms)
+        self.assertEqual(src.dropped_samples, 0)

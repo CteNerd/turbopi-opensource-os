@@ -138,6 +138,11 @@ class BatteryMonitor:
         self._mid_count = 0
         self._absent_since: Optional[int] = None
         self.transitions = 0
+        # CR-06: timestamp of the last accepted sample (valid or error). Sample
+        # timestamps must strictly increase and may not lie in the future.
+        self._last_sample_ms: Optional[int] = None
+        self.rejected_samples = 0
+        self.last_rejection: Optional[str] = None
 
     # ------------------------------------------------------------------ time
     def now_ms(self) -> int:
@@ -155,7 +160,28 @@ class BatteryMonitor:
         thr = self.thresholds
         if thr is None:
             return
-        t = self.now_ms() if t_ms is None else t_ms
+        now = self.now_ms()
+        t = now if t_ms is None else t_ms
+        # CR-06: ordering is checked before the sample is used in any way. A duplicate,
+        # out-of-order or future timestamp never extends freshness, never advances the
+        # staleness clock and never contributes to a recovery dwell. It counts toward
+        # the error streak, so a persistently misordered stream becomes SENSOR_FAULT.
+        rejection = None
+        if t > now:
+            rejection = 'future_timestamp'
+        elif self._last_sample_ms is not None and t == self._last_sample_ms:
+            rejection = 'duplicate_timestamp'
+        elif self._last_sample_ms is not None and t < self._last_sample_ms:
+            rejection = 'out_of_order_timestamp'
+        if rejection is not None:
+            self.rejected_samples += 1
+            self.last_rejection = rejection
+            self._error_count += 1
+            if self._error_count >= thr.error_streak:
+                self._sensor_fault(self._last_sample_ms if self._last_sample_ms is not None else now,
+                                   rejection)
+            return
+        self._last_sample_ms = t
         self.tick(armed, t)
         if error or mv is None:
             self._error_count += 1
@@ -234,13 +260,25 @@ class BatteryMonitor:
         return BatteryAction.NONE
 
     def clear_fault(self, t_ms: Optional[int] = None) -> Tuple[bool, str]:
-        """Operator clear: succeeds only after the condition was absent for dwell_ms."""
+        """Operator clear of a latched fault. Enforced here, not by the caller (CR-05):
+
+        - fresh telemetry: the last valid sample is no older than stale_ms at ``t``;
+        - no fault condition: the most recent sample was valid (no error, rejected or
+          implausible sample since) and at or above critical + hysteresis;
+        - continuous recovery dwell: that condition held for dwell_ms, measured over
+          samples actually received. Gaps longer than stale_ms restart it (on_sample),
+          and the dwell is never extrapolated past the last valid sample.
+        """
         if self.latched is None:
             return True, 'not_latched'
+        thr = self.thresholds
         t = self.now_ms() if t_ms is None else t_ms
-        if self._absent_since is None:
+        if self._last_valid_ms is None or t - self._last_valid_ms > thr.stale_ms:
+            self._absent_since = None  # no fresh data: the dwell must start again
+            return False, 'telemetry_stale'
+        if self._error_count or self._absent_since is None:
             return False, 'condition_present'
-        if t - self._absent_since < self.thresholds.dwell_ms:
+        if self._last_valid_ms - self._absent_since < thr.dwell_ms:
             return False, 'dwell_not_elapsed'
         self.latched = None
         self._reset_tracking()
@@ -258,6 +296,7 @@ class BatteryMonitor:
             'mv': self.last_mv,
             'age_ms': None if self._last_valid_ms is None else max(t - self._last_valid_ms, 0),
             'arm_permitted': self.arm_permitted(t)[0],
+            'rejected_samples': self.rejected_samples,
             'thresholds': None if thr is None else {
                 'warn_mv': thr.warn_mv, 'low_mv': thr.low_mv, 'critical_mv': thr.critical_mv,
                 'hysteresis_mv': thr.hysteresis_mv, 'stale_ms': thr.stale_ms,
@@ -359,7 +398,7 @@ class BatteryMonitor:
             self._recent.clear()
 
     def _reset_tracking(self) -> None:
-        self._error_count = 0
+        self._error_count = 0  # _last_sample_ms is kept: ordering survives a clear
         self._same_count = 0
         self._absent_since = None
         self._recent.clear()
@@ -389,6 +428,10 @@ class SimulatedBatterySource:
         history = thresholds.telemetry_period_ms * (thresholds.confirm_samples + 1)
         self.start_ms = (now - history) if start_ms is None else start_ms
         self._next_ms = self.start_ms
+        # CR-07: the most history one poll may replay. Anything older is dropped, so a
+        # long scheduling delay costs bounded memory and time, and shows up as a gap.
+        self.max_backlog_ms = max(thresholds.stale_ms, history)
+        self.dropped_samples = 0
         self.event_ms = event_ms                      # profile event offset from start
         self.dropout_ms = dropout_ms if dropout_ms is not None else 2 * thresholds.stale_ms
         # The nominal level sits midway between warn + hysteresis and plausible_max,
@@ -434,8 +477,21 @@ class SimulatedBatterySource:
         raise AssertionError(self.profile)
 
     def poll(self, now_ms: Optional[int] = None):
+        """Samples due since the last poll, oldest first, bounded (CR-07).
+
+        If the backlog is older than ``max_backlog_ms`` (a scheduling delay longer
+        than the staleness window), it is not replayed: only the newest due sample
+        is delivered. The monitor then sees the real gap and goes STALE (latching if
+        armed) instead of having it filled in with buffered history. Skipping is
+        arithmetic, so neither memory nor time grows with the length of the delay.
+        """
         now = int(self._clock() * 1000) if now_ms is None else now_ms
         out = []
+        period = self.thr.telemetry_period_ms
+        if self._next_ms <= now and now - self._next_ms > self.max_backlog_ms:
+            newest = self._next_ms + ((now - self._next_ms) // period) * period
+            self.dropped_samples += (newest - self._next_ms) // period
+            self._next_ms = newest
         while self._next_ms <= now:
             mv = self.value_at(self._next_ms)
             if mv is not None:
