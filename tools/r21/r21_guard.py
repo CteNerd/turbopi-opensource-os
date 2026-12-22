@@ -309,6 +309,9 @@ _SYSTEMCTL_READONLY = {"is-active", "is-enabled", "is-failed", "status", "show",
 _SHELL_META = set(" \t\n;&|`$()<>'\"\\")
 
 
+_WORD_SPLIT = re.compile(r"[^A-Za-z0-9_./-]+")
+
+
 def _shell_tokens(s: str) -> list:
     """Operator-aware split: 'true;reboot', '$(reboot)' and backticks separate commands."""
     lexer = shlex.shlex(s.replace("`", " "), posix=True, punctuation_chars=True)
@@ -333,7 +336,14 @@ def _command_tokens(args) -> list:
         # is also split, so commands hidden inside it are checked (PR #97 review).
         tokens.append(item)
         if any(ch in _SHELL_META for ch in item):
-            tokens.extend(_shell_tokens(item))
+            split = _shell_tokens(item)
+            tokens.extend(split)
+            # Conservative: every bare word of shell text is also checked, so a
+            # command inside a quoted or nested substitution ('echo "$(reboot)"',
+            # 'sh -c "x=\\`reboot\\`"') is still seen. False positives only
+            # block a test command; they never let one through (PR #97 review, round 9).
+            for text in [item] + split:
+                tokens.extend(w for w in _WORD_SPLIT.split(text) if w)
     return tokens
 
 

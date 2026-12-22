@@ -452,6 +452,21 @@ class TestSystemCommandsBlocked(unittest.TestCase):
                         os.system(text)
                 self.assertTrue(any(v.startswith('system command:') for v in r21_guard.pending()))
 
+    def test_quoted_and_nested_substitutions_blocked(self):
+        # Round 9: shlex keeps a quoted substitution as one token, but the shell runs it.
+        cases = [lambda: os.system('echo "$(reboot)"'),
+                 lambda: os.system("echo \"`sudo id`\""),
+                 lambda: os.system('x="$(echo; systemctl restart turbopi-api)"'),
+                 lambda: subprocess.run(['sh', '-c', 'echo "$(poweroff)"'], check=False)]
+        for i, call in enumerate(cases):
+            with self.subTest(case=i):
+                r21_guard.pending()
+                with patch.object(r21_guard, '_real_os_system', side_effect=AssertionError('reached the shell')), \
+                        patch.object(r21_guard, '_real_execute_child', side_effect=AssertionError('reached exec')):
+                    with self.assertRaises(r21_guard.SystemCommandBlocked):
+                        call()
+                self.assertTrue(any(v.startswith('system command:') for v in r21_guard.pending()))
+
     def test_vendor_tree_import_of_hal_named_module_blocked(self):
         import re
         import tempfile
