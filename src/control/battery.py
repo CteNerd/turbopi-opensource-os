@@ -176,7 +176,7 @@ class BatteryMonitor:
         if rejection is not None:
             self.rejected_samples += 1
             self.last_rejection = rejection
-            self._absent_since = None  # any invalid sample restarts the recovery dwell
+            self._reset_confirmation()  # any invalid sample restarts confirmation and dwell
             self._error_count += 1
             if self._error_count >= thr.error_streak:
                 self._sensor_fault(self._last_sample_ms if self._last_sample_ms is not None else now,
@@ -187,7 +187,7 @@ class BatteryMonitor:
         if error or mv is None:
             # A parse/CRC error interrupts continuous recovery: the dwell restarts
             # before the error count can be reset by the next valid sample (PR #99 review).
-            self._absent_since = None
+            self._reset_confirmation()
             self._error_count += 1
             if self._error_count >= thr.error_streak:
                 self._sensor_fault(t, 'error_streak')
@@ -230,8 +230,10 @@ class BatteryMonitor:
         t = self.now_ms() if t_ms is None else t_ms
         if t - self._last_valid_ms <= thr.stale_ms:
             return
+        # Every telemetry gap longer than stale_ms breaks continuity, including repeated
+        # gaps while already STALE: confirmation must restart from consecutive valid samples.
+        self._reset_confirmation()
         if self.latched is not None:
-            self._absent_since = None  # no fresh data: the clear condition cannot hold
             return
         if armed:
             self._latch(BatteryState.STALE, t, 'stale_while_armed')
@@ -400,6 +402,14 @@ class BatteryMonitor:
         self._up_since = None
         if state in (BatteryState.UNKNOWN, BatteryState.STALE):
             self._recent.clear()
+
+    def _reset_confirmation(self) -> None:
+        """Forget level-confirmation and recovery progress (error counter is kept)."""
+        self._absent_since = None
+        self._recent.clear()
+        self._down_count = self._up_count = self._mid_count = 0
+        self._down_levels.clear()
+        self._up_since = None
 
     def _reset_tracking(self) -> None:
         self._error_count = 0  # _last_sample_ms is kept: ordering survives a clear

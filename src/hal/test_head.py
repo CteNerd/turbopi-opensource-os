@@ -127,3 +127,19 @@ class TestHeadHAL(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+import r21_guard  # noqa: E402
+
+
+class TestFalseyBoardCannotOpenHardware(unittest.TestCase):
+    """PR #110 review: the SIM guard and the board selection use the same predicate."""
+
+    def test_falsey_board_in_sim_config_is_refused_before_vendor_build(self):
+        from hal.head import HiwonderTurboPiHeadHAL
+        for falsey in (False, 0, ''):
+            with patch.object(HiwonderTurboPiHeadHAL, '_build_vendor_board') as build:
+                with self.assertRaises(Exception):
+                    HiwonderTurboPiHeadHAL(board=falsey)
+            build.assert_not_called()
+        r21_guard.pending()  # drain: these refusals are the expected, recorded outcome

@@ -181,9 +181,9 @@ class HiwonderTurboPiHeadHAL(BaseHeadHAL):
 
     def __init__(self, calibration: Optional[HeadCalibration] = None, board=None, pulse: Optional[HeadPulseCalibration] = None, config=None):
         cfg = config
-        if cfg is None and (board is None or calibration is None or pulse is None):
+        if cfg is None and (not board or calibration is None or pulse is None):
             cfg = get_config()
-        if board is None:
+        if not board:  # same predicate as `board or self._build_vendor_board()`
             _require_vendor_hardware_config(cfg)
         super().__init__(calibration=calibration or HeadCalibration.from_config(cfg))
         self.pulse = pulse or HeadPulseCalibration.from_config(cfg)

@@ -200,7 +200,7 @@ class HiwonderTurboPiMotorHAL(BaseMotorHAL):
         config=None,
     ):
         cfg = config or get_config()
-        if board is None:
+        if not board:  # same predicate as `board or self._build_vendor_board()`
             _require_vendor_hardware_config(cfg)
         super().__init__(calibration=calibration or MotorCalibration.from_config(cfg))
         self.board = board or self._build_vendor_board()
