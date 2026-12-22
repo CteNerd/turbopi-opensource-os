@@ -52,9 +52,18 @@ class ControlWebSocketBridge:
             # Tag the command with the arm epoch at receipt (or the epoch the client
             # last saw, if it sends one). If a disarm, E-stop or re-arm happens before
             # it is applied, the arbiter rejects it (E_SESSION) instead of moving.
-            epoch = message.get('arm_epoch', self.arbiter.current_epoch())
-            if not isinstance(epoch, int) or isinstance(epoch, bool):
+            # The server epoch is captured at receipt. A client epoch must equal it
+            # *now*, before waiting on the arbiter: a future epoch could otherwise
+            # become valid behind a concurrent arm (PR #103 review). The arbiter
+            # re-checks the receipt epoch when it applies the command.
+            epoch = self.arbiter.current_epoch()
+            client_epoch = message.get('arm_epoch', epoch)
+            if not isinstance(client_epoch, int) or isinstance(client_epoch, bool):
                 return {'status': 'error', 'message': 'invalid_arm_epoch'}
+            if client_epoch != epoch:
+                # Rejected before heartbeat(): a stale or future command never feeds the deadman.
+                return {'status': 'blocked', 'code': 'E_SESSION',
+                        'message': f'stale command (epoch {client_epoch}, current {epoch})'}
             self.arbiter.heartbeat()
             try:
                 linear = float(message.get('linear', 0.0))

@@ -306,6 +306,16 @@ class ControlArbiter:
         if not permitted:
             return {'status': 'blocked', 'message': f'Cannot arm: {reason}'}
 
+        # Every epoch starts from zero output: a repeated arm while moving must not
+        # leave the previous epoch's output running (its commands are now stale).
+        try:
+            self.motor_hal.stop()
+        except MotorSafetyError as exc:
+            logger.error('Motor stop before arm failed: %s', exc)
+            return {'status': 'error', 'message': f'Cannot arm: {exc}'}
+        self.last_linear = 0.0
+        self.last_angular = 0.0
+        self.autonomy_command = None
         self.motor_hal.arm()
         self.arm_epoch += 1
         self.deadman_triggered = False

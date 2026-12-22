@@ -238,6 +238,49 @@ class TestEpochFencing(unittest.TestCase):
         bad = bridge.handle_text(1, '{"type":"drive","linear":0.2,"angular":0,"arm_epoch":"x"}')
         self.assertEqual(bad['message'], 'invalid_arm_epoch')
 
+    def test_repeated_arm_while_moving_starts_from_zero_output(self):
+        arbiter, hal, _ = make_arbiter()
+        arbiter.arm()
+        self.assertEqual(arbiter.apply_drive(0.3, 0.0)['status'], 'ok')
+        self.assertNotEqual(hal.applied_outputs[-1], (0.0, 0.0))
+        self.assertEqual(arbiter.arm()['status'], 'armed')
+        self.assertEqual(hal.applied_outputs[-1], (0.0, 0.0))
+        state = arbiter.get_state()
+        self.assertTrue(state.armed)
+        self.assertEqual((state.linear_mps, state.angular_rps), (0.0, 0.0))
+        check_log(hal.log)
+
+    def test_future_client_epoch_cannot_pass_behind_a_concurrent_arm(self):
+        arbiter, hal, _ = make_arbiter()
+        bridge = ControlWebSocketBridge(arbiter)
+        bridge.connect(1)
+        arbiter.arm()
+        future = arbiter.current_epoch() + 1
+        # Park an arm() inside the lock (in its stop output), then send the future-epoch drive.
+        release = threading.Event()
+        entered = threading.Event()
+        real_stop = hal.stop
+
+        def parked_stop():
+            entered.set()
+            release.wait(5)
+            real_stop()
+
+        hal.stop = parked_stop
+        armer = run_thread(arbiter.arm)
+        self.assertTrue(entered.wait(5))
+        hal.stop = real_stop
+        results = []
+        sender = run_thread(lambda: results.append(bridge.handle_text(
+            1, '{"type":"drive","linear":0.3,"angular":0,"arm_epoch":%d}' % future)))
+        sender.join(0.3)
+        release.set()
+        armer.join(5)
+        sender.join(5)
+        self.assertEqual(results[0].get('code'), 'E_SESSION')
+        self.assertEqual(arbiter.current_epoch(), future)
+        self.assertEqual(hal.applied_outputs[-1], (0.0, 0.0))
+
     def test_takeover_and_disconnect_disarm(self):
         arbiter, hal, _ = make_arbiter()
         bridge = ControlWebSocketBridge(arbiter)

@@ -23,6 +23,7 @@ I chose a lock over a command queue because it is the smallest change, keeps E-s
 
 ## Other S1-4 behaviour
 - **WebSocket disconnect or takeover:** zero output and **DISARM**. The new session must arm.
+- **Every arm starts from zero output**, including a repeated arm while moving. The WebSocket bridge rejects a client `arm_epoch` that differs from the server epoch at receipt, before it waits on the arbiter or feeds the deadman, so a future epoch cannot become valid behind a concurrent arm.
 - **HAL error during a drive or autonomy command:** zero output and disarm. A previous output is never left running.
 - **API process exit, SIGTERM or SIGINT:** `stop_on_exit` calls `shutdown()`. That latches a terminal **SHUTDOWN** state first, then zeroes and disarms, in one critical section. Afterwards every arm, drive, autonomy and head command is rejected (`E_SHUTDOWN`), so a request still being served cannot restart output. SHUTDOWN outranks ESTOP in `control_state`.
 - **UI server:** threaded, with a per-connection socket timeout, so an idle client cannot block it.
