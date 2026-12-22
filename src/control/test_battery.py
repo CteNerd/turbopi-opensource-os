@@ -571,6 +571,27 @@ class TestCRFindings(MonitorHarness):
         self.mon.on_sample(None, self.clock.ms, error=True)
         self.assertEqual(self.mon.clear_fault(self.clock.ms), (False, 'condition_present'))
 
+    def test_error_then_valid_restarts_the_dwell(self):
+        # PR #99 review: alternating valid and invalid samples must not satisfy the dwell.
+        self.reach_ok()
+        self.feed(900)
+        for _ in range(6):  # 600 ms of valid samples interleaved with errors
+            self.feed(3600)
+            self.clock.advance_ms(10)
+            self.mon.on_sample(None, self.clock.ms, error=True)
+        self.feed(3600, n=2)  # 200 ms after the last error
+        self.assertEqual(self.mon.clear_fault(self.clock.ms), (False, 'dwell_not_elapsed'))
+        self.feed(3600, n=4)  # now 600 ms continuous
+        self.assertEqual(self.mon.clear_fault(self.clock.ms), (True, 'cleared'))
+
+    def test_rejected_sample_restarts_the_dwell(self):
+        self.reach_ok()
+        self.feed(900)
+        self.feed(3600, n=5)
+        self.mon.on_sample(3600, self.clock.ms)  # duplicate timestamp
+        self.feed(3600, n=2)
+        self.assertEqual(self.mon.clear_fault(self.clock.ms), (False, 'dwell_not_elapsed'))
+
     def test_clear_still_succeeds_with_fresh_continuous_recovery(self):
         self.latch_and_recover()
         self.assertEqual(self.mon.clear_fault(self.clock.ms), (True, 'cleared'))
@@ -641,3 +662,22 @@ class TestCRFindings(MonitorHarness):
         batch = src.poll(clock.ms)
         self.assertEqual(len(batch), (thr.stale_ms // 2) // thr.telemetry_period_ms)
         self.assertEqual(src.dropped_samples, 0)
+
+
+class TestApiContract(unittest.TestCase):
+    """PR #99 review: the OpenAPI contract documents battery clear and telemetry."""
+
+    def test_openapi_documents_battery(self):
+        path = os.path.join(os.path.dirname(__file__), '..', '..', 'docs', 'api', 'OPENAPI.yaml')
+        with open(path, encoding='utf-8') as fh:
+            spec = fh.read()
+        clear = spec[spec.index('  /control/battery/clear:'):spec.index('  /control/state:')]
+        for code in ("'200'", "'403'", "'409'"):
+            self.assertIn(code, clear)
+        self.assertIn('BatteryTelemetry:', spec)
+        self.assertGreaterEqual(spec.count("$ref: '#/components/schemas/BatteryTelemetry'"), 2)
+        self.assertIn('battery_alarm:', spec)
+        block = BatteryMonitor(synthetic_thresholds(), clock=FakeClock()).snapshot()
+        schema = spec[spec.index('    BatteryTelemetry:'):]
+        for field in block:
+            self.assertIn(f'        {field}:', schema, field)
