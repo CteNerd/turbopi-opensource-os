@@ -176,6 +176,7 @@ class BatteryMonitor:
         if rejection is not None:
             self.rejected_samples += 1
             self.last_rejection = rejection
+            self._absent_since = None  # any invalid sample restarts the recovery dwell
             self._error_count += 1
             if self._error_count >= thr.error_streak:
                 self._sensor_fault(self._last_sample_ms if self._last_sample_ms is not None else now,
@@ -184,6 +185,9 @@ class BatteryMonitor:
         self._last_sample_ms = t
         self.tick(armed, t)
         if error or mv is None:
+            # A parse/CRC error interrupts continuous recovery: the dwell restarts
+            # before the error count can be reset by the next valid sample (PR #99 review).
+            self._absent_since = None
             self._error_count += 1
             if self._error_count >= thr.error_streak:
                 self._sensor_fault(t, 'error_streak')

@@ -41,6 +41,7 @@ from config import (ConfigError, active_config, arm_block_reason, config_file_mo
                     reload_error, startup_config)
 from control import ControlArbiter, ControlWebSocketBridge, FollowBehavior, TargetObservation
 from hal import CameraError, FakeCameraHAL, OpenCVCameraHAL
+from hal.camera import CameraCalibration
 
 # Import wake word engine and command parser (add path for imports)
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'voice'))
@@ -836,15 +837,20 @@ class APIHandler(BaseHTTPRequestHandler):
         """Get or create camera HAL singleton used by MJPEG stream endpoint."""
         with cls._camera_lock:
             if cls._camera_hal is None:
-                backend = _cfg('HAL_CAMERA_BACKEND')
+                # CR-03: backend, device and calibration all come from one active
+                # snapshot. HAL_CAMERA_* keys are restart-required, so an edit is never
+                # applied by a lazy construction, and an invalid edit cannot block it.
+                cfg = active_config()
+                calibration = CameraCalibration.from_config(cfg)
+                backend = cfg['HAL_CAMERA_BACKEND']
                 if backend in ('auto', 'opencv'):
                     try:
-                        device_index = int(_cfg('HAL_CAMERA_DEVICE'))
+                        device_index = int(cfg['HAL_CAMERA_DEVICE'])
                     except ValueError:
                         device_index = -1
 
                     try:
-                        cls._camera_hal = OpenCVCameraHAL(device_index=device_index)
+                        cls._camera_hal = OpenCVCameraHAL(calibration=calibration, device_index=device_index)
                         cls._camera_hal.open()
                         logging.info('Camera HAL initialized using OpenCV backend (device=%s)', device_index)
                     except CameraError as exc:
@@ -852,11 +858,11 @@ class APIHandler(BaseHTTPRequestHandler):
                             logging.error('OpenCV camera backend requested but unavailable: %s', exc)
                         else:
                             logging.warning('OpenCV camera backend unavailable, falling back to fake camera: %s', exc)
-                        cls._camera_hal = FakeCameraHAL()
+                        cls._camera_hal = FakeCameraHAL(calibration=calibration)
                         cls._camera_hal.open()
                         logging.info('Camera HAL initialized using fake backend')
                 else:
-                    cls._camera_hal = FakeCameraHAL()
+                    cls._camera_hal = FakeCameraHAL(calibration=calibration)
                     cls._camera_hal.open()
                     logging.info('Camera HAL initialized using fake backend')
             elif not cls._camera_hal.is_open():

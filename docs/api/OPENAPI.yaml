@@ -44,6 +44,16 @@ paths:
                       ui: { type: string }
                       updater: { type: string }
                       wake_word: { type: string }
+                  config_reload_error:
+                    type: string
+                    nullable: true
+                    description: Last failed configuration reload; the last-known-good snapshot stays active (S1-2).
+                  config_restart_required:
+                    type: array
+                    items: { type: string }
+                    description: Restart-required keys edited but not applied (names only). Arming is refused while non-empty (CR-03).
+                  battery:
+                    $ref: '#/components/schemas/BatteryTelemetry'
 
   /diagnostics/bundle:
     get:
@@ -509,6 +519,48 @@ paths:
                   error: { type: string, example: "forbidden" }
                   message: { type: string }
 
+  /control/battery/clear:
+    post:
+      summary: Operator clear of a latched battery fault
+      description: >
+        Clears a latched battery fault (CRITICAL, STALE or SENSOR_FAULT) only if the
+        monitor itself confirms: fresh telemetry, a valid most recent sample at or
+        above critical + hysteresis, and that condition held continuously for the
+        dwell time over received samples (CR-05). Rejected while E-Stop is latched.
+        Never arms anything; the state becomes UNKNOWN and is re-confirmed.
+        Simulation logic only; not physical battery protection.
+      responses:
+        '200':
+          description: Cleared, or nothing was latched
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: "cleared" }
+                  message: { type: string, example: "cleared" }
+        '403':
+          description: Request origin is not allowed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string, example: "forbidden" }
+                  message: { type: string }
+        '409':
+          description: >
+            Refused. message is one of telemetry_stale, condition_present,
+            dwell_not_elapsed; or code E_ESTOP when E-Stop is latched.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: "blocked" }
+                  code: { type: string, nullable: true, example: "E_ESTOP" }
+                  message: { type: string, example: "dwell_not_elapsed" }
+
   /control/state:
     get:
       summary: Get current control safety state
@@ -560,6 +612,11 @@ paths:
                   head_backend:
                     type: string
                     enum: [sim, vendor]
+                  battery:
+                    $ref: '#/components/schemas/BatteryTelemetry'
+                  battery_alarm:
+                    type: boolean
+                    description: True while armed in WARN (alarm, stays armed).
 
   /control/head:
     post:
@@ -1049,3 +1106,34 @@ paths:
           description: Request origin is not allowed
         '413':
           description: Request payload too large
+
+components:
+  schemas:
+    BatteryTelemetry:
+      type: object
+      description: >
+        Battery monitor block (src/control/BATTERY.md). Simulation logic only;
+        physical_protection_verified is always false until hardware validation.
+      properties:
+        state:
+          type: string
+          enum: [UNKNOWN, OK, WARN, LOW, CRITICAL, STALE, SENSOR_FAULT]
+        latched: { type: boolean }
+        reason: { type: string, nullable: true }
+        mv: { type: integer, nullable: true }
+        age_ms: { type: integer, nullable: true }
+        arm_permitted: { type: boolean }
+        rejected_samples:
+          type: integer
+          description: Samples rejected for duplicate, out-of-order or future timestamps (CR-06).
+        thresholds:
+          type: object
+          nullable: true
+          properties:
+            warn_mv: { type: integer }
+            low_mv: { type: integer }
+            critical_mv: { type: integer }
+            hysteresis_mv: { type: integer }
+            stale_ms: { type: integer }
+        threshold_provenance: { type: string, nullable: true }
+        physical_protection_verified: { type: boolean, enum: [false] }

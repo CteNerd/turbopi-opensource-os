@@ -34,7 +34,10 @@ SIM_BACKEND_ENV = {
 }
 
 _DEVICE_RE = re.compile(
-    r"^/dev/(tty.*|serial\d*|i2c-\d+|gpiochip\d+|gpiomem\d*|spidev[\d.]+|video\d+|media\d+|mem|jarvis-board.*)$"
+    # Subdirectory aliases (/dev/serial/by-id/..., /dev/v4l/by-path/..., /dev/bus/usb/...)
+    # are matched by path, so access fails even on a host where the device is absent.
+    r"^/dev/(tty.*|serial(\d*|/.+)|v4l/.+|bus/usb/.+|i2c-\d+|gpiochip\d+|gpiomem\d*|spidev[\d.]+|video\d+"
+    r"|media\d+|mem|jarvis-board.*)$"
 )
 _VENDOR_TREE_RE = re.compile(r"^/home/[^/]+/(TurboPi|hiwonder-toolbox)(/|$)")
 _VENDOR_MODULES = ("HiwonderSDK", "ros_robot_controller_sdk", "hiwonder")
