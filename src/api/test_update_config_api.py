@@ -147,6 +147,30 @@ class TestUpdateConfigAPI(unittest.TestCase):
         self.assertEqual(health['config_restart_required'], ['MAX_LINEAR_SPEED'])
         self.assertEqual(APIHandler.get_control_arbiter().max_linear_speed, 0.4)
 
+    def test_camera_built_from_active_snapshot_not_edited_file(self):
+        """CR-03 (PR #98 review): lazy camera construction uses the active snapshot."""
+        path = self._file_mode('UI_PORT=8081\nHAL_CAMERA_WIDTH=320\n')
+        cam_patch = patch.object(APIHandler, '_camera_hal', None)
+        cam_patch.start()
+        self.addCleanup(cam_patch.stop)
+        from config import active_config
+        self.assertEqual(active_config()['HAL_CAMERA_WIDTH'], 320)  # seed the snapshot
+        before = os.stat(path).st_mtime_ns
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('UI_PORT=8081\nHAL_CAMERA_WIDTH=800\n')  # restart-required edit
+        os.utime(path, ns=(before + 10_000_000, before + 10_000_000))
+        cam = APIHandler.get_camera_hal()
+        self.addCleanup(cam.close)
+        self.assertEqual(cam.calibration.width, 320)
+        # An invalid edit cannot block initialization either.
+        APIHandler._camera_hal = None
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('UI_PORT=8081\nHAL_CAMERA_WIDTH=320\nHAL_CAMERA_WIDTH=320\n')
+        os.utime(path, ns=(before + 20_000_000, before + 20_000_000))
+        cam2 = APIHandler.get_camera_hal()
+        self.addCleanup(cam2.close)
+        self.assertEqual(cam2.calibration.width, 320)
+
     def test_origin_port_fixed_at_startup_after_valid_edit(self):
         """A valid UI_PORT edit must not split the HTTP and WS origin guards (PR #98 review)."""
         import config.runtime as runtime
