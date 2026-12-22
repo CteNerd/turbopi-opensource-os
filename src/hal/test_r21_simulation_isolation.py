@@ -34,6 +34,9 @@ DEVICE_NODES = [
     '/dev/ttyAMA0', '/dev/ttyAMA10', '/dev/serial0', '/dev/ttyUSB0', '/dev/ttyACM0',
     '/dev/i2c-1', '/dev/gpiochip4', '/dev/gpiomem0', '/dev/spidev0.0', '/dev/video0',
     '/dev/mem', '/dev/jarvis-board-uart', '/dev/ttyGS0', '/dev/ttyTHS0', '/dev/tty',
+    # Subdirectory aliases; absent on CI hosts, still blocked by path (PR #97 review, round 8).
+    '/dev/serial/by-id/usb-Synthetic_Board-if00-port0', '/dev/serial/by-path/platform-synthetic-port0',
+    '/dev/v4l/by-id/usb-Synthetic_Camera-video-index0', '/dev/bus/usb/001/002',
 ]
 
 
