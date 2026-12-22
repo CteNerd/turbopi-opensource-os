@@ -38,6 +38,7 @@ All physical work is classified into one of six **authorization levels**. Each l
   - E1.1b completed, with battery thresholds set from evidence;
   - a **validated minimum calibration** (below);
   - an approved written test protocol (E6.1) with abort criteria;
+  - **P34 resolved (#105):** an owner-approved first-motion characterization procedure that goes through the arbiter and HAL, with characterization-only limits, and with no assumed polarity, mapping or servo bounds. **No physical characterization activity (C2 or later) may start until P34 is resolved**, even if every other L3 condition holds;
   - an owner-present session.
   - **The failsafe gate is *not* an entry condition for L3.** E6.3 is the activity that produces it.
 - **L4:** the ADR-0005 failsafe evidence, bound to the current hardware, firmware, software and configuration versions; full validated calibration; E5 complete.
@@ -66,6 +67,7 @@ All physical work is classified into one of six **authorization levels**. Each l
 - Lifted-wheel measurements characterize the electrical and drive-train stop with no load. They are **not** evidence of floor-load stopping performance, and L4 needs both.
 - No stage depends on evidence produced at its own stage or a later one.
 - **No physical test is authorized by this ADR.** Each stage needs its own owner approval.
+- **C2 additionally requires P34 (#105).** C2 is where wheel polarity, mapping and servo bounds are first produced, so it needs its own owner-approved characterization procedure; calibrated-drive prerequisites do not apply to it. P34 is not implemented in Sprint 1.
 
 ### Validated minimum calibration (L3)
 - An approved duty cap for the protocol.

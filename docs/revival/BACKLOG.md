@@ -187,8 +187,8 @@ See [REGRESSION_TEST_PLAN.md](./REGRESSION_TEST_PLAN.md).
 | E6.3 | (L3) **Failsafe gate matrix** F-1…F-13 (ADR-0005 rev 2); 3 repetitions each; measure T_cmd0, T_out and T_stop separately |
 | E6.4 | If E6.3 fails: hardware interlock design, review and installation (Option B), then re-run E6.3 |
 | E6.10 | (L3F) Floor-load stopping time and distance, slip, strafe accuracy: calibration stage C3, after the lifted-wheel evidence (ADR-0012 R19) |
-| E6.5 | (L3) Wheel map, polarity, mecanum strafe directions; CH3 swap test and root cause |
-| E6.6 | (L3) Servo ID mapping, safe pulse bounds, centers → private calibration |
+| E6.5 | (L3) Wheel map, polarity, mecanum strafe directions; CH3 swap test and root cause. **Blocked by P34 (#105)**, the owner-approved characterization procedure. |
+| E6.6 | (L3) Servo ID mapping, safe pulse bounds, centers → private calibration. **Blocked by P34 (#105).** |
 | E6.7 | (L2/L3) Sensors: sonar and line-follower reads (read-only), keys and LEDs, buzzer source |
 | E6.8 | (L4) Floor-load supervised teleop at reduced speed (**only after E6.3 passes**) |
 | E6.9 | HIL smoke suite automation (manual trigger) |
