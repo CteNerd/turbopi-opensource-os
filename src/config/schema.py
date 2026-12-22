@@ -67,6 +67,27 @@ class KeySpec:
     intset_range: Tuple[int, int] = (1, 4)
 
 
+#: Non-safety keys whose change also needs a process restart (CR-03): mode,
+#: listening sockets and origin policy. Every safety key and every HAL_* key is
+#: restart-required as well; see ``restart_required()``.
+_RESTART_KEYS = frozenset({
+    "JARVIS_MODE", "JARVIS_EVIDENCE_IDS",
+    "API_HOST", "API_PORT", "API_WS_PORT", "UI_HOST", "UI_PORT",
+    "MANUAL_OVERRIDE_TIMEOUT_MS",
+})
+
+
+def restart_required(name: str) -> bool:
+    """True if a change to ``name`` is applied only by a restart (CR-03).
+
+    The arbiter and the HALs read their configuration once, when they are built,
+    so these keys are never hot-reloaded: the running values and the reported
+    active configuration cannot diverge.
+    """
+    spec = SCHEMA[name]
+    return spec.safety or name in _RESTART_KEYS or name.startswith("HAL_")
+
+
 def _k(name, kind, **kw) -> Tuple[str, KeySpec]:
     return name, KeySpec(name=name, kind=kind, **kw)
 
