@@ -12,6 +12,15 @@ When addressing PR feedback:
 - Do not resolve a thread without posting a reviewer-facing reply.
 - If tooling reports no active PR, fall back to explicit PR number/branch and continue.
 
+Bounded review policy (all PRs; see CLAUDE.md, "Review policy"):
+- At most two explicitly requested automated review rounds per PR, including completed rounds. Do not request more once at the limit.
+- Triage automatically generated findings in a single pass. Do not start a new review cycle because of them.
+- Classify each finding as blocking, deferred, duplicate or incorrect, and reply with the disposition.
+- Always fix verified safety, security, functional, regression and acceptance-criteria blockers. Defer out-of-scope findings to linked issues with acceptance criteria and dependency gates.
+- If a blocker cannot be fixed within the approved scope, stop that PR and report it.
+- Make targeted changes only: run targeted tests plus one full suite run per affected branch.
+- Leave approvals, thread resolution and merges to the maintainer. Never alter rulesets or bypass approval requirements.
+
 Control/WebSocket safety checklist (manual control work):
 - Enforce same-host UI origin policy for control HTTP endpoints and websocket handshake.
 - On websocket disconnect OR connection takeover, force immediate STOP.

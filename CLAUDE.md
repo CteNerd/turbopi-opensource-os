@@ -36,5 +36,15 @@ When approval is needed, stop and present the exact commands, their targets and 
 - Claim physical safety from simulation results.
 - Present synthetic SIM ceilings or thresholds as authorized hardware values (P25).
 
+## Review policy (bounded, risk-based; owner-set 2026-12-22)
+- **At most two explicitly requested automated (Copilot) review rounds per PR**, counting rounds already completed. Never request more for a PR at the limit.
+- Findings GitHub generates automatically (for example on push) are triaged once, in one pass. They never start another requested round by themselves.
+- Classify every finding as **blocking, deferred, duplicate or incorrect**, and record its disposition in a reply on the thread.
+- **Fix** every verified safety, security, functional, regression or acceptance-criteria blocker, whatever the review count. Never dismiss a legitimate blocker because the limit has been reached.
+- **Defer** legitimate findings that are outside the PR's scope to a linked GitHub issue, with explicit acceptance criteria and dependency gates.
+- If a blocker cannot be resolved within the approved scope, stop work on that PR and report it.
+- Make targeted changes only. Run targeted regression tests for changed behaviour plus one complete suite run per affected branch. Repeat the full suite only when acceptance criteria require it or a failure needs investigation.
+- The owner handles manual approvals, review-thread resolution and merges. Never change repository rulesets, bypass approval requirements, resolve threads for reviewers, or use admin merge.
+
 ## Publication check
 Before any push or PR, scan the diff **and** commit messages for IPs, MACs, listener ports, filesystem IDs, secrets, private paths, unit calibration and vendor-derived specifics. Stop and report if anything is found.
