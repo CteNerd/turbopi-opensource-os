@@ -43,7 +43,7 @@ A frame is exactly one UTF-8 JSON object followed by one `\n`, at most **4096 by
 |---|---|
 | `op`, `sid` or `mode` does not match the request or current mode; `boot_id` is not this boot; `exp_mono_ms` has passed | `E_AUTH` |
 | `nonce` already used (only after every check above passed, so a rejected grant does not burn its nonce) | `E_REPLAY` |
-| `mac` invalid | `E_AUTH` (daemon, S1-6) |
+| `mac` invalid: HMAC-SHA256, hex, over the canonical JSON (sorted keys, compact separators) of the grant without `mac`. Checked after the binding checks and **before** the nonce is consumed | `E_AUTH` |
 
 ## Error codes
 `E_STATE E_MODE E_LIMIT E_LEASE E_ESTOP E_FAULT E_LINK E_BATT_LOW E_BATT_STALE E_BATT_FAULT E_CONFIG E_CALIB E_PROTO E_REPLAY E_SESSION E_AUTH`, as in interface §3.3. The set is closed in v1. Protocol-level codes are produced by the reference checker (`src/board/contract.py`) and covered by the vectors. State-machine codes are covered when S1-6 lands.
@@ -56,7 +56,7 @@ A frame is exactly one UTF-8 JSON object followed by one `\n`, at most **4096 by
 - **Hardware backends never accept it.** `set_mode` with a profile on `vendor-private` or `native`, or with any mode other than `SIM`, is `E_MODE`. The response schemas make `policy_profile != none` valid only with `mode = SIM` **and** `backend = sim`. Tests: `TestPolicyProfileIsSimOnly`.
 - Real BENCH/NORMAL/AUTONOMY modes remain gated by ADR-0012 levels and ADR-0005 evidence. A profile is never evidence for them.
 
-Status: implemented as the S1-5 recommendation. The owner confirms the decision when merging (see `DECISIONS_PENDING.md`).
+Status: **approved by the owner 2026-12-22** (see `DECISIONS_PENDING.md`, P33 / #107). The S1-6 sim board enforces it: a BENCH profile rejects every non-operator `drive` source (`E_MODE`); an AUTONOMY profile accepts `operator`, `behavior` and `core` but never `voice`; plain `SIM` accepts all four.
 
 ## Compatibility policy
 - `v` is the major version and equals the directory (`v1`). `hello.proto` negotiates it.
@@ -68,3 +68,32 @@ Status: implemented as the S1-5 recommendation. The owner confirms the decision 
 ## Test notes
 - The restricted test image has no `jsonschema`. `src/board/schema_check.py` is a small stdlib validator for exactly the keywords used. It raises on any other keyword, so a schema cannot pass because a keyword was silently ignored. The schemas are standard draft 2020-12. Switching to the `jsonschema` package later needs an owner-approved image change.
 - `ReferenceChecker` is the protocol-layer oracle. S1-6's daemon must give the same answers for `vectors/sequences.json` and add state-machine vectors in the same format.
+
+## S1-6: the simulated board (`src/board/`)
+**L1 simulation only. There is no hardware backend: no serial device, GPIO, vendor SDK or network socket exists in the package.** Passing tests are logic verification, not evidence of physical safety (ADR-0005).
+
+| Module | Role |
+|---|---|
+| `core.py` | `BoardCore`: interface §4 state machine on top of the S1-5 `ReferenceChecker` (framing, schema, session, `seq`, grants, P33 rule). Injected monotonic clock only. |
+| `server.py` | Unix-socket daemon in a caller-supplied directory (mode 0600; no `SO_PEERCRED` allow-list in the sim). One control queue, one worker. `estop` bypasses the queue. Leaving ARMED flushes queued motion commands (`E_SESSION`). A closed socket ends its session. |
+| `calibration.py` | Strict structural validation of the §7.2 calibration (unknown keys rejected). The default is a labelled synthetic one. |
+| `__main__.py` | `python -m board --socket DIR/control.sock --state-dir DIR` runs the sim daemon with synthetic config. |
+
+- **BOOT:** validate config (S1-2) and calibration, zero output, no servo output, restore latches, read first telemetry (S1-3 battery, simulated), then DISARMED, FAULT or ESTOP. Invalid inputs give `FAULT(E_CONFIG)` and output is never non-zero. That fault clears only by restart with valid inputs.
+- **Latches (R15):** ESTOP and FAULT survive disarm, stop, session end, takeover, `set_mode`, and a restart (a `0600` latch file in the state directory; an unreadable file fails closed as `LATCH_STATE_INVALID`). Precedence ESTOP > FAULT > DISARMED > ARMED. `clear_estop` goes to FAULT if a fault remains, else DISARMED, never ARMED. `clear_fault` is refused in ESTOP and needs the condition absent for a dwell (synthetic 500 ms).
+- **Grants (R16):** the daemon verifies `mac` with a shared key (injected in the sim, random per process, never a real secret). A correctly bound and authenticated grant consumes its nonce whether or not the state machine then accepts the op. A rejected request never advances `last_seq`. A restart changes `boot_id`, so earlier grants die (`E_AUTH`).
+- **Leases and epochs:** `arm` starts a zero-motion lease and a new `arm_epoch`; any exit from ARMED zeroes first, advances the epoch and voids the lease. `stop` zeroes and keeps the lease running. Expiry is detected on every control tick and on every request. Output is re-sent only while a lease is valid.
+- **Fault injection (sim only):** `inject_link_loss`, `inject_link_restore`, `inject_board_reset`, `inject_crc_error`, plus the battery profiles of S1-3. The `link_restored` event clears nothing.
+- **Wheel faults** in the calibration make non-zero output on that channel `E_CALIB`; there is no flag to bypass it.
+- **Synthetic constants** (slew, head limit, fault dwell, CRC storm streak) are labelled in `core.py`. They are not operating values (P25).
+- **Vectors:** `sequences.json` runs against both the oracle and the daemon over the socket. A step may carry `daemon_expect` where the state machine refuses a protocol-valid message (for example `clear_fault` with nothing latched is `E_STATE`). Sequences for hardware backends run against the oracle only, because the daemon has no hardware backend.
+
+### S1-6 review hardening (PR #113)
+- **Zero-first shutdown:** `BoardServer.shutdown()` first refuses further commands (`E_STATE`; E-stop stays accepted) and disarms and zeroes under the core lock, then closes sockets and joins threads.
+- **Never blocked by a client:** each connection has a bounded output queue and its own writer; a consumer that cannot keep up is disconnected. Ticks, lease expiry and the E-stop path never wait on a socket.
+- **Queue:** admission and flush are atomic (`ControlQueue`), with no drain-and-reinsert window. An E-stop stamps a new epoch: queued or in-flight `arm`, `clear_estop`, `clear_fault` and motion requests admitted earlier are answered `E_SESSION`, so recovery needs fresh actions.
+- **Sessions:** a connection that drops with a queued `hello` creates no session. A second `hello` on a connection first ends that connection's previous session (zero and DISARMED if it controlled).
+- **Latches:** the latch file is validated as a whole (`{"estop": bool, "faults": [unique codes]}`, nothing else) or the board comes up `FAULT(LATCH_STATE_INVALID)`, which an operator can clear after the dwell. `E_CONFIG` is recomputed from the current inputs at every BOOT and is never persisted. A battery latch that is superseded (for example CRITICAL then SENSOR_FAULT) is persisted and announced again. A restored battery fault clears through the live monitor first.
+- **Calibration:** validated recursively: required keys, nested unknown keys, types and ranges; channels are integers only; documented SIM nulls stay valid.
+- **Sim motor and head:** output moves toward its target by at most the slew limit times the **real elapsed time**, applied per control tick and per message, so a burst of messages gains nothing. Zero is immediate. `head` interpolates over `duration_ms` on the injected clock and stops where it is when ARMED is left.
+- **Topics:** `state` subscribers receive `state_changed`; `events` subscribers receive every event.
