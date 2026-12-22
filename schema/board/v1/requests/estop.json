@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/requests/estop.json",
+  "title": "estop request (any session)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "sid",
+    "seq",
+    "op",
+    "source"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "sid": {
+      "$ref": "../common.json#/$defs/sid"
+    },
+    "seq": {
+      "$ref": "../common.json#/$defs/seq"
+    },
+    "op": {
+      "const": "estop"
+    },
+    "source": {
+      "$ref": "../common.json#/$defs/estop_source"
+    }
+  }
+}

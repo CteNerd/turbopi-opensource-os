@@ -1,0 +1,1344 @@
+{
+ "synthetic": true,
+ "$comment": "Protocol-layer vectors. The state machine (leases, epochs, latches, battery) is S1-6. sids and boot ids are injected for determinism.",
+ "vectors": [
+  {
+   "name": "replayed seq is rejected",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_REPLAY"
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 2,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "lower seq after higher is rejected, gaps allowed",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 5,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 9,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 7,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_REPLAY"
+     }
+    }
+   ]
+  },
+  {
+   "name": "rejected replay does not advance seq",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 3,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 2,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_REPLAY"
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 4,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "unknown sid is rejected",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000003",
+      "seq": 1,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_SESSION"
+     }
+    }
+   ]
+  },
+  {
+   "name": "takeover ends the old session (stale sid)",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_SESSION"
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000002",
+      "seq": 1,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "stale sid cannot estop or disarm either",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "estop",
+      "source": "operator"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_SESSION"
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 2,
+      "op": "disarm"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_SESSION"
+     }
+    }
+   ]
+  },
+  {
+   "name": "telemetry session does not take over",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ],
+      "role": "telemetry"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000002",
+      "seq": 1,
+      "op": "get_state"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "telemetry session cannot drive but can estop",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ],
+      "role": "telemetry"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000002",
+      "seq": 1,
+      "op": "drive",
+      "arm_epoch": 1,
+      "vx": 0,
+      "vy": 0,
+      "wz": 0,
+      "lease_ms": 100,
+      "source": "operator"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_SESSION"
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000002",
+      "seq": 2,
+      "op": "estop",
+      "source": "operator"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "unsupported protocol version",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       2
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_PROTO"
+     }
+    }
+   ]
+  },
+  {
+   "name": "arm with a valid grant",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "arm",
+      "grant": {
+       "op": "arm",
+       "sid": "00000000000000000000000000000001",
+       "mode": "SIM",
+       "boot_id": "b0000000000000000000000000000001",
+       "nonce": "000000000000000000000000000000a1",
+       "operator": "synthetic-operator",
+       "exp_mono_ms": 5000,
+       "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "lease_ms": 500
+     },
+     "now_ms": 100,
+     "expect": {
+      "ok": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "reused grant nonce is rejected",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "arm",
+      "grant": {
+       "op": "arm",
+       "sid": "00000000000000000000000000000001",
+       "mode": "SIM",
+       "boot_id": "b0000000000000000000000000000001",
+       "nonce": "000000000000000000000000000000a1",
+       "operator": "synthetic-operator",
+       "exp_mono_ms": 5000,
+       "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "lease_ms": 500
+     },
+     "now_ms": 100,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 2,
+      "op": "arm",
+      "grant": {
+       "op": "arm",
+       "sid": "00000000000000000000000000000001",
+       "mode": "SIM",
+       "boot_id": "b0000000000000000000000000000001",
+       "nonce": "000000000000000000000000000000a1",
+       "operator": "synthetic-operator",
+       "exp_mono_ms": 5000,
+       "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "lease_ms": 500
+     },
+     "now_ms": 200,
+     "expect": {
+      "ok": false,
+      "error": "E_REPLAY"
+     }
+    }
+   ]
+  },
+  {
+   "name": "grant for another op is rejected",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "arm",
+      "grant": {
+       "op": "clear_estop",
+       "sid": "00000000000000000000000000000001",
+       "mode": "SIM",
+       "boot_id": "b0000000000000000000000000000001",
+       "nonce": "000000000000000000000000000000a2",
+       "operator": "synthetic-operator",
+       "exp_mono_ms": 5000,
+       "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "lease_ms": 500
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_AUTH"
+     }
+    }
+   ]
+  },
+  {
+   "name": "grant for another session is rejected",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "arm",
+      "grant": {
+       "op": "arm",
+       "sid": "00000000000000000000000000000002",
+       "mode": "SIM",
+       "boot_id": "b0000000000000000000000000000001",
+       "nonce": "000000000000000000000000000000a3",
+       "operator": "synthetic-operator",
+       "exp_mono_ms": 5000,
+       "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "lease_ms": 500
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_AUTH"
+     }
+    }
+   ]
+  },
+  {
+   "name": "grant for another mode is rejected",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "arm",
+      "grant": {
+       "op": "arm",
+       "sid": "00000000000000000000000000000001",
+       "mode": "BENCH",
+       "boot_id": "b0000000000000000000000000000001",
+       "nonce": "000000000000000000000000000000a4",
+       "operator": "synthetic-operator",
+       "exp_mono_ms": 5000,
+       "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "lease_ms": 500
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_AUTH"
+     }
+    }
+   ]
+  },
+  {
+   "name": "grant from before a restart is rejected (boot_id)",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "arm",
+      "grant": {
+       "op": "arm",
+       "sid": "00000000000000000000000000000001",
+       "mode": "SIM",
+       "boot_id": "b0000000000000000000000000000002",
+       "nonce": "000000000000000000000000000000a5",
+       "operator": "synthetic-operator",
+       "exp_mono_ms": 5000,
+       "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "lease_ms": 500
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_AUTH"
+     }
+    }
+   ]
+  },
+  {
+   "name": "expired grant is rejected",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "arm",
+      "grant": {
+       "op": "arm",
+       "sid": "00000000000000000000000000000001",
+       "mode": "SIM",
+       "boot_id": "b0000000000000000000000000000001",
+       "nonce": "000000000000000000000000000000a6",
+       "operator": "synthetic-operator",
+       "exp_mono_ms": 1000,
+       "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "lease_ms": 500
+     },
+     "now_ms": 1000,
+     "expect": {
+      "ok": false,
+      "error": "E_AUTH"
+     }
+    }
+   ]
+  },
+  {
+   "name": "rejected grant does not burn its nonce",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "arm",
+      "grant": {
+       "op": "arm",
+       "sid": "00000000000000000000000000000001",
+       "mode": "SIM",
+       "boot_id": "b0000000000000000000000000000001",
+       "nonce": "000000000000000000000000000000a7",
+       "operator": "synthetic-operator",
+       "exp_mono_ms": 1000,
+       "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "lease_ms": 500
+     },
+     "now_ms": 1000,
+     "expect": {
+      "ok": false,
+      "error": "E_AUTH"
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 2,
+      "op": "arm",
+      "grant": {
+       "op": "arm",
+       "sid": "00000000000000000000000000000001",
+       "mode": "SIM",
+       "boot_id": "b0000000000000000000000000000001",
+       "nonce": "000000000000000000000000000000a7",
+       "operator": "synthetic-operator",
+       "exp_mono_ms": 9000,
+       "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "lease_ms": 500
+     },
+     "now_ms": 1000,
+     "expect": {
+      "ok": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "clear_estop and clear_fault grants are bound too",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "clear_estop",
+      "grant": {
+       "op": "arm",
+       "sid": "00000000000000000000000000000001",
+       "mode": "SIM",
+       "boot_id": "b0000000000000000000000000000001",
+       "nonce": "000000000000000000000000000000a8",
+       "operator": "synthetic-operator",
+       "exp_mono_ms": 5000,
+       "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_AUTH"
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 2,
+      "op": "clear_fault",
+      "grant": {
+       "op": "clear_fault",
+       "sid": "00000000000000000000000000000001",
+       "mode": "SIM",
+       "boot_id": "b0000000000000000000000000000001",
+       "nonce": "000000000000000000000000000000a9",
+       "operator": "synthetic-operator",
+       "exp_mono_ms": 5000,
+       "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "codes": [
+       "BATTERY_CRITICAL"
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "P33: SIM policy profile on the sim backend",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "set_mode",
+      "mode": "SIM",
+      "policy_profile": "BENCH"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 2,
+      "op": "set_mode",
+      "mode": "SIM",
+      "policy_profile": "AUTONOMY"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 3,
+      "op": "set_mode",
+      "mode": "SIM",
+      "policy_profile": "none"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "P33: policy profile outside SIM mode is refused",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "set_mode",
+      "mode": "BENCH",
+      "policy_profile": "BENCH"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_MODE"
+     }
+    }
+   ]
+  },
+  {
+   "name": "P33: policy profile cannot be selected on a vendor-private backend",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "vendor-private",
+   "mode": "BENCH",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "set_mode",
+      "mode": "SIM",
+      "policy_profile": "BENCH"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_MODE"
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 2,
+      "op": "set_mode",
+      "mode": "BENCH"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "P33: policy profile cannot be selected on a native backend",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "native",
+   "mode": "BENCH",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "set_mode",
+      "mode": "SIM",
+      "policy_profile": "AUTONOMY"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_MODE"
+     }
+    }
+   ]
+  },
+  {
+   "name": "sim backend refuses a hardware mode",
+   "boot_id": "b0000000000000000000000000000001",
+   "backend": "sim",
+   "mode": "SIM",
+   "sids": [
+    "00000000000000000000000000000001",
+    "00000000000000000000000000000002",
+    "00000000000000000000000000000003"
+   ],
+   "steps": [
+    {
+     "send": {
+      "v": 1,
+      "seq": 1,
+      "op": "hello",
+      "client": "synthetic-client",
+      "proto": [
+       1
+      ]
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": true
+     }
+    },
+    {
+     "send": {
+      "v": 1,
+      "sid": "00000000000000000000000000000001",
+      "seq": 1,
+      "op": "set_mode",
+      "mode": "BENCH"
+     },
+     "now_ms": 0,
+     "expect": {
+      "ok": false,
+      "error": "E_MODE"
+     }
+    }
+   ]
+  }
+ ]
+}

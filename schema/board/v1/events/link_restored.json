@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/events/link_restored.json",
+  "title": "link restored (clears nothing by itself)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "event",
+    "eseq"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "event": {
+      "const": "link_restored"
+    },
+    "eseq": {
+      "$ref": "../common.json#/$defs/eseq"
+    }
+  }
+}

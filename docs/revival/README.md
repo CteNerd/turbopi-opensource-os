@@ -7,6 +7,7 @@ Status: **Architecture approved for implementation** (independent re-review, 202
 | [JARVIS_REVIVAL_DISCOVERY.md](./JARVIS_REVIVAL_DISCOVERY.md) | Phase 0 discovery report (v2, point in time) |
 | [adr/](./adr/README.md) | Architecture decision records 0001–0012 |
 | [JARVIS_BOARD_INTERFACE.md](./JARVIS_BOARD_INTERFACE.md) | `jarvis-board` interface v2: state machine, leases, replay, config integrity, battery monitor |
+| [BOARD_CONTRACT_V1.md](./BOARD_CONTRACT_V1.md) | `jarvis-board` wire contract v1 (S1-5): JSON Schemas, vectors, grants, compatibility policy, P33 policy profiles |
 | [BACKLOG.md](./BACKLOG.md) | Epics, tracks, authorization levels, acceptance criteria |
 | [SPRINT_01_SIMULATION.md](./SPRINT_01_SIMULATION.md) | First simulation-only sprint, issue-ready |
 | [SIMULATION_WORKPLAN.md](./SIMULATION_WORKPLAN.md) | What can proceed per track |

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/events/estop_cleared.json",
+  "title": "E-stop cleared (to DISARMED, or FAULT if a fault is latched)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "event",
+    "eseq"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "event": {
+      "const": "estop_cleared"
+    },
+    "eseq": {
+      "$ref": "../common.json#/$defs/eseq"
+    }
+  }
+}

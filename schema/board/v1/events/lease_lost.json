@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/events/lease_lost.json",
+  "title": "lease loss: zero output, DISARMED",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "event",
+    "eseq",
+    "arm_epoch"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "event": {
+      "const": "lease_lost"
+    },
+    "eseq": {
+      "$ref": "../common.json#/$defs/eseq"
+    },
+    "arm_epoch": {
+      "$ref": "../common.json#/$defs/arm_epoch"
+    }
+  }
+}

@@ -1,0 +1,765 @@
+{
+ "synthetic": true,
+ "vectors": [
+  {
+   "name": "hello: valid",
+   "schema": "hello",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "ok": true,
+    "result": {
+     "sid": "00000000000000000000000000000001",
+     "role": "control",
+     "proto": 1,
+     "board_id": "synthetic-board",
+     "hw_rev": null,
+     "backend": "sim",
+     "mode": "SIM",
+     "policy_profile": "none",
+     "limits": {
+      "lease_max_ms": 500,
+      "hold_period_ms": 100
+     },
+     "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+     "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "evidence_ids": []
+    }
+   }
+  },
+  {
+   "name": "hello: unknown result field",
+   "schema": "hello",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "ok": true,
+    "result": {
+     "sid": "00000000000000000000000000000001",
+     "role": "control",
+     "proto": 1,
+     "board_id": "synthetic-board",
+     "hw_rev": null,
+     "backend": "sim",
+     "mode": "SIM",
+     "policy_profile": "none",
+     "limits": {
+      "lease_max_ms": 500,
+      "hold_period_ms": 100
+     },
+     "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+     "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "evidence_ids": [],
+     "secret": 1
+    }
+   }
+  },
+  {
+   "name": "hello: policy profile on vendor backend",
+   "schema": "hello",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "ok": true,
+    "result": {
+     "sid": "00000000000000000000000000000001",
+     "role": "control",
+     "proto": 1,
+     "board_id": "synthetic-board",
+     "hw_rev": null,
+     "backend": "vendor-private",
+     "mode": "SIM",
+     "policy_profile": "BENCH",
+     "limits": {
+      "lease_max_ms": 500,
+      "hold_period_ms": 100
+     },
+     "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+     "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "evidence_ids": []
+    }
+   }
+  },
+  {
+   "name": "hello: policy profile outside SIM mode",
+   "schema": "hello",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "ok": true,
+    "result": {
+     "sid": "00000000000000000000000000000001",
+     "role": "control",
+     "proto": 1,
+     "board_id": "synthetic-board",
+     "hw_rev": null,
+     "backend": "sim",
+     "mode": "BENCH",
+     "policy_profile": "BENCH",
+     "limits": {
+      "lease_max_ms": 500,
+      "hold_period_ms": 100
+     },
+     "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+     "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "evidence_ids": []
+    }
+   }
+  },
+  {
+   "name": "hello: SIM profile on sim backend",
+   "schema": "hello",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "ok": true,
+    "result": {
+     "sid": "00000000000000000000000000000001",
+     "role": "control",
+     "proto": 1,
+     "board_id": "synthetic-board",
+     "hw_rev": null,
+     "backend": "sim",
+     "mode": "SIM",
+     "policy_profile": "AUTONOMY",
+     "limits": {
+      "lease_max_ms": 500,
+      "hold_period_ms": 100
+     },
+     "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+     "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "evidence_ids": []
+    }
+   }
+  },
+  {
+   "name": "get_state: valid",
+   "schema": "get_state",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 2,
+    "ok": true,
+    "result": {
+     "snapshot": {
+      "mode": "SIM",
+      "policy_profile": "none",
+      "state": "DISARMED",
+      "faults": [],
+      "estop": false,
+      "lease_ms_left": 0,
+      "arm_epoch": 0,
+      "boot_id": "b0000000000000000000000000000001",
+      "battery": {
+       "state": "OK",
+       "mv": 7400,
+       "age_ms": 120,
+       "thresholds_provenance": "synthetic"
+      },
+      "link": {
+       "healthy": true,
+       "rx_age_ms": 12,
+       "crc_errors": 0
+      },
+      "duty": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "head": {
+       "pan_deg": 0,
+       "tilt_deg": 0
+      },
+      "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+      "backend": "sim"
+     }
+    }
+   }
+  },
+  {
+   "name": "get_state: policy profile with non-sim backend",
+   "schema": "get_state",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 2,
+    "ok": true,
+    "result": {
+     "snapshot": {
+      "mode": "SIM",
+      "policy_profile": "BENCH",
+      "state": "DISARMED",
+      "faults": [],
+      "estop": false,
+      "lease_ms_left": 0,
+      "arm_epoch": 0,
+      "boot_id": "b0000000000000000000000000000001",
+      "battery": {
+       "state": "OK",
+       "mv": 7400,
+       "age_ms": 120,
+       "thresholds_provenance": "synthetic"
+      },
+      "link": {
+       "healthy": true,
+       "rx_age_ms": 12,
+       "crc_errors": 0
+      },
+      "duty": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "head": {
+       "pan_deg": 0,
+       "tilt_deg": 0
+      },
+      "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+      "backend": "native"
+     }
+    }
+   }
+  },
+  {
+   "name": "get_state: sim backend with hardware mode",
+   "schema": "get_state",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 2,
+    "ok": true,
+    "result": {
+     "snapshot": {
+      "mode": "BENCH",
+      "policy_profile": "none",
+      "state": "DISARMED",
+      "faults": [],
+      "estop": false,
+      "lease_ms_left": 0,
+      "arm_epoch": 0,
+      "boot_id": "b0000000000000000000000000000001",
+      "battery": {
+       "state": "OK",
+       "mv": 7400,
+       "age_ms": 120,
+       "thresholds_provenance": "synthetic"
+      },
+      "link": {
+       "healthy": true,
+       "rx_age_ms": 12,
+       "crc_errors": 0
+      },
+      "duty": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "head": {
+       "pan_deg": 0,
+       "tilt_deg": 0
+      },
+      "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+      "backend": "sim"
+     }
+    }
+   }
+  },
+  {
+   "name": "get_state: BENCH mode on vendor backend",
+   "schema": "get_state",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 2,
+    "ok": true,
+    "result": {
+     "snapshot": {
+      "mode": "BENCH",
+      "policy_profile": "none",
+      "state": "DISARMED",
+      "faults": [],
+      "estop": false,
+      "lease_ms_left": 0,
+      "arm_epoch": 0,
+      "boot_id": "b0000000000000000000000000000001",
+      "battery": {
+       "state": "OK",
+       "mv": 7400,
+       "age_ms": 120,
+       "thresholds_provenance": "synthetic"
+      },
+      "link": {
+       "healthy": true,
+       "rx_age_ms": 12,
+       "crc_errors": 0
+      },
+      "duty": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "head": {
+       "pan_deg": 0,
+       "tilt_deg": 0
+      },
+      "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+      "backend": "vendor-private"
+     }
+    }
+   }
+  },
+  {
+   "name": "get_state: bad duty length",
+   "schema": "get_state",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 2,
+    "ok": true,
+    "result": {
+     "snapshot": {
+      "mode": "SIM",
+      "policy_profile": "none",
+      "state": "DISARMED",
+      "faults": [],
+      "estop": false,
+      "lease_ms_left": 0,
+      "arm_epoch": 0,
+      "boot_id": "b0000000000000000000000000000001",
+      "battery": {
+       "state": "OK",
+       "mv": 7400,
+       "age_ms": 120,
+       "thresholds_provenance": "synthetic"
+      },
+      "link": {
+       "healthy": true,
+       "rx_age_ms": 12,
+       "crc_errors": 0
+      },
+      "duty": [
+       0,
+       0,
+       0
+      ],
+      "head": {
+       "pan_deg": 0,
+       "tilt_deg": 0
+      },
+      "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+      "backend": "sim"
+     }
+    }
+   }
+  },
+  {
+   "name": "get_state: unknown state",
+   "schema": "get_state",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 2,
+    "ok": true,
+    "result": {
+     "snapshot": {
+      "mode": "SIM",
+      "policy_profile": "none",
+      "state": "RUNNING",
+      "faults": [],
+      "estop": false,
+      "lease_ms_left": 0,
+      "arm_epoch": 0,
+      "boot_id": "b0000000000000000000000000000001",
+      "battery": {
+       "state": "OK",
+       "mv": 7400,
+       "age_ms": 120,
+       "thresholds_provenance": "synthetic"
+      },
+      "link": {
+       "healthy": true,
+       "rx_age_ms": 12,
+       "crc_errors": 0
+      },
+      "duty": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "head": {
+       "pan_deg": 0,
+       "tilt_deg": 0
+      },
+      "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+      "backend": "sim"
+     }
+    }
+   }
+  },
+  {
+   "name": "arm: valid",
+   "schema": "arm",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 3,
+    "ok": true,
+    "result": {
+     "arm_epoch": 1,
+     "lease_ms": 500
+    }
+   }
+  },
+  {
+   "name": "arm: epoch zero",
+   "schema": "arm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 3,
+    "ok": true,
+    "result": {
+     "arm_epoch": 0,
+     "lease_ms": 500
+    }
+   }
+  },
+  {
+   "name": "ack: valid",
+   "schema": "ack",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 4,
+    "ok": true
+   }
+  },
+  {
+   "name": "ack: carries a result",
+   "schema": "ack",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 4,
+    "ok": true,
+    "result": {}
+   }
+  },
+  {
+   "name": "error: E_STATE",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_STATE",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_MODE",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_MODE",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_LIMIT",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_LIMIT",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_LEASE",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_LEASE",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_ESTOP",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_ESTOP",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_FAULT",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_FAULT",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_LINK",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_LINK",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_BATT_LOW",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_BATT_LOW",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_BATT_STALE",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_BATT_STALE",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_BATT_FAULT",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_BATT_FAULT",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_CONFIG",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_CONFIG",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_CALIB",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_CALIB",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_PROTO",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_PROTO",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_REPLAY",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_REPLAY",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_SESSION",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_SESSION",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: E_AUTH",
+   "schema": "error",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_AUTH",
+     "message": "synthetic"
+    }
+   }
+  },
+  {
+   "name": "error: unknown code",
+   "schema": "error",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_WHATEVER",
+     "message": "x"
+    }
+   }
+  },
+  {
+   "name": "error: ok true with error",
+   "schema": "error",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": true,
+    "error": {
+     "code": "E_PROTO",
+     "message": "x"
+    }
+   }
+  },
+  {
+   "name": "error: missing message",
+   "schema": "error",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false,
+    "error": {
+     "code": "E_PROTO"
+    }
+   }
+  },
+  {
+   "name": "envelope: ok false requires error",
+   "schema": "response",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": false
+   }
+  },
+  {
+   "name": "envelope: ok true must not carry error",
+   "schema": "response",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": true,
+    "error": {
+     "code": "E_PROTO",
+     "message": "x"
+    }
+   }
+  },
+  {
+   "name": "envelope: ok true valid",
+   "schema": "response",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 5,
+    "ok": true,
+    "result": {}
+   }
+  }
+ ]
+}

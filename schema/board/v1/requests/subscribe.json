@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/requests/subscribe.json",
+  "title": "subscribe request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "sid",
+    "seq",
+    "op",
+    "topics",
+    "hz"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "sid": {
+      "$ref": "../common.json#/$defs/sid"
+    },
+    "seq": {
+      "$ref": "../common.json#/$defs/seq"
+    },
+    "op": {
+      "const": "subscribe"
+    },
+    "topics": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "state",
+          "telemetry",
+          "events"
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 3,
+      "uniqueItems": true
+    },
+    "hz": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    }
+  }
+}

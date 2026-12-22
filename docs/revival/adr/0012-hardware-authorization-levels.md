@@ -82,6 +82,7 @@ Every value carries a provenance of `bench-evidence:<id>`. `synthetic` and `null
 - `BENCH` = L2/L3. In L2 every non-zero command is refused. In L3 only protocol-attended operator commands are accepted, and autonomy sources are rejected at the arbiter **and** at `jarvis-board`.
 - `NORMAL` = L4.
 - `AUTONOMY` = L5.
+- **SIM policy profiles (P33).** L1 tests may select `policy_profile = BENCH` or `AUTONOMY` inside mode `SIM` on the `sim` backend, to exercise those modes' *rules* without authorization. A profile is not a mode, changes no limit or calibration, is refused by every hardware backend (`E_MODE`), and is never evidence for L2 or above. See `docs/revival/BOARD_CONTRACT_V1.md`.
 
 ## Consequences
 - The backlog dependencies are rewritten in terms of levels (R09). Simulation work (L1) depends on no hardware activity.

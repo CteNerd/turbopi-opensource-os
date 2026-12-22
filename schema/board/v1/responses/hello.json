@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/responses/hello.json",
+  "title": "hello response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "seq",
+    "ok",
+    "result"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "seq": {
+      "$ref": "../common.json#/$defs/seq"
+    },
+    "ok": {
+      "const": true
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sid",
+        "role",
+        "proto",
+        "board_id",
+        "hw_rev",
+        "backend",
+        "mode",
+        "policy_profile",
+        "limits",
+        "config_hash",
+        "calibration_hash",
+        "evidence_ids"
+      ],
+      "properties": {
+        "sid": {
+          "$ref": "../common.json#/$defs/sid"
+        },
+        "role": {
+          "enum": [
+            "control",
+            "telemetry"
+          ]
+        },
+        "proto": {
+          "const": 1
+        },
+        "board_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+        },
+        "hw_rev": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "fw_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "backend": {
+          "$ref": "../common.json#/$defs/backend"
+        },
+        "mode": {
+          "$ref": "../common.json#/$defs/mode"
+        },
+        "policy_profile": {
+          "$ref": "../common.json#/$defs/policy_profile"
+        },
+        "limits": {
+          "$ref": "../common.json#/$defs/limits"
+        },
+        "config_hash": {
+          "$ref": "../common.json#/$defs/hash"
+        },
+        "calibration_hash": {
+          "$ref": "../common.json#/$defs/hash"
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+          },
+          "maxItems": 32
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "properties": {
+        "result": {
+          "$ref": "../common.json#/$defs/capability_rules"
+        }
+      }
+    }
+  ]
+}

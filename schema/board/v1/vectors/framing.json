@@ -1,0 +1,63 @@
+{
+ "synthetic": true,
+ "pad_prefix": "{\"v\":1,\"sid\":\"00000000000000000000000000000001\",\"seq\":1,\"op\":\"get_state\",\"pad\":\"",
+ "pad_suffix": "\"}",
+ "vectors": [
+  {
+   "name": "valid single line",
+   "raw": "{\"v\": 1, \"sid\": \"00000000000000000000000000000001\", \"seq\": 1, \"op\": \"get_state\"}\n",
+   "expect": "ok"
+  },
+  {
+   "name": "missing newline",
+   "raw": "{\"v\": 1, \"sid\": \"00000000000000000000000000000001\", \"seq\": 1, \"op\": \"get_state\"}",
+   "expect": "E_PROTO"
+  },
+  {
+   "name": "two messages in one frame",
+   "raw": "{\"v\": 1, \"sid\": \"00000000000000000000000000000001\", \"seq\": 1, \"op\": \"get_state\"}\n{\"v\": 1, \"sid\": \"00000000000000000000000000000001\", \"seq\": 1, \"op\": \"get_state\"}\n",
+   "expect": "E_PROTO"
+  },
+  {
+   "name": "not JSON",
+   "raw": "{nope\n",
+   "expect": "E_PROTO"
+  },
+  {
+   "name": "JSON array",
+   "raw": "[1]\n",
+   "expect": "E_PROTO"
+  },
+  {
+   "name": "duplicate key",
+   "raw": "{\"v\":1,\"sid\":\"00000000000000000000000000000001\",\"seq\":1,\"seq\":2,\"op\":\"get_state\"}\n",
+   "expect": "E_PROTO"
+  },
+  {
+   "name": "non-finite number",
+   "raw": "{\"v\":1,\"sid\":\"00000000000000000000000000000001\",\"seq\":NaN,\"op\":\"get_state\"}\n",
+   "expect": "E_PROTO"
+  },
+  {
+   "name": "unknown field",
+   "raw": "{\"v\": 1, \"sid\": \"00000000000000000000000000000001\", \"seq\": 1, \"op\": \"get_state\", \"extra\": 1}\n",
+   "expect": "E_PROTO"
+  },
+  {
+   "name": "exactly 4096 bytes is accepted by framing",
+   "pad_to_bytes": 4096,
+   "expect": "E_PROTO_SCHEMA_ONLY",
+   "$comment": "framing accepts it; the pad field is then an unknown field"
+  },
+  {
+   "name": "4097 bytes is oversize",
+   "pad_to_bytes": 4097,
+   "expect": "E_PROTO"
+  },
+  {
+   "name": "invalid UTF-8",
+   "raw_hex": "7b2276223a317dff0a",
+   "expect": "E_PROTO"
+  }
+ ]
+}

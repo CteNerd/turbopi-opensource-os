@@ -1,0 +1,495 @@
+{
+ "synthetic": true,
+ "vectors": [
+  {
+   "name": "telemetry: valid",
+   "schema": "telemetry",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "event": "telemetry",
+    "eseq": 1,
+    "snapshot": {
+     "mode": "SIM",
+     "policy_profile": "none",
+     "state": "DISARMED",
+     "faults": [],
+     "estop": false,
+     "lease_ms_left": 0,
+     "arm_epoch": 0,
+     "boot_id": "b0000000000000000000000000000001",
+     "battery": {
+      "state": "OK",
+      "mv": 7400,
+      "age_ms": 120,
+      "thresholds_provenance": "synthetic"
+     },
+     "link": {
+      "healthy": true,
+      "rx_age_ms": 12,
+      "crc_errors": 0
+     },
+     "duty": [
+      0,
+      0,
+      0,
+      0
+     ],
+     "head": {
+      "pan_deg": 0,
+      "tilt_deg": 0
+     },
+     "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+     "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "backend": "sim"
+    }
+   }
+  },
+  {
+   "name": "state_changed: valid",
+   "schema": "state_changed",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "event": "state_changed",
+    "eseq": 1,
+    "from": "ARMED",
+    "to": "DISARMED",
+    "reason": "lease_lost"
+   }
+  },
+  {
+   "name": "state_changed: bad state",
+   "schema": "state_changed",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "state_changed",
+    "eseq": 1,
+    "from": "ARMED",
+    "to": "RUNNING",
+    "reason": "x"
+   }
+  },
+  {
+   "name": "lease_lost: valid",
+   "schema": "lease_lost",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "event": "lease_lost",
+    "eseq": 1,
+    "arm_epoch": 3
+   }
+  },
+  {
+   "name": "estop_latched: valid",
+   "schema": "estop_latched",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "event": "estop_latched",
+    "eseq": 1,
+    "source": "key"
+   }
+  },
+  {
+   "name": "estop_cleared: valid",
+   "schema": "estop_cleared",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "event": "estop_cleared",
+    "eseq": 1
+   }
+  },
+  {
+   "name": "fault_latched: valid",
+   "schema": "fault_latched",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "event": "fault_latched",
+    "eseq": 1,
+    "codes": [
+     "BATTERY_CRITICAL"
+    ]
+   }
+  },
+  {
+   "name": "fault_cleared: valid",
+   "schema": "fault_cleared",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "event": "fault_cleared",
+    "eseq": 1,
+    "codes": [
+     "BATTERY_CRITICAL"
+    ]
+   }
+  },
+  {
+   "name": "session_ended: valid",
+   "schema": "session_ended",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "event": "session_ended",
+    "eseq": 1,
+    "sid": "00000000000000000000000000000001",
+    "reason": "takeover"
+   }
+  },
+  {
+   "name": "session_ended: bad reason",
+   "schema": "session_ended",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "session_ended",
+    "eseq": 1,
+    "sid": "00000000000000000000000000000001",
+    "reason": "boredom"
+   }
+  },
+  {
+   "name": "battery_alarm: valid",
+   "schema": "battery_alarm",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "event": "battery_alarm",
+    "eseq": 1,
+    "state": "LOW"
+   }
+  },
+  {
+   "name": "battery_alarm: OK is not an alarm",
+   "schema": "battery_alarm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "battery_alarm",
+    "eseq": 1,
+    "state": "OK"
+   }
+  },
+  {
+   "name": "link_restored: valid",
+   "schema": "link_restored",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "event": "link_restored",
+    "eseq": 1
+   }
+  },
+  {
+   "name": "telemetry: unknown field",
+   "schema": "telemetry",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "telemetry",
+    "eseq": 1,
+    "snapshot": {
+     "mode": "SIM",
+     "policy_profile": "none",
+     "state": "DISARMED",
+     "faults": [],
+     "estop": false,
+     "lease_ms_left": 0,
+     "arm_epoch": 0,
+     "boot_id": "b0000000000000000000000000000001",
+     "battery": {
+      "state": "OK",
+      "mv": 7400,
+      "age_ms": 120,
+      "thresholds_provenance": "synthetic"
+     },
+     "link": {
+      "healthy": true,
+      "rx_age_ms": 12,
+      "crc_errors": 0
+     },
+     "duty": [
+      0,
+      0,
+      0,
+      0
+     ],
+     "head": {
+      "pan_deg": 0,
+      "tilt_deg": 0
+     },
+     "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+     "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "backend": "sim"
+    },
+    "extra": 1
+   }
+  },
+  {
+   "name": "telemetry: eseq zero",
+   "schema": "telemetry",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "telemetry",
+    "eseq": 0,
+    "snapshot": {
+     "mode": "SIM",
+     "policy_profile": "none",
+     "state": "DISARMED",
+     "faults": [],
+     "estop": false,
+     "lease_ms_left": 0,
+     "arm_epoch": 0,
+     "boot_id": "b0000000000000000000000000000001",
+     "battery": {
+      "state": "OK",
+      "mv": 7400,
+      "age_ms": 120,
+      "thresholds_provenance": "synthetic"
+     },
+     "link": {
+      "healthy": true,
+      "rx_age_ms": 12,
+      "crc_errors": 0
+     },
+     "duty": [
+      0,
+      0,
+      0,
+      0
+     ],
+     "head": {
+      "pan_deg": 0,
+      "tilt_deg": 0
+     },
+     "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+     "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "backend": "sim"
+    }
+   }
+  },
+  {
+   "name": "state_changed: unknown field",
+   "schema": "state_changed",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "state_changed",
+    "eseq": 1,
+    "from": "ARMED",
+    "to": "DISARMED",
+    "reason": "lease_lost",
+    "extra": 1
+   }
+  },
+  {
+   "name": "state_changed: eseq zero",
+   "schema": "state_changed",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "state_changed",
+    "eseq": 0,
+    "from": "ARMED",
+    "to": "DISARMED",
+    "reason": "lease_lost"
+   }
+  },
+  {
+   "name": "lease_lost: unknown field",
+   "schema": "lease_lost",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "lease_lost",
+    "eseq": 1,
+    "arm_epoch": 3,
+    "extra": 1
+   }
+  },
+  {
+   "name": "lease_lost: eseq zero",
+   "schema": "lease_lost",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "lease_lost",
+    "eseq": 0,
+    "arm_epoch": 3
+   }
+  },
+  {
+   "name": "estop_latched: unknown field",
+   "schema": "estop_latched",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "estop_latched",
+    "eseq": 1,
+    "source": "key",
+    "extra": 1
+   }
+  },
+  {
+   "name": "estop_latched: eseq zero",
+   "schema": "estop_latched",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "estop_latched",
+    "eseq": 0,
+    "source": "key"
+   }
+  },
+  {
+   "name": "estop_cleared: unknown field",
+   "schema": "estop_cleared",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "estop_cleared",
+    "eseq": 1,
+    "extra": 1
+   }
+  },
+  {
+   "name": "estop_cleared: eseq zero",
+   "schema": "estop_cleared",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "estop_cleared",
+    "eseq": 0
+   }
+  },
+  {
+   "name": "fault_latched: unknown field",
+   "schema": "fault_latched",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "fault_latched",
+    "eseq": 1,
+    "codes": [
+     "BATTERY_CRITICAL"
+    ],
+    "extra": 1
+   }
+  },
+  {
+   "name": "fault_latched: eseq zero",
+   "schema": "fault_latched",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "fault_latched",
+    "eseq": 0,
+    "codes": [
+     "BATTERY_CRITICAL"
+    ]
+   }
+  },
+  {
+   "name": "fault_cleared: unknown field",
+   "schema": "fault_cleared",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "fault_cleared",
+    "eseq": 1,
+    "codes": [
+     "BATTERY_CRITICAL"
+    ],
+    "extra": 1
+   }
+  },
+  {
+   "name": "fault_cleared: eseq zero",
+   "schema": "fault_cleared",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "fault_cleared",
+    "eseq": 0,
+    "codes": [
+     "BATTERY_CRITICAL"
+    ]
+   }
+  },
+  {
+   "name": "session_ended: unknown field",
+   "schema": "session_ended",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "session_ended",
+    "eseq": 1,
+    "sid": "00000000000000000000000000000001",
+    "reason": "takeover",
+    "extra": 1
+   }
+  },
+  {
+   "name": "session_ended: eseq zero",
+   "schema": "session_ended",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "session_ended",
+    "eseq": 0,
+    "sid": "00000000000000000000000000000001",
+    "reason": "takeover"
+   }
+  },
+  {
+   "name": "battery_alarm: unknown field",
+   "schema": "battery_alarm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "battery_alarm",
+    "eseq": 1,
+    "state": "LOW",
+    "extra": 1
+   }
+  },
+  {
+   "name": "battery_alarm: eseq zero",
+   "schema": "battery_alarm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "battery_alarm",
+    "eseq": 0,
+    "state": "LOW"
+   }
+  },
+  {
+   "name": "link_restored: unknown field",
+   "schema": "link_restored",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "link_restored",
+    "eseq": 1,
+    "extra": 1
+   }
+  },
+  {
+   "name": "link_restored: eseq zero",
+   "schema": "link_restored",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "event": "link_restored",
+    "eseq": 0
+   }
+  }
+ ]
+}
