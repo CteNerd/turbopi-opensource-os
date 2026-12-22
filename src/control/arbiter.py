@@ -2,39 +2,17 @@
 """Safety-aware control arbiter for manual teleoperation."""
 
 import logging
-import os
 import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
+from config import get_config
 from control.behavior import BehaviorCommand
 from hal.head import HeadPosition, HeadSafetyError, create_head_hal_from_env
 from hal.motor import MotorSafetyError, VelocityCommand, create_motor_hal_from_env
 
 
 logger = logging.getLogger(__name__)
-
-
-def _get_float(name: str, default: float) -> float:
-    """Read float config values with safe defaults."""
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        return default
-
-
-def _get_int(name: str, default: int) -> int:
-    """Read integer config values with safe defaults."""
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return default
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
@@ -96,16 +74,20 @@ class ControlState:
 class ControlArbiter:
     """Arbiter that enforces safety before forwarding commands to motor HAL."""
 
-    def __init__(self, motor_hal=None, head_hal=None):
-        self.motor_hal = motor_hal or create_motor_hal_from_env()
-        self.head_hal = head_hal or create_head_hal_from_env()
-        self.max_linear_speed = max(_get_float('MAX_LINEAR_SPEED', 0.5), 0.01)
-        self.max_angular_speed = max(_get_float('MAX_ANGULAR_SPEED', 1.2), 0.01)
-        self.deadman_timeout_s = max(_get_int('DEADMAN_TIMEOUT_MS', 500), 1) / 1000.0
-        self.manual_override_timeout_s = max(
-            _get_int('MANUAL_OVERRIDE_TIMEOUT_MS', int(self.deadman_timeout_s * 1000)),
-            1,
-        ) / 1000.0
+    def __init__(self, motor_hal=None, head_hal=None, config=None, config_guard=None):
+        # Optional callable returning a reason to refuse arming for configuration
+        # reasons (CR-03: reload failed, or a restart-required change is pending).
+        # Only arm consults it; STOP, E-STOP and disarm never depend on configuration.
+        self._config_guard = config_guard
+        # All limits come from the validated runtime config (S1-2); no literals.
+        # An invalid configuration raises ConfigError (E_CONFIG) before any HAL exists.
+        self.config = config or get_config()
+        self.motor_hal = motor_hal or create_motor_hal_from_env(self.config)
+        self.head_hal = head_hal or create_head_hal_from_env(self.config)
+        self.max_linear_speed = self.config['MAX_LINEAR_SPEED']
+        self.max_angular_speed = self.config['MAX_ANGULAR_SPEED']
+        self.deadman_timeout_s = self.config['DEADMAN_TIMEOUT_MS'] / 1000.0
+        self.manual_override_timeout_s = self.config['MANUAL_OVERRIDE_TIMEOUT_MS'] / 1000.0
         self.estop_latched = False
         self.deadman_triggered = False
         self.last_heartbeat = time.monotonic()
@@ -152,6 +134,9 @@ class ControlArbiter:
         """Arm control path unless E-Stop is latched."""
         if self.estop_latched:
             return {'status': 'blocked', 'message': 'Cannot arm while E-Stop is latched'}
+        reason = self._config_guard() if self._config_guard is not None else None
+        if reason:
+            return {'status': 'blocked', 'code': 'E_CONFIG', 'message': f'Cannot arm: {reason}'}
 
         self.motor_hal.arm()
         self.deadman_triggered = False

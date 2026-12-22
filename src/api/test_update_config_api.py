@@ -73,6 +73,119 @@ class TestUpdateConfigAPI(unittest.TestCase):
             except json.JSONDecodeError:
                 return exc.code, {}
 
+    def setUp(self):
+        # Each test starts from a fresh config snapshot, as a new process would: the
+        # class changes restart-required keys (API_PORT) in os.environ (CR-03).
+        import config.runtime as runtime
+        p = patch.dict(runtime._active, {"fingerprint": None, "config": None, "error": None,
+                                         "startup": None, "restart": ()}, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _file_mode(self, text):
+        """Run the in-process server against a JARVIS_CONFIG_FILE source (S1-2)."""
+        path = os.path.join(self._tmp_dir.name, 'jarvis.env')
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write(text)
+        patcher = patch.dict(os.environ, {'JARVIS_CONFIG_FILE': path})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return path
+
+    def test_update_config_refused_in_config_file_mode(self):
+        """POST /updates/config must not write env values that the file source ignores."""
+        self._file_mode('UI_PORT=8081\n')
+        os.environ['AUTO_UPDATE'] = 'false'
+        status, data = self._make_request(
+            '/updates/config', method='POST', data={'auto_update': True}, origin='http://localhost:8081')
+        self.assertEqual(status, 409)
+        self.assertEqual(data['error'], 'config_file_managed')
+        self.assertEqual(os.environ.get('AUTO_UPDATE'), 'false')
+
+    def test_estop_and_disarm_still_work_after_config_becomes_invalid(self):
+        """A bad edit to the config source must never block STOP/E-STOP (PR #98 review)."""
+        path = self._file_mode('UI_PORT=8081\n')
+        # No arbiter yet: it is created lazily by the first control request below.
+        arbiter_patch = patch.object(APIHandler, '_control_arbiter', None)
+        arbiter_patch.start()
+        self.addCleanup(arbiter_patch.stop)
+        status, _ = self._make_request('/updates/config')
+        self.assertEqual(status, 200)  # seeds the last-known-good snapshot
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('UI_PORT=8081\nUI_PORT=8081\nNOT_A_KEY=1\n')  # duplicate + unknown
+        for endpoint in ('/control/estop', '/control/disarm'):
+            status, data = self._make_request(endpoint, method='POST', data={}, origin='http://localhost:8081')
+            self.assertNotEqual(status, 500, (endpoint, data))
+            self.assertNotEqual(status, 403, (endpoint, data))
+        status, health = self._make_request('/health')
+        self.assertEqual(status, 200)
+        self.assertIn('E_DUPLICATE', health['config_reload_error'])
+
+    def test_safety_edit_refuses_arm_keeps_estop_and_reports_restart(self):
+        """CR-03: a valid safety edit is not hot-applied; arm is refused; E-STOP works."""
+        import config.runtime as runtime
+        path = self._file_mode('UI_PORT=8081\nMAX_LINEAR_SPEED=0.4\n')
+        for p in (patch.dict(runtime._active, {"fingerprint": None, "config": None, "error": None,
+                                               "startup": None, "restart": ()}, clear=True),
+                  patch.object(APIHandler, '_control_arbiter', None)):
+            p.start()
+            self.addCleanup(p.stop)
+        origin = 'http://localhost:8081'
+        status, _ = self._make_request('/control/arm', method='POST', data={}, origin=origin)
+        self.assertEqual(status, 200)
+        self._make_request('/control/disarm', method='POST', data={}, origin=origin)
+        before = os.stat(path).st_mtime_ns
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('UI_PORT=8081\nMAX_LINEAR_SPEED=0.3\n')
+        os.utime(path, ns=(before + 10_000_000, before + 10_000_000))
+        status, data = self._make_request('/control/arm', method='POST', data={}, origin=origin)
+        self.assertEqual(status, 409, data)
+        self.assertIn('restart required', data.get('message', ''))
+        status, data = self._make_request('/control/estop', method='POST', data={}, origin=origin)
+        self.assertEqual(status, 200, data)
+        status, health = self._make_request('/health')
+        self.assertEqual(health['config_restart_required'], ['MAX_LINEAR_SPEED'])
+        self.assertEqual(APIHandler.get_control_arbiter().max_linear_speed, 0.4)
+
+    def test_camera_built_from_active_snapshot_not_edited_file(self):
+        """CR-03 (PR #98 review): lazy camera construction uses the active snapshot."""
+        path = self._file_mode('UI_PORT=8081\nHAL_CAMERA_WIDTH=320\n')
+        cam_patch = patch.object(APIHandler, '_camera_hal', None)
+        cam_patch.start()
+        self.addCleanup(cam_patch.stop)
+        from config import active_config
+        self.assertEqual(active_config()['HAL_CAMERA_WIDTH'], 320)  # seed the snapshot
+        before = os.stat(path).st_mtime_ns
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('UI_PORT=8081\nHAL_CAMERA_WIDTH=800\n')  # restart-required edit
+        os.utime(path, ns=(before + 10_000_000, before + 10_000_000))
+        cam = APIHandler.get_camera_hal()
+        self.addCleanup(cam.close)
+        self.assertEqual(cam.calibration.width, 320)
+        # An invalid edit cannot block initialization either.
+        APIHandler._camera_hal = None
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('UI_PORT=8081\nHAL_CAMERA_WIDTH=320\nHAL_CAMERA_WIDTH=320\n')
+        os.utime(path, ns=(before + 20_000_000, before + 20_000_000))
+        cam2 = APIHandler.get_camera_hal()
+        self.addCleanup(cam2.close)
+        self.assertEqual(cam2.calibration.width, 320)
+
+    def test_origin_port_fixed_at_startup_after_valid_edit(self):
+        """A valid UI_PORT edit must not split the HTTP and WS origin guards (PR #98 review)."""
+        import config.runtime as runtime
+        from config import validate
+        path = self._file_mode('UI_PORT=8081\n')
+        snapshot_patch = patch.dict(runtime._active, {'startup': validate({'UI_PORT': '8081'})})
+        snapshot_patch.start()
+        self.addCleanup(snapshot_patch.stop)
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('UI_PORT=9999\n')
+        status, data = self._make_request('/control/estop', method='POST', data={}, origin='http://localhost:8081')
+        self.assertNotEqual(status, 403, data)
+        status, _ = self._make_request('/control/estop', method='POST', data={}, origin='http://localhost:9999')
+        self.assertEqual(status, 403)
+
     def test_get_update_config_defaults(self):
         status, data = self._make_request('/updates/config')
         self.assertEqual(status, 200)

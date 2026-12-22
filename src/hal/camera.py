@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Camera HAL primitives used by vision features and tests."""
 
-import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Optional
+from config import get_config
 
 
 class CameraError(Exception):
@@ -13,18 +13,6 @@ class CameraError(Exception):
 
 
 SUPPORTED_PIXEL_FORMATS = {'rgb24'}
-
-
-def _get_int(name: str, default: int) -> int:
-    """Read an integer from the environment with a safe default."""
-    value = os.environ.get(name)
-    if value is None:
-        return default
-
-    try:
-        return int(value)
-    except ValueError:
-        return default
 
 
 @dataclass(frozen=True)
@@ -37,17 +25,18 @@ class CameraCalibration:
     pixel_format: str = 'rgb24'
 
     @classmethod
-    def from_env(cls) -> 'CameraCalibration':
-        """Load camera configuration from environment variables."""
-        requested_format = os.environ.get('HAL_CAMERA_PIXEL_FORMAT', 'rgb24').lower().strip()
-        pixel_format = requested_format if requested_format in SUPPORTED_PIXEL_FORMATS else 'rgb24'
-
+    def from_config(cls, cfg=None) -> 'CameraCalibration':
+        """Load camera configuration from the validated runtime config (S1-2)."""
+        cfg = cfg or get_config()
         return cls(
-            width=max(_get_int('HAL_CAMERA_WIDTH', 640), 1),
-            height=max(_get_int('HAL_CAMERA_HEIGHT', 480), 1),
-            fps=max(_get_int('HAL_CAMERA_FPS', 30), 1),
-            pixel_format=pixel_format,
+            width=cfg['HAL_CAMERA_WIDTH'],
+            height=cfg['HAL_CAMERA_HEIGHT'],
+            fps=cfg['HAL_CAMERA_FPS'],
+            pixel_format=cfg['HAL_CAMERA_PIXEL_FORMAT'],
         )
+
+    from_env = from_config  # backward-compatible name; reads validated config
+
 
 
 @dataclass(frozen=True)

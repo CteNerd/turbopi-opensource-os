@@ -3,7 +3,6 @@
 
 import importlib
 import logging
-import os
 import re
 import sys
 from abc import ABC, abstractmethod
@@ -11,49 +10,26 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 
+from config import ConfigError, get_config
+
 logger = logging.getLogger(__name__)
 
 
 class HeadSafetyError(Exception):
     """Raised when a camera head operation violates safety constraints."""
 
+def _require_vendor_hardware_config(cfg) -> None:
+    """A real vendor board is only built from a validated hardware-mode config
+    that selects the vendor backend (PR #98 review). SIM configs, synthetic
+    calibration and caller-supplied calibration objects never reach hardware."""
+    from config.schema import HARDWARE_MODES
 
-def _get_float(name: str, default: float) -> float:
-    """Read a float from environment with a safe default."""
-    value = os.environ.get(name)
-    if value is None:
-        return default
+    if cfg is None or cfg['HAL_HEAD_BACKEND'] != 'vendor' or cfg.mode not in HARDWARE_MODES:
+        raise HeadSafetyError(
+            'E_CONFIG: a real vendor board requires a validated hardware-mode configuration '
+            'with HAL_HEAD_BACKEND=vendor; use the simulated backend or inject a test board'
+        )
 
-    try:
-        return float(value)
-    except ValueError:
-        return default
-
-
-def _get_int(name: str, default: int) -> int:
-    """Read an integer from environment with a safe default."""
-    value = os.environ.get(name)
-    if value is None:
-        return default
-
-    try:
-        return int(value)
-    except ValueError:
-        return default
-
-
-def _get_bool(name: str, default: bool) -> bool:
-    """Read a bool from environment with a safe default."""
-    value = os.environ.get(name)
-    if value is None:
-        return default
-
-    normalized = value.strip().lower()
-    if normalized in ('1', 'true', 'yes', 'on'):
-        return True
-    if normalized in ('0', 'false', 'no', 'off'):
-        return False
-    return default
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
@@ -81,32 +57,23 @@ class HeadCalibration:
     tilt_center_deg: float = 0.0
 
     @classmethod
-    def from_env(cls) -> 'HeadCalibration':
-        """Load head calibration from environment values."""
-        pan_min = _get_float('HAL_HEAD_PAN_MIN_DEG', -70.0)
-        pan_max = _get_float('HAL_HEAD_PAN_MAX_DEG', 70.0)
-        tilt_min = _get_float('HAL_HEAD_TILT_MIN_DEG', -35.0)
-        tilt_max = _get_float('HAL_HEAD_TILT_MAX_DEG', 35.0)
+    def from_config(cls, cfg=None) -> 'HeadCalibration':
+        """Load head calibration from the validated runtime config (S1-2).
 
-        if pan_min >= pan_max:
-            logger.warning('Invalid head pan range (%s >= %s). Falling back to defaults.', pan_min, pan_max)
-            pan_min, pan_max = -70.0, 70.0
-
-        if tilt_min >= tilt_max:
-            logger.warning('Invalid head tilt range (%s >= %s). Falling back to defaults.', tilt_min, tilt_max)
-            tilt_min, tilt_max = -35.0, 35.0
-
-        pan_center_raw = _get_float('HAL_HEAD_PAN_CENTER_DEG', 0.0)
-        tilt_center_raw = _get_float('HAL_HEAD_TILT_CENTER_DEG', 0.0)
-
+        Ordering and centre bounds are enforced by config validation, so there is
+        no silent fallback here.
+        """
+        cfg = cfg or get_config()
         return cls(
-            pan_min_deg=pan_min,
-            pan_max_deg=pan_max,
-            tilt_min_deg=tilt_min,
-            tilt_max_deg=tilt_max,
-            pan_center_deg=_clamp(pan_center_raw, pan_min, pan_max),
-            tilt_center_deg=_clamp(tilt_center_raw, tilt_min, tilt_max),
+            pan_min_deg=cfg['HAL_HEAD_PAN_MIN_DEG'],
+            pan_max_deg=cfg['HAL_HEAD_PAN_MAX_DEG'],
+            tilt_min_deg=cfg['HAL_HEAD_TILT_MIN_DEG'],
+            tilt_max_deg=cfg['HAL_HEAD_TILT_MAX_DEG'],
+            pan_center_deg=cfg['HAL_HEAD_PAN_CENTER_DEG'],
+            tilt_center_deg=cfg['HAL_HEAD_TILT_CENTER_DEG'],
         )
+
+    from_env = from_config  # backward-compatible name; reads validated config
 
 
 @dataclass(frozen=True)
@@ -186,76 +153,40 @@ class HeadPulseCalibration:
     move_time_s: float = 0.05
 
     @classmethod
-    def from_env(cls) -> 'HeadPulseCalibration':
-        """Load pulse-domain servo calibration from environment values."""
-        pan_servo_id = max(1, min(_get_int('HAL_HEAD_PAN_SERVO_ID', 2), 6))
-        tilt_servo_id = max(1, min(_get_int('HAL_HEAD_TILT_SERVO_ID', 1), 6))
+    def from_config(cls, cfg=None) -> 'HeadPulseCalibration':
+        """Load pulse-domain servo calibration from the validated runtime config (S1-2).
 
-        pan_pulse_min = max(500, min(_get_int('HAL_HEAD_PAN_PULSE_MIN', 1000), 2500))
-        pan_pulse_max = max(500, min(_get_int('HAL_HEAD_PAN_PULSE_MAX', 2000), 2500))
-        tilt_pulse_min = max(500, min(_get_int('HAL_HEAD_TILT_PULSE_MIN', 1000), 2500))
-        tilt_pulse_max = max(500, min(_get_int('HAL_HEAD_TILT_PULSE_MAX', 2000), 2500))
-
-        if pan_pulse_min >= pan_pulse_max:
-            logger.warning(
-                'Invalid head pan pulse range (%s >= %s). Falling back to 1000..2000.',
-                pan_pulse_min,
-                pan_pulse_max,
-            )
-            pan_pulse_min, pan_pulse_max = 1000, 2000
-
-        if tilt_pulse_min >= tilt_pulse_max:
-            logger.warning(
-                'Invalid head tilt pulse range (%s >= %s). Falling back to 1000..2000.',
-                tilt_pulse_min,
-                tilt_pulse_max,
-            )
-            tilt_pulse_min, tilt_pulse_max = 1000, 2000
-
-        centers = _read_vendor_servo_centers('/home/pi/TurboPi/servo_config.yaml')
-        pan_center_default = centers.get(f'servo{pan_servo_id}', 1500)
-        tilt_center_default = centers.get(f'servo{tilt_servo_id}', 1500)
-
-        pan_pulse_center = _get_int('HAL_HEAD_PAN_PULSE_CENTER', pan_center_default)
-        tilt_pulse_center = _get_int('HAL_HEAD_TILT_PULSE_CENTER', tilt_center_default)
-
-        move_time_s = _clamp(_get_float('HAL_HEAD_MOVE_TIME_S', 0.05), 0.01, 2.0)
-
+        The vendor servo_config.yaml fallback for centre pulses is removed: it was
+        a silent, vendor-derived calibration default (R10). Hardware now needs
+        explicit, bench-evidence centre values.
+        """
+        cfg = cfg or get_config()
         return cls(
-            pan_servo_id=pan_servo_id,
-            tilt_servo_id=tilt_servo_id,
-            pan_pulse_min=pan_pulse_min,
-            pan_pulse_max=pan_pulse_max,
-            tilt_pulse_min=tilt_pulse_min,
-            tilt_pulse_max=tilt_pulse_max,
-            pan_pulse_center=max(pan_pulse_min, min(pan_pulse_center, pan_pulse_max)),
-            tilt_pulse_center=max(tilt_pulse_min, min(tilt_pulse_center, tilt_pulse_max)),
-            move_time_s=move_time_s,
+            pan_servo_id=cfg['HAL_HEAD_PAN_SERVO_ID'],
+            tilt_servo_id=cfg['HAL_HEAD_TILT_SERVO_ID'],
+            pan_pulse_min=cfg['HAL_HEAD_PAN_PULSE_MIN'],
+            pan_pulse_max=cfg['HAL_HEAD_PAN_PULSE_MAX'],
+            tilt_pulse_min=cfg['HAL_HEAD_TILT_PULSE_MIN'],
+            tilt_pulse_max=cfg['HAL_HEAD_TILT_PULSE_MAX'],
+            pan_pulse_center=cfg['HAL_HEAD_PAN_PULSE_CENTER'],
+            tilt_pulse_center=cfg['HAL_HEAD_TILT_PULSE_CENTER'],
+            move_time_s=cfg['HAL_HEAD_MOVE_TIME_S'],
         )
 
-
-def _read_vendor_servo_centers(path: str) -> dict:
-    """Read servo center pulses from vendor servo_config.yaml when present."""
-    result = {}
-    if not os.path.exists(path):
-        return result
-    try:
-        with open(path, 'r', encoding='utf-8') as handle:
-            for line in handle:
-                match = re.match(r'^\s*(servo\d+)\s*:\s*(\d+)\s*$', line)
-                if match:
-                    result[match.group(1)] = int(match.group(2))
-    except Exception:
-        logger.warning('Failed reading vendor servo config at %s', path)
-    return result
+    from_env = from_config  # backward-compatible name; reads validated config
 
 
 class HiwonderTurboPiHeadHAL(BaseHeadHAL):
     """Vendor-backed camera head HAL using Hiwonder PWM servo controls."""
 
-    def __init__(self, calibration: Optional[HeadCalibration] = None, board=None, pulse: Optional[HeadPulseCalibration] = None):
-        super().__init__(calibration=calibration)
-        self.pulse = pulse or HeadPulseCalibration.from_env()
+    def __init__(self, calibration: Optional[HeadCalibration] = None, board=None, pulse: Optional[HeadPulseCalibration] = None, config=None):
+        cfg = config
+        if cfg is None and (board is None or calibration is None or pulse is None):
+            cfg = get_config()
+        if board is None:
+            _require_vendor_hardware_config(cfg)
+        super().__init__(calibration=calibration or HeadCalibration.from_config(cfg))
+        self.pulse = pulse or HeadPulseCalibration.from_config(cfg)
         self.board = board or self._build_vendor_board()
         self.applied_positions = []
 
@@ -323,20 +254,24 @@ class HiwonderTurboPiHeadHAL(BaseHeadHAL):
         self.applied_positions.append((position.pan_deg, position.tilt_deg, pan_pulse, tilt_pulse))
 
 
-def create_head_hal_from_env() -> BaseHeadHAL:
+def create_head_hal_from_env(config=None) -> BaseHeadHAL:
     """Create camera head HAL from environment configuration.
 
     HAL_HEAD_BACKEND options:
     - sim: deterministic simulation backend (default)
     - vendor: Hiwonder PWM-servo backend with fallback to simulation
     """
-    backend = os.environ.get('HAL_HEAD_BACKEND', 'sim').strip().lower()
-    vendor_required = _get_bool('HAL_HEAD_VENDOR_REQUIRED', False)
+    try:
+        cfg = config or get_config()
+    except ConfigError as exc:
+        raise HeadSafetyError(str(exc)) from exc
+    backend = cfg['HAL_HEAD_BACKEND']
+    vendor_required = cfg['HAL_HEAD_VENDOR_REQUIRED']
     logger.info(f"[HAL] Requested HAL_HEAD_BACKEND={backend} (required={vendor_required})")
     if backend == 'vendor':
         try:
             logger.info("[HAL] Attempting to instantiate HiwonderTurboPiHeadHAL (vendor backend)")
-            hal = HiwonderTurboPiHeadHAL()
+            hal = HiwonderTurboPiHeadHAL(config=cfg)
             logger.info("[HAL] Successfully instantiated HiwonderTurboPiHeadHAL")
             return hal
         except HeadSafetyError as exc:
@@ -347,7 +282,7 @@ def create_head_hal_from_env() -> BaseHeadHAL:
                     'HAL_HEAD_BACKEND=vendor but vendor backend is unavailable while HAL_HEAD_VENDOR_REQUIRED=true'
                 ) from exc
             logger.warning('[HAL] Falling back to SimulatedHeadHAL because vendor backend is unavailable: %s', str(exc))
-            return SimulatedHeadHAL()
+            return SimulatedHeadHAL(calibration=HeadCalibration.from_config(cfg))
         except Exception as exc:
             logger.error(f"[HAL] Unexpected error during vendor backend instantiation: {exc}", exc_info=True)
             if vendor_required:
@@ -356,9 +291,9 @@ def create_head_hal_from_env() -> BaseHeadHAL:
                     'HAL_HEAD_BACKEND=vendor but vendor backend is unavailable while HAL_HEAD_VENDOR_REQUIRED=true'
                 ) from exc
             logger.warning('[HAL] Falling back to SimulatedHeadHAL due to unexpected error: %s', str(exc))
-            return SimulatedHeadHAL()
+            return SimulatedHeadHAL(calibration=HeadCalibration.from_config(cfg))
 
     if backend != 'sim':
         logger.warning('[HAL] Unknown HAL_HEAD_BACKEND=%s (expected "sim" or "vendor"), falling back to sim', backend)
     logger.info('[HAL] Using SimulatedHeadHAL (sim backend)')
-    return SimulatedHeadHAL()
+    return SimulatedHeadHAL(calibration=HeadCalibration.from_config(cfg))
