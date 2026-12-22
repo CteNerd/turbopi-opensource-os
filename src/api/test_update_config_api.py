@@ -121,6 +121,14 @@ class TestUpdateConfigAPI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('E_DUPLICATE', health['config_reload_error'])
 
+    def test_ui_origin_on_other_host_is_rejected(self):
+        """Same-host UI policy: another host on the UI port must not cause side effects (PR #99 review)."""
+        os.environ['AUTO_UPDATE'] = 'false'
+        for path, body in (('/updates/config', {'auto_update': True}), ('/control/battery/clear', {})):
+            status, data = self._make_request(path, method='POST', data=body, origin='http://evil.example:8081')
+            self.assertEqual(status, 403, (path, data))
+        self.assertEqual(os.environ.get('AUTO_UPDATE'), 'false')
+
     def test_safety_edit_refuses_arm_keeps_estop_and_reports_restart(self):
         """CR-03: a valid safety edit is not hot-applied; arm is refused; E-STOP works."""
         import config.runtime as runtime

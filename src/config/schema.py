@@ -26,6 +26,8 @@ LEASE_MAX_MS = 500
 #: Maximum deadman timeout. The deadman is the current runtime's lease
 #: equivalent, so it shares the lease bound. Structural bound, not a tuned value.
 DEADMAN_TIMEOUT_MAX_MS = LEASE_MAX_MS
+#: Maximum battery staleness window (interface 8, R17). Structural bound.
+BATTERY_STALE_MAX_MS = 5000
 
 #: Per-mode compiled ceilings (P25). ``None`` = no ceiling approved yet: any
 #: configuration of that mode is rejected. SIM ceilings bound simulated values
@@ -169,6 +171,25 @@ SCHEMA: Dict[str, KeySpec] = dict(
         _safety_int("HAL_HEAD_PAN_PULSE_CENTER", 1500, lo=500, hi=2500),
         _safety_int("HAL_HEAD_TILT_PULSE_CENTER", 1500, lo=500, hi=2500),
         _safety_float("HAL_HEAD_MOVE_TIME_S", 0.05, lo=0.01, hi=2.0),
+        # --- Battery monitor (S1-3, interface 8; R14, R17) ---
+        # Thresholds are NOT validated for any pack (E1.1 battery triage pending).
+        # The SIM defaults below are deliberately non-physical, labelled synthetic,
+        # and exist only to exercise the state machine.
+        _safety_int("BATTERY_WARN_MV", 3000, lo=1),
+        _safety_int("BATTERY_LOW_MV", 2000, lo=1),
+        _safety_int("BATTERY_CRITICAL_MV", 1000, lo=1),
+        _safety_int("BATTERY_HYSTERESIS_MV", 100, lo=1),
+        _safety_int("BATTERY_STALE_MS", 1000, lo=1),
+        _safety_int("BATTERY_TELEMETRY_PERIOD_MS", 100, lo=1, hi=10000),
+        _safety_int("BATTERY_CONFIRM_SAMPLES", 3, lo=1, hi=100),
+        _safety_int("BATTERY_DWELL_MS", 500, lo=1, hi=600000),
+        _safety_int("BATTERY_PLAUSIBLE_MIN_MV", 500, lo=0),
+        _safety_int("BATTERY_PLAUSIBLE_MAX_MV", 5000, lo=1),
+        _safety_int("BATTERY_MAX_SLEW_MV_PER_S", 50000, lo=1),
+        _safety_int("BATTERY_STUCK_SAMPLES", 50, lo=2, hi=100000),
+        _safety_int("BATTERY_ERROR_STREAK", 5, lo=1, hi=1000),
+        _k("BATTERY_SIM_PROFILE", "enum", default="nominal",
+           choices=("nominal", "slow_decay", "step_drop", "noisy_threshold", "dropout", "stuck")),
         # --- Sensors (non-actuating) ---
         _k("HAL_CAMERA_BACKEND", "enum", default="sim", choices=("auto", "opencv", "sim", "fake")),
         _k("HAL_CAMERA_DEVICE", "int", default=-1, min=-1, max=63),

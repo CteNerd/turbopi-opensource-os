@@ -17,6 +17,7 @@ from typing import Dict, Iterable, List, Mapping, Optional
 
 from config.envfile import Violation
 from config.schema import (
+    BATTERY_STALE_MAX_MS,
     COMPILED_CEILINGS,
     DEADMAN_TIMEOUT_MAX_MS,
     ENV_ONLY_IGNORED,
@@ -258,6 +259,8 @@ def _contradictions(values: Dict[str, object], raw: Mapping[str, str], mode: str
     if deadman is not None and not 0 < deadman <= DEADMAN_TIMEOUT_MAX_MS:
         out.append(Violation("E_CONTRADICTION", "DEADMAN_TIMEOUT_MS", f"{deadman} outside 1..{DEADMAN_TIMEOUT_MAX_MS}; 0 would disable the deadman"))
 
+    out.extend(battery_threshold_violations(values))
+
     # Servo bound ordering.
     for axis in ("PAN", "TILT"):
         lo, hi = values.get(f"HAL_HEAD_{axis}_MIN_DEG"), values.get(f"HAL_HEAD_{axis}_MAX_DEG")
@@ -286,3 +289,38 @@ def _hash(values: Mapping[str, object]) -> str:
             value = ",".join(str(v) for v in sorted(value))
         h.update(f"{key}={value}\n".encode())
     return "sha256:" + h.hexdigest()
+
+
+BATTERY_KEYS = (
+    "BATTERY_WARN_MV", "BATTERY_LOW_MV", "BATTERY_CRITICAL_MV", "BATTERY_HYSTERESIS_MV",
+    "BATTERY_STALE_MS", "BATTERY_TELEMETRY_PERIOD_MS", "BATTERY_CONFIRM_SAMPLES", "BATTERY_DWELL_MS",
+    "BATTERY_PLAUSIBLE_MIN_MV", "BATTERY_PLAUSIBLE_MAX_MV", "BATTERY_MAX_SLEW_MV_PER_S",
+    "BATTERY_STUCK_SAMPLES", "BATTERY_ERROR_STREAK",
+)
+
+
+def battery_threshold_violations(values: Mapping[str, object]) -> List[Violation]:
+    """Threshold-set rules (interface 8, R17). Shared by config load and BatteryThresholds.
+
+    Skipped while any value is None: missing thresholds are handled by the
+    fail-closed rule (hardware refused) instead.
+    """
+    v = {k: values.get(k) for k in BATTERY_KEYS}
+    if any(x is None for x in v.values()):
+        return []
+    out: List[Violation] = []
+    crit, low, warn = v["BATTERY_CRITICAL_MV"], v["BATTERY_LOW_MV"], v["BATTERY_WARN_MV"]
+    pmin, pmax = v["BATTERY_PLAUSIBLE_MIN_MV"], v["BATTERY_PLAUSIBLE_MAX_MV"]
+    hyst = v["BATTERY_HYSTERESIS_MV"]
+    if pmin >= pmax:
+        out.append(Violation("E_BATTERY_THRESHOLDS", "BATTERY_PLAUSIBLE_MIN_MV", "plausible minimum must be below plausible maximum"))
+    if not 0 < crit < low < warn:
+        out.append(Violation("E_BATTERY_THRESHOLDS", "BATTERY_WARN_MV", "ordering must be 0 < critical < low < warn"))
+    elif not (pmin <= crit and warn + hyst <= pmax):
+        out.append(Violation("E_BATTERY_THRESHOLDS", "BATTERY_WARN_MV", "thresholds (and warn + hysteresis) must lie within the plausible sensor range"))
+    if crit < low < warn and not 0 < hyst < min(low - crit, warn - low):
+        out.append(Violation("E_BATTERY_THRESHOLDS", "BATTERY_HYSTERESIS_MV", "hysteresis must satisfy 0 < h < min(low - critical, warn - low)"))
+    stale, period = v["BATTERY_STALE_MS"], v["BATTERY_TELEMETRY_PERIOD_MS"]
+    if not 2 * period < stale <= BATTERY_STALE_MAX_MS:
+        out.append(Violation("E_BATTERY_THRESHOLDS", "BATTERY_STALE_MS", f"stale_ms must exceed 2 x telemetry period and be at most {BATTERY_STALE_MAX_MS}"))
+    return out
