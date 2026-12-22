@@ -5,7 +5,7 @@ Scope: GET/HEAD of the camera only. No actuator, board, arbiter or control route
 process. Auth: one shared access token (file, mode 600, never in the repo). Browsers log in once
 at /login and receive an HttpOnly, SameSite=Strict session cookie (ADR-0006 viewer role); scripts
 may send ``Authorization: Bearer <token>``. Binds to loopback unless --allow-lan is given, and
-only the owner may approve that (network exposure). Plain HTTP: TLS is tracked under E5.
+only the owner may approve that (network exposure), and it requires TLS (--tls-cert/--tls-key).
 """
 
 import argparse
@@ -13,6 +13,7 @@ import hmac
 import logging
 import os
 import secrets
+import ssl
 import stat
 import sys
 import threading
@@ -156,7 +157,7 @@ def load_token(path: str) -> str:
         return fh.read().strip()
 
 
-def make_handler(source: FrameSource, auth: Auth):
+def make_handler(source: FrameSource, auth: Auth, secure_cookie: bool = False):
     streams = threading.BoundedSemaphore(MAX_STREAMS)
 
     class Handler(BaseHTTPRequestHandler):
@@ -243,6 +244,8 @@ def make_handler(source: FrameSource, auth: Auth):
             if not auth.check_token(form.get('token', [''])[0], ip):
                 return self._send(401, b'Invalid token')
             cookie = f'{COOKIE}={auth.new_session()}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL_S}'
+            if secure_cookie:
+                cookie += '; Secure'
             self._send(302, b'', extra=[('Location', '/'), ('Set-Cookie', cookie)])
 
         do_PUT = do_DELETE = do_PATCH = do_POST
@@ -288,11 +291,16 @@ def build_camera(backend: str, device: int, cal: CameraCalibration):
     return FakeCameraHAL(calibration=cal)
 
 
-def create_server(host, port, source, auth, allow_lan=False):
+def create_server(host, port, source, auth, allow_lan=False, tls=None):
     if host not in ('127.0.0.1', 'localhost', '::1') and not allow_lan:
         raise PermissionError('non-loopback bind requires --allow-lan (owner-approved network exposure)')
-    server = ThreadingHTTPServer((host, port), make_handler(source, auth))
+    server = ThreadingHTTPServer((host, port), make_handler(source, auth, secure_cookie=bool(tls)))
     server.daemon_threads = True
+    if tls:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(*tls)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
     return server
 
 
@@ -303,6 +311,8 @@ def main(argv=None):
     p.add_argument('--host', default='127.0.0.1')
     p.add_argument('--port', type=int, default=8090)
     p.add_argument('--allow-lan', action='store_true')
+    p.add_argument('--tls-cert', default='')
+    p.add_argument('--tls-key', default='')
     p.add_argument('--token-file', default=os.environ.get('JARVIS_CAMERA_TOKEN_FILE', ''))
     p.add_argument('--width', type=int, default=640)
     p.add_argument('--height', type=int, default=480)
@@ -314,7 +324,10 @@ def main(argv=None):
     auth = Auth(load_token(a.token_file))
     source = FrameSource(build_camera(a.backend, a.device, CameraCalibration(a.width, a.height, a.fps)))
     source.start()
-    server = create_server(a.host, a.port, source, auth, a.allow_lan)
+    if a.allow_lan and not (a.tls_cert and a.tls_key):
+        p.error('--allow-lan requires --tls-cert and --tls-key (no cleartext on the LAN)')
+    server = create_server(a.host, a.port, source, auth, a.allow_lan,
+                           (a.tls_cert, a.tls_key) if a.tls_cert else None)
     logging.info('JARVIS Vision (%s, read-only) on %s:%s', a.backend, *server.server_address[:2])
     try:
         server.serve_forever()

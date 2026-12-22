@@ -102,3 +102,24 @@ def test_token_file_permissions(tmp_path):
 
 def test_no_actuator_modules_loaded():
     assert not any(m in sys.modules for m in ('smbus', 'smbus2', 'serial', 'board.sdk', 'ros_robot_controller_sdk'))
+
+
+def test_tls_serves_https_with_secure_cookie(tmp_path):
+    import shutil, ssl, subprocess
+    if not shutil.which('openssl'):
+        pytest.skip('openssl not available')
+    crt, key = tmp_path / 'c.pem', tmp_path / 'k.pem'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+                    '-keyout', str(key), '-out', str(crt)], check=True, capture_output=True)
+    src = cs.FrameSource(FakeCameraHAL(calibration=CameraCalibration(16, 16, 30)))
+    src.start()
+    srv = cs.create_server('127.0.0.1', 0, src, cs.Auth(TOKEN), tls=(str(crt), str(key)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        ctx = ssl.create_default_context(cafile=str(crt))
+        c = http.client.HTTPSConnection('localhost', srv.server_address[1], timeout=5, context=ctx)
+        c.request('POST', '/login', body=urllib.parse.urlencode({'token': TOKEN}),
+                  headers={'Content-Type': 'application/x-www-form-urlencoded'})
+        assert '; Secure' in c.getresponse().getheader('Set-Cookie')
+    finally:
+        srv.shutdown(); srv.server_close(); src.stop()
