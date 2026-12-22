@@ -20,7 +20,7 @@ class TestFollowAPI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ['API_HOST'] = 'localhost'
-        os.environ['API_PORT'] = '18085'
+        os.environ['API_PORT'] = '0'  # S1-1: server binds an ephemeral port
         os.environ['UI_PORT'] = '8081'
 
         # Reset singletons to isolate behavior from other test modules.
@@ -29,15 +29,16 @@ class TestFollowAPI(unittest.TestCase):
         APIHandler._follow_behavior = None
         APIHandler._follow_thread_started = False
 
-        cls.server = HTTPServer(('localhost', 18085), APIHandler)
+        cls.server = HTTPServer(('localhost', 0), APIHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         time.sleep(0.5)
-        cls.base = 'http://localhost:18085'
+        cls.base = f'http://localhost:{cls.server.server_address[1]}'
 
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.thread.join(timeout=5)
 
     def _post_json(self, path, payload=None, with_origin=True):

@@ -31,23 +31,24 @@ class TestSTTEndpoint(unittest.TestCase):
         """Start test server"""
         # Set up test environment
         os.environ['API_HOST'] = 'localhost'
-        os.environ['API_PORT'] = '18082'
+        os.environ['API_PORT'] = '0'  # S1-1: server binds an ephemeral port
         os.environ['OPENAI_API_KEY'] = 'test-key-123'
         
         # Start server in background thread
-        cls.server = HTTPServer(('localhost', 18082), APIHandler)
+        cls.server = HTTPServer(('localhost', 0), APIHandler)
         cls.server_thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.server_thread.start()
         
         # Give server time to start
         time.sleep(0.5)
         
-        cls.base_url = 'http://localhost:18082'
+        cls.base_url = f'http://localhost:{cls.server.server_address[1]}'
     
     @classmethod
     def tearDownClass(cls):
         """Stop test server"""
         cls.server.shutdown()
+        cls.server.server_close()
         cls.server_thread.join(timeout=5)
     
     def _make_request(self, path, method='GET', data=None, headers=None):
@@ -115,7 +116,7 @@ class TestSTTEndpoint(unittest.TestCase):
     def test_stt_invalid_content_length(self):
         """Test STT request with invalid Content-Length header"""
         # Create a custom request with invalid Content-Length
-        conn = http.client.HTTPConnection('localhost', 18082)
+        conn = http.client.HTTPConnection('localhost', self.server.server_address[1])
         try:
             # Send headers manually
             conn.putrequest('POST', '/voice/stt')

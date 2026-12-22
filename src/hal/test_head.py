@@ -4,6 +4,8 @@
 import os
 import sys
 import unittest
+
+import pytest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
@@ -86,6 +88,7 @@ class TestHeadHAL(unittest.TestCase):
                 with self.assertRaises(HeadSafetyError):
                     create_head_hal_from_env()
 
+    @pytest.mark.fake_board_adapter  # R21: vendor adapter around an injected fake board
     def test_vendor_head_maps_degrees_to_pwm_pulses(self):
         board = FakeHeadBoard()
         calibration = HeadCalibration(

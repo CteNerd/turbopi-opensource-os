@@ -30,21 +30,22 @@ class TestTTSEndpoint(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ['API_HOST'] = 'localhost'
-        os.environ['API_PORT'] = '18086'
+        os.environ['API_PORT'] = '0'  # S1-1: server binds an ephemeral port
         os.environ['OPENAI_API_KEY'] = 'test-key-123'
         os.environ['UI_PORT'] = '8081'
 
         APIHandler._tts_provider = _FakeTTSProvider()
 
-        cls.server = HTTPServer(('localhost', 18086), APIHandler)
+        cls.server = HTTPServer(('localhost', 0), APIHandler)
         cls.server_thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.server_thread.start()
         time.sleep(0.5)
-        cls.base_url = 'http://localhost:18086'
+        cls.base_url = f'http://localhost:{cls.server.server_address[1]}'
 
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.server_thread.join(timeout=5)
 
     def _post_json(self, path, payload, with_origin=True):

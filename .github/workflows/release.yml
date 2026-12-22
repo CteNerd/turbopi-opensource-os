@@ -39,49 +39,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
+      - name: Build the restricted Python 3.11 test image
+        # Network is used only to build the image (CR-01, P28).
+        run: docker build -t jarvis-test-py311 tools/test-env
 
-      - name: Install dependencies
-        run: pip install pytest websockets
-
-      - name: Run unit tests
+      - name: Run full test suite in the restricted container
         run: |
-          # Keep PR CI deterministic: run non-privileged, non-flaky unit suites.
-          # Integration tests that bind fixed ports or write under /opt are
-          # intentionally excluded from this gate.
-          set -e
-          python -m pytest \
-            src/control/test_arbiter.py \
-            src/control/test_follow_behavior.py \
-            src/control/test_follow_sim_2d.py \
-            -v --tb=short 2>&1
-          python -m pytest \
-            src/hal/test_camera.py \
-            src/hal/test_motor.py \
-            src/hal/test_sensor.py \
-            -v --tb=short 2>&1
-          python -m pytest \
-            src/updater/test_auto_update_scheduler.py \
-            src/updater/test_download.py \
-            src/updater/test_health.py \
-            src/updater/test_install.py \
-            src/updater/test_integration.py \
-            src/updater/test_integration_trigger.py \
-            -v --tb=short 2>&1
-          python -m pytest \
-            src/voice/test_command_intent.py \
-            src/voice/test_replay_command_intent.py \
-            -v --tb=short 2>&1
+          # CR-01: tests run with no network, no devices, no privileges and every
+          # capability dropped (tools/test-env/run.sh). The Python-level R21
+          # guards in the root conftest stay active as defense in depth:
+          # hardware device opens, vendor SDK imports and non-sim backends fail the run.
+          tools/test-env/run.sh src -v --tb=short
 
   # -----------------------------------------------------------------------
   # Release job — only on vX.Y.Z tags, blocked until tests pass
   # -----------------------------------------------------------------------
+  # -----------------------------------------------------------------------
+  # Release gate (CR-08): refuses to publish unless the version-controlled
+  # RELEASE_STAGE file declares a deployable robot release. The development /
+  # simulation-only stage always fails here, before anything is built.
+  # -----------------------------------------------------------------------
+  release-gate:
+    name: Release stage gate
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check RELEASE_STAGE
+        run: python3 tools/release/check_release_gate.py RELEASE_STAGE
+
   release:
     name: Build and publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
+    needs: [test, release-gate]
     runs-on: ubuntu-latest
     permissions:
       contents: write

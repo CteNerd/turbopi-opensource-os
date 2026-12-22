@@ -15,36 +15,198 @@ import time
 import tempfile
 import shutil
 import http.client
+import socket
 import subprocess
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'tools', 'r21'))
+import r21_guard  # noqa: E402  (R21: child processes run with the guard installed)
+
+
+def _free_port():
+    """Ephemeral port for the subprocess server (S1-1: no fixed test ports)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(('localhost', 0))
+        return s.getsockname()[1]
+
+
+def _wait_for_port(port, proc, timeout=15.0):
+    """Poll until the subprocess accepts connections (replaces fixed sleeps)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise AssertionError(f'API subprocess exited early with code {proc.returncode}')
+        try:
+            with socket.create_connection(('localhost', port), timeout=0.2):
+                return
+        except OSError:
+            time.sleep(0.05)
+    raise AssertionError(f'API subprocess did not listen on port {port} within {timeout}s')
+
+
+#: Closed local port used as the HTTP(S) proxy: outbound release lookups fail
+#: immediately and deterministically instead of reaching GitHub from CI.
+_DEAD_PROXY = 'http://127.0.0.1:9'
+
+
+def _api_env():
+    env = r21_guard.subprocess_env()
+    port = _free_port()
+    env['API_PORT'] = str(port)
+    env['API_WS_PORT'] = str(_free_port())
+    for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+        env[key] = _DEAD_PROXY
+    # Only loopback bypasses the dead proxy: the local release fixture (CR-02).
+    for key in ('NO_PROXY', 'no_proxy'):
+        env[key] = _LOOPBACK
+    return env, port
+
+
+_LOOPBACK = 'localhost,127.0.0.1'
+_FIXTURE_VERSION = '9.9.9'
+_FIXTURE_SHA256 = 'ab' * 32
+
+
+@contextmanager
+def release_fixture():
+    """Deterministic local stand-in for the GitHub 'latest release' API (CR-02).
+
+    Bound to port 0 in this process, so there is no allocation race. Serves a
+    synthetic release and its checksum file; nothing is fetched from the internet.
+    """
+    state = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            base = f'http://127.0.0.1:{state["port"]}'
+            if self.path == '/releases/latest':
+                body = json.dumps({
+                    'tag_name': f'v{_FIXTURE_VERSION}',
+                    'tarball_url': f'{base}/turbopi-{_FIXTURE_VERSION}.tar.gz',
+                    'assets': [
+                        {'name': f'turbopi-{_FIXTURE_VERSION}.tar.gz',
+                         'browser_download_url': f'{base}/turbopi-{_FIXTURE_VERSION}.tar.gz'},
+                        {'name': f'turbopi-{_FIXTURE_VERSION}.tar.gz.sha256',
+                         'browser_download_url': f'{base}/checksum'},
+                    ],
+                }).encode()
+            elif self.path == '/checksum':
+                body = f'{_FIXTURE_SHA256}  turbopi-{_FIXTURE_VERSION}.tar.gz\n'.encode()
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.daemon_threads = True
+    state['port'] = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f'http://127.0.0.1:{state["port"]}/releases/latest'
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def _start_api(extra_env, attempts=3, popen=subprocess.Popen):
+    """Start the API subprocess; retry with fresh ports if it loses the port race.
+
+    A free port can be taken between probing and binding. An early exit or a
+    readiness timeout restarts the server on new ports (Copilot review on PR #97).
+    """
+    last_error = None
+    for _ in range(attempts):
+        env, port = _api_env()
+        env.update(extra_env)
+        proc = popen([sys.executable, 'main.py'], cwd=os.path.dirname(__file__), env=env,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            _wait_for_port(port, proc)
+            return proc, port
+        except AssertionError as exc:
+            last_error = exc
+            _stop(proc)
+    raise AssertionError(f'API subprocess failed to start after {attempts} attempts: {last_error}')
+
+
+def _stop(proc):
+    """Terminate and reap a child server, killing it if it ignores SIGTERM."""
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def test_api_env_is_offline():
+    """Subprocess servers never reach the internet from tests (CI included)."""
+    env, _ = _api_env()
+    for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+        assert env[key] == _DEAD_PROXY
+    assert env['NO_PROXY'] == env['no_proxy'] == _LOOPBACK  # loopback fixture only
+
+
+def test_start_api_retries_after_lost_port_race():
+    """An early exit (port taken between probe and bind) is retried on new ports."""
+    class EarlyExit:
+        returncode = 1
+
+        def poll(self):
+            return 1
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 1
+
+        def kill(self):
+            pass
+
+    calls = []
+
+    def fake_popen(*args, **kwargs):
+        calls.append(kwargs['env']['API_PORT'])
+        return EarlyExit()
+
+    try:
+        _start_api({}, attempts=3, popen=fake_popen)
+    except AssertionError as exc:
+        assert 'after 3 attempts' in str(exc)
+    else:
+        raise AssertionError('expected failure after retries')
+    assert len(calls) == 3
 
 
 def test_updates_check_endpoint():
     """Test the /updates/check endpoint"""
     print("Testing /updates/check endpoint...")
     
-    # Start API server
-    env = os.environ.copy()
-    env['VERSION'] = '0.1.0'
-    env['API_PORT'] = '18080'
-    
-    api_process = subprocess.Popen(
-        ['python3', 'main.py'],
-        cwd=os.path.dirname(__file__),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE
-    )
-    
-    # Wait for server to start
-    time.sleep(2)
-    
+    # Start API server against the deterministic local release fixture (CR-02).
+    with release_fixture() as releases_url:
+        _check_updates_against_fixture(releases_url)
+
+
+def _check_updates_against_fixture(releases_url):
+    api_process, port = _start_api({'VERSION': '0.1.0', 'GITHUB_RELEASES_URL': releases_url})
+
     try:
         # Make request to /updates/check
-        conn = http.client.HTTPConnection('localhost', 18080, timeout=5)
+        conn = http.client.HTTPConnection('localhost', port, timeout=5)
         conn.request('GET', '/updates/check')
         response = conn.getresponse()
         
@@ -53,6 +215,9 @@ def test_updates_check_endpoint():
         data = json.loads(response.read().decode())
         assert 'update_available' in data, "Response missing 'update_available'"
         assert 'latest_version' in data, "Response missing 'latest_version'"
+        # Deterministic: the fixture always offers a newer synthetic release.
+        assert data['update_available'] is True, data
+        assert data['latest_version'] == _FIXTURE_VERSION, data
         
         print(f"✓ /updates/check returned: {data}")
         
@@ -60,8 +225,7 @@ def test_updates_check_endpoint():
         
     finally:
         # Stop API server
-        api_process.terminate()
-        api_process.wait(timeout=5)
+        _stop(api_process)
 
 
 def test_updates_apply_endpoint():
@@ -73,25 +237,11 @@ def test_updates_apply_endpoint():
     
     try:
         # Start API server with temp trigger directory
-        env = os.environ.copy()
-        env['VERSION'] = '0.1.0'
-        env['API_PORT'] = '18080'
-        env['TRIGGER_DIR'] = temp_dir  # Use temp dir for trigger file
-        
-        api_process = subprocess.Popen(
-            ['python3', 'main.py'],
-            cwd=os.path.dirname(__file__),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE
-        )
-        
-        # Wait for server to start
-        time.sleep(2)
+        api_process, port = _start_api({'VERSION': '0.1.0', 'TRIGGER_DIR': temp_dir})
         
         try:
             # Make POST request to /updates/apply
-            conn = http.client.HTTPConnection('localhost', 18080, timeout=5)
+            conn = http.client.HTTPConnection('localhost', port, timeout=5)
             conn.request('POST', '/updates/apply', headers={'Origin': 'http://localhost:8081'})
             response = conn.getresponse()
             
@@ -131,8 +281,7 @@ def test_updates_apply_endpoint():
             
         finally:
             # Stop API server
-            api_process.terminate()
-            api_process.wait(timeout=5)
+            _stop(api_process)
     
     finally:
         # Clean up temp directory

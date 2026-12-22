@@ -27,24 +27,25 @@ class TestVoiceCommandAPIEndpoint(unittest.TestCase):
         """Start test server"""
         # Set up test environment
         os.environ['API_HOST'] = 'localhost'
-        os.environ['API_PORT'] = '18082'
+        os.environ['API_PORT'] = '0'  # S1-1: server binds an ephemeral port
         os.environ['WAKE_WORD'] = 'TestWord'
         os.environ['WAKE_WORD_ENABLED'] = 'true'
         
         # Start server in background thread
-        cls.server = HTTPServer(('localhost', 18082), APIHandler)
+        cls.server = HTTPServer(('localhost', 0), APIHandler)
         cls.server_thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.server_thread.start()
         
         # Give server time to start
         time.sleep(0.5)
         
-        cls.base_url = 'http://localhost:18082'
+        cls.base_url = f'http://localhost:{cls.server.server_address[1]}'
     
     @classmethod
     def tearDownClass(cls):
         """Stop test server"""
         cls.server.shutdown()
+        cls.server.server_close()
         cls.server_thread.join(timeout=5)
     
     def _make_request(self, path, method='GET', data=None):

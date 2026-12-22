@@ -33,25 +33,26 @@ class TestWakeWordAPIEndpoints(unittest.TestCase):
             handle.write('ROBOT_NAME=TestBot\n')
 
         os.environ['API_HOST'] = 'localhost'
-        os.environ['API_PORT'] = '18080'
+        os.environ['API_PORT'] = '0'  # S1-1: server binds an ephemeral port
         os.environ['WAKE_WORD'] = 'TestWord'
         os.environ['WAKE_WORD_ENABLED'] = 'true'
         os.environ['CONFIG_ENV_PATH'] = cls._config_path
         
         # Start server in background thread
-        cls.server = HTTPServer(('localhost', 18080), APIHandler)
+        cls.server = HTTPServer(('localhost', 0), APIHandler)
         cls.server_thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.server_thread.start()
         
         # Give server time to start
         time.sleep(0.5)
         
-        cls.base_url = 'http://localhost:18080'
+        cls.base_url = f'http://localhost:{cls.server.server_address[1]}'
     
     @classmethod
     def tearDownClass(cls):
         """Stop test server"""
         cls.server.shutdown()
+        cls.server.server_close()
         cls.server_thread.join(timeout=5)
         cls._tmp_dir.cleanup()
     

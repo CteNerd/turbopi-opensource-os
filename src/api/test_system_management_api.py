@@ -30,17 +30,18 @@ class TestSystemVersionEndpoint(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        os.environ['API_PORT'] = '18082'
+        os.environ['API_PORT'] = '0'  # S1-1: server binds an ephemeral port
         os.environ['VERSION'] = '1.2.3'
-        cls.server = HTTPServer(('localhost', 18082), APIHandler)
+        cls.server = HTTPServer(('localhost', 0), APIHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         time.sleep(0.5)
-        cls.base = 'http://localhost:18082'
+        cls.base = f'http://localhost:{cls.server.server_address[1]}'
 
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.thread.join(timeout=5)
 
     def _get(self, path):
@@ -67,17 +68,18 @@ class TestSystemRestartRebootEndpoints(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        os.environ['API_PORT'] = '18083'
+        os.environ['API_PORT'] = '0'  # S1-1: server binds an ephemeral port
         os.environ['VERSION'] = '0.1.0'
-        cls.server = HTTPServer(('localhost', 18083), APIHandler)
+        cls.server = HTTPServer(('localhost', 0), APIHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         time.sleep(0.5)
-        cls.base = 'http://localhost:18083'
+        cls.base = f'http://localhost:{cls.server.server_address[1]}'
 
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.thread.join(timeout=5)
 
     def _post(self, path):
@@ -101,10 +103,12 @@ class TestSystemRestartRebootEndpoints(unittest.TestCase):
 
     @patch('main.SYSTEM_ACTION_DELAY_SECONDS', 0)
     @patch('main.subprocess.run')
-    def test_restart_returns_202(self, _mock_run):
+    def test_restart_returns_202(self, mock_run):
         status, data = self._post('/system/restart')
         self.assertEqual(status, 202)
         self.assertIsNone(data)
+        # The worker must call the mock before the patch ends, or it could run the real command.
+        self._wait_for_mock_call(mock_run)
 
     @patch('main.SYSTEM_ACTION_DELAY_SECONDS', 0)
     @patch('main.subprocess.run')
@@ -117,10 +121,12 @@ class TestSystemRestartRebootEndpoints(unittest.TestCase):
 
     @patch('main.SYSTEM_ACTION_DELAY_SECONDS', 0)
     @patch('main.subprocess.run')
-    def test_reboot_returns_202(self, _mock_run):
+    def test_reboot_returns_202(self, mock_run):
         status, data = self._post('/system/reboot')
         self.assertEqual(status, 202)
         self.assertIsNone(data)
+        # The worker must call the mock before the patch ends, or it could run the real command.
+        self._wait_for_mock_call(mock_run)
 
     @patch('main.SYSTEM_ACTION_DELAY_SECONDS', 0)
     @patch('main.subprocess.run')
