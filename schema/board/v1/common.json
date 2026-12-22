@@ -404,6 +404,13 @@
       },
       "allOf": [
         {
+          "$ref": "#/$defs/capability_rules"
+        }
+      ]
+    },
+    "capability_rules": {
+      "allOf": [
+        {
           "if": {
             "properties": {
               "policy_profile": {
@@ -430,6 +437,13 @@
               }
             }
           },
+          "then": {
+            "properties": {
+              "backend": {
+                "const": "sim"
+              }
+            }
+          },
           "else": {
             "properties": {
               "backend": {
@@ -441,7 +455,8 @@
             }
           }
         }
-      ]
+      ],
+      "$comment": "Capability consistency shared by hello and get_state: SIM mode <=> sim backend (interface section 9); a policy profile (P33) only in SIM on sim."
     }
   }
 }

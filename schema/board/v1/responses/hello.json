@@ -101,27 +101,7 @@
     {
       "properties": {
         "result": {
-          "allOf": [
-            {
-              "if": {
-                "properties": {
-                  "policy_profile": {
-                    "const": "none"
-                  }
-                }
-              },
-              "else": {
-                "properties": {
-                  "mode": {
-                    "const": "SIM"
-                  },
-                  "backend": {
-                    "const": "sim"
-                  }
-                }
-              }
-            }
-          ]
+          "$ref": "../common.json#/$defs/capability_rules"
         }
       }
     }

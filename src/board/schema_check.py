@@ -61,14 +61,76 @@ def _is_type(value: Any, name: str) -> bool:
     if name == 'null':
         return value is None
     if name == 'integer':
-        return isinstance(value, int) and not isinstance(value, bool)
+        # Draft 2020-12: integer is defined by value, so 1.0 and 1e0 are integers.
+        return (isinstance(value, int) and not isinstance(value, bool)) or \
+            (isinstance(value, float) and value.is_integer())
     if name == 'number':
         return isinstance(value, (int, float)) and not isinstance(value, bool)
     raise UnsupportedKeyword(f'type {name}')
 
 
 def _equal(a: Any, b: Any) -> bool:
-    return a == b and isinstance(a, bool) == isinstance(b, bool)
+    """JSON equality: numbers by value (1 == 1.0), booleans never equal numbers, deep for containers."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_equal(a[k], b[k]) for k in a)
+    return type(a) is type(b) and a == b
+
+
+def _unique(items: list) -> bool:
+    return not any(_equal(items[i], items[j]) for i in range(len(items)) for j in range(i + 1, len(items)))
+
+
+_SCHEMA_LIST = ('allOf', 'anyOf', 'oneOf')
+_SCHEMA_ONE = ('not', 'if', 'then', 'else', 'items', 'additionalProperties')
+_TYPES = {'object', 'array', 'string', 'boolean', 'null', 'integer', 'number'}
+
+
+def lint(store: SchemaStore) -> List[str]:
+    """Walk every schema node of every document, independent of any instance.
+
+    Visits ``$defs``, ``properties``, ``items``, ``additionalProperties``, ``allOf``/``anyOf``/``oneOf``,
+    ``not`` and every ``if``/``then``/``else`` branch. Reports unsupported keywords, unresolvable
+    ``$ref`` and unknown ``type`` names.
+    """
+    problems: List[str] = []
+
+    def walk(base: str, node: Any, path: str) -> None:
+        if isinstance(node, bool):
+            return
+        if not isinstance(node, dict):
+            problems.append(f'{path}: schema is not an object')
+            return
+        for key in node:
+            if key not in ANNOTATION and key not in VALIDATING:
+                problems.append(f'{path}: unsupported keyword {key}')
+        if '$ref' in node:
+            try:
+                store.resolve(base, node['$ref'])
+            except (KeyError, ValueError, TypeError):
+                problems.append(f'{path}: unresolvable $ref {node["$ref"]}')
+        for t in (node['type'] if isinstance(node.get('type'), list) else [node.get('type')]):
+            if t is not None and t not in _TYPES:
+                problems.append(f'{path}: unknown type {t}')
+        for name, sub in node.get('$defs', {}).items():
+            walk(base, sub, f'{path}/$defs/{name}')
+        for name, sub in node.get('properties', {}).items():
+            walk(base, sub, f'{path}/properties/{name}')
+        for key in _SCHEMA_LIST:
+            for i, sub in enumerate(node.get(key, [])):
+                walk(base, sub, f'{path}/{key}[{i}]')
+        for key in _SCHEMA_ONE:
+            if key in node:
+                walk(base, node[key], f'{path}/{key}')
+
+    for uri, doc in store.docs.items():
+        walk(uri, doc, uri)
+    return problems
 
 
 def validate(store: SchemaStore, schema_id: str, instance: Any) -> List[str]:
@@ -119,7 +181,7 @@ def _check(store, base, schema, inst, path, errors) -> None:
             errors.append(f'{path}: too few items')
         if 'maxItems' in schema and len(inst) > schema['maxItems']:
             errors.append(f'{path}: too many items')
-        if schema.get('uniqueItems') and len({json.dumps(i, sort_keys=True) for i in inst}) != len(inst):
+        if schema.get('uniqueItems') and not _unique(inst):
             errors.append(f'{path}: items not unique')
         if 'items' in schema:
             for i, item in enumerate(inst):

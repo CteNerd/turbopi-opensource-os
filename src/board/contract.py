@@ -134,11 +134,11 @@ class ReferenceChecker:
         session = self.sessions.get(req['sid'])
         if session is None or session['ended']:
             raise ProtocolError('E_SESSION', 'unknown or ended session')
-        if req['seq'] <= session['last_seq']:
+        if session['role'] == 'telemetry' and op not in TELEMETRY_OPS:  # step 4, before ordering
+            raise ProtocolError('E_SESSION', 'telemetry-only session')
+        if req['seq'] <= session['last_seq']:  # step 5
             self.replays_logged.append((req['sid'], req['seq']))
             raise ProtocolError('E_REPLAY', 'seq not strictly increasing')
-        if session['role'] == 'telemetry' and op not in TELEMETRY_OPS:
-            raise ProtocolError('E_SESSION', 'telemetry-only session')
         if op in GRANT_OPS:
             self._check_grant(req, now_ms)
         if op == 'set_mode':

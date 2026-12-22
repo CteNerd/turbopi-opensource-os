@@ -14,6 +14,8 @@
 | `events/<name>.json` | `telemetry state_changed lease_lost estop_latched estop_cleared fault_latched fault_cleared session_ended battery_alarm link_restored`. |
 | `vectors/*.json` | Valid and invalid messages, framing cases and stateful sequences. |
 
+Integers follow draft 2020-12: `1`, `1.0` and `1e0` are the same integer value. `hello` and `get_state` share one capability rule (`common.json#/$defs/capability_rules`): mode `SIM` if and only if backend `sim`, and a policy profile only in `SIM` on `sim`.
+
 Every message schema sets `additionalProperties: false`. **Unknown fields are a protocol error (`E_PROTO`), never ignored.**
 
 ## Framing and validation order

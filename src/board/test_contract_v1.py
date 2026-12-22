@@ -6,7 +6,7 @@ import unittest
 
 from board import contract
 from board.contract import ProtocolError, ReferenceChecker, decode_frame, check_request
-from board.schema_check import SchemaStore, UnsupportedKeyword, validate
+from board.schema_check import SchemaStore, UnsupportedKeyword, lint, validate
 
 VECTORS = os.path.join(contract.SCHEMA_ROOT, 'vectors')
 
@@ -45,12 +45,19 @@ class TestSchemaFiles(unittest.TestCase):
             self.assertEqual('arm_epoch' in required, op in ('drive', 'hold', 'head', 'stop'), op)
             self.assertEqual('grant' in required, op in contract.GRANT_OPS, op)
 
-    def test_all_schema_refs_resolve_and_keywords_are_supported(self):
-        # Walk every schema against a trivially wrong instance: forces every $ref and
-        # keyword to be touched or raises UnsupportedKeyword / KeyError.
-        store = contract.store()
-        for uri in store.docs:
-            validate(store, uri, {})
+    def test_all_schema_nodes_refs_and_keywords_are_valid_independent_of_instances(self):
+        self.assertEqual(lint(contract.store()), [])
+
+    def test_lint_reaches_unused_definitions_branches_and_optional_properties(self):
+        for bad in ({'$defs': {'unused': {'patternProperties': {}}}},
+                    {'$defs': {'unused': {'$ref': '#/$defs/missing'}}},
+                    {'properties': {'optional': {'$ref': 'nowhere.json'}}},
+                    {'if': {}, 'then': {'format': 'x'}},
+                    {'if': {}, 'else': {'type': 'strng'}},
+                    {'allOf': [{'items': {'$ref': '#/$defs/missing'}}]}):
+            store = SchemaStore(contract.SCHEMA_ROOT)
+            store.docs = {'x': dict(bad, **{'$id': 'x'})}
+            self.assertTrue(lint(store), bad)
 
     def test_unsupported_keyword_is_never_ignored(self):
         store = SchemaStore(contract.SCHEMA_ROOT)
@@ -64,6 +71,37 @@ class TestSchemaFiles(unittest.TestCase):
                     'E_AUTH'}
         common = contract.store().get(contract.SCHEMA_BASE + 'common.json')
         self.assertEqual(set(common['$defs']['error_code']['enum']), expected)
+
+
+class TestIntegerSemantics(unittest.TestCase):
+    """Draft 2020-12: integers are defined by value (1.0 and 1e0 are integers)."""
+
+    def test_integral_floats_are_integers_everywhere(self):
+        for raw in (b'{"v":1,"sid":"%s","seq":1.0,"op":"get_state"}\n', b'{"v":1,"sid":"%s","seq":1e0,"op":"get_state"}\n',
+                    b'{"v":1.0,"sid":"%s","seq":2,"op":"get_state"}\n'):
+            sid = '0' * 31 + '1'
+            check_request(decode_frame(raw % sid.encode()))
+        checker = ReferenceChecker('b' * 32, iter(['0' * 31 + '1']))
+        sid = checker.handle({'v': 1, 'seq': 1, 'op': 'hello', 'client': 'c', 'proto': [1.0]})['sid']
+        self.assertTrue(checker.handle_raw(b'{"v":1,"sid":"%s","seq":1.0,"op":"get_state"}\n' % sid.encode())['ok'])
+        self.assertEqual(checker.handle_raw(b'{"v":1,"sid":"%s","seq":1e0,"op":"get_state"}\n' % sid.encode())['error'],
+                         'E_REPLAY')
+
+    def test_non_integral_and_bool_are_not_integers(self):
+        sid = '0' * 31 + '1'
+        for bad in (b'1.5', b'true', b'"1"'):
+            with self.assertRaises(ProtocolError):
+                check_request(decode_frame(b'{"v":1,"sid":"%s","seq":%s,"op":"get_state"}\n' % (sid.encode(), bad)))
+
+    def test_numeric_equality_and_uniqueness_by_value(self):
+        store = contract.store()
+        doc = {'$id': 'u', 'type': 'array', 'uniqueItems': True, 'items': {'enum': [1, 2]}}
+        store.docs['u'] = doc
+        self.assertTrue(validate(store, 'u', [1, 1.0]))      # duplicates by value
+        self.assertFalse(validate(store, 'u', [1, 2.0]))
+        self.assertFalse(validate(store, 'u', [1.0]))        # enum matches 1.0
+        self.assertTrue(validate(store, 'u', [True]))        # bool is not 1
+        del store.docs['u']
 
 
 class TestVectors(unittest.TestCase):
@@ -169,6 +207,16 @@ class TestSequenceVectors(unittest.TestCase):
         self.assertEqual(checker.handle(req)['error'], 'E_REPLAY')
         self.assertEqual(checker.replays_logged, [(sid, 1)])
 
+    def test_role_restriction_precedes_replay(self):
+        checker = ReferenceChecker('b' * 32, iter(['0' * 31 + '1', '0' * 31 + '2']))
+        checker.handle({'v': 1, 'seq': 1, 'op': 'hello', 'client': 'c', 'proto': [1]})
+        sid = checker.handle({'v': 1, 'seq': 1, 'op': 'hello', 'client': 'c', 'proto': [1], 'role': 'telemetry'})['sid']
+        self.assertTrue(checker.handle({'v': 1, 'sid': sid, 'seq': 1, 'op': 'get_state'})['ok'])
+        drive = {'v': 1, 'sid': sid, 'seq': 1, 'op': 'drive', 'arm_epoch': 1, 'vx': 0, 'vy': 0, 'wz': 0,
+                 'lease_ms': 100, 'source': 'operator'}
+        self.assertEqual(checker.handle(drive)['error'], 'E_SESSION')
+        self.assertEqual(checker.replays_logged, [])
+
     def test_malformed_frames_never_create_or_advance_sessions(self):
         checker = ReferenceChecker('b' * 32, iter(['0' * 31 + '1']))
         self.assertEqual(checker.handle_raw(b'{"v":1}\n')['error'], 'E_PROTO')
@@ -189,6 +237,22 @@ class TestPolicyProfileIsSimOnly(unittest.TestCase):
                                           'policy_profile': profile})
                     self.assertEqual(got, {'ok': False, 'error': 'E_MODE'})
                     self.assertEqual(checker.policy_profile, 'none')
+
+    def test_hello_and_get_state_agree_on_backend_mode_pairs(self):
+        base_hello = next(v for v in load('responses.json')['vectors'] if v['name'] == 'hello: valid')['message']
+        base_state = next(v for v in load('responses.json')['vectors'] if v['name'] == 'get_state: valid')['message']
+        for backend, mode, profile in itertools.product(('sim', 'vendor-private', 'native'),
+                                                        ('SIM', 'BENCH', 'NORMAL', 'AUTONOMY'),
+                                                        ('none', 'BENCH', 'AUTONOMY')):
+            allowed = (backend == 'sim') == (mode == 'SIM') and (profile == 'none' or (backend == 'sim' and mode == 'SIM'))
+            hello = json.loads(json.dumps(base_hello))
+            hello['result'].update(backend=backend, mode=mode, policy_profile=profile)
+            state = json.loads(json.dumps(base_state))
+            state['result']['snapshot'].update(backend=backend, mode=mode, policy_profile=profile)
+            with self.subTest(backend=backend, mode=mode, profile=profile):
+                h = not validate(contract.store(), contract.schema_id('responses', 'hello'), hello)
+                s = not validate(contract.store(), contract.schema_id('responses', 'get_state'), state)
+                self.assertEqual((h, s), (allowed, allowed))
 
     def test_state_never_reports_a_profile_on_hardware_backends(self):
         vectors = {v['name']: v for v in load('responses.json')['vectors']}
