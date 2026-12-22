@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/responses/get_state.json",
+  "title": "get_state response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "seq",
+    "ok",
+    "result"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "seq": {
+      "$ref": "../common.json#/$defs/seq"
+    },
+    "ok": {
+      "const": true
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "snapshot"
+      ],
+      "properties": {
+        "snapshot": {
+          "$ref": "../common.json#/$defs/snapshot"
+        }
+      }
+    }
+  }
+}

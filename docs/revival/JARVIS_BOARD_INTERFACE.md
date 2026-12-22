@@ -47,7 +47,7 @@ Clients are accepted only after this sequence.
 
 - Newline-delimited JSON, UTF-8, at most 4 KiB per message. Unknown fields are a protocol error (`E_PROTO`), not ignored.
 - Requests: `{"v":1, "sid":"<session id>", "seq":<uint64>, "op":"<name>", ...}`.
-- Responses: `{"v":1, "seq":<same>, "ok":bool, "error"?:{code, message}}`.
+- Responses: `{"v":1, "seq":<same>, "ok":bool, "result"?:{…}, "error"?:{code, message}}`. Machine-readable schemas: `schema/board/v1/` (S1-5); see [BOARD_CONTRACT_V1.md](./BOARD_CONTRACT_V1.md).
 - Events are pushed as `{"v":1, "event":"<name>", "eseq":<uint64>, ...}`.
 
 ### 3.1 Sessions, ordering and replay
@@ -93,10 +93,10 @@ Clients are accepted only after this sequence.
 
 | op | Args | Effect | Allowed in |
 |---|---|---|---|
-| `hello` | `client`, `proto:[1]` | New session; returns `sid`, `board_id`, `hw_rev`, `fw_id?`, `backend`, `mode`, `limits`, `config_hash`, `calibration_hash`, `evidence_ids` | any |
+| `hello` | `client`, `proto:[1]`, `role?` (`control` default, or `telemetry`) | New session; returns `sid`, `board_id`, `hw_rev`, `fw_id?`, `backend`, `mode`, `limits`, `config_hash`, `calibration_hash`, `evidence_ids` | any |
 | `get_state` | — | Snapshot (§6) | any |
 | `subscribe` | `topics`, `hz ≤ 10` | Telemetry push | any |
-| `set_mode` | `mode` | Only while DISARMED. Mode rules per ADR-0012; NORMAL/AUTONOMY need covering evidence (ADR-0005). | DISARMED |
+| `set_mode` | `mode`, `policy_profile?` | Only while DISARMED. A `policy_profile` (`BENCH`/`AUTONOMY`) is valid only with mode SIM on the `sim` backend (P33, §9). Mode rules per ADR-0012; NORMAL/AUTONOMY need covering evidence (ADR-0005). | DISARMED |
 | `arm` | `grant(op=arm)`, `lease_ms` | DISARMED → ARMED if every arm condition (§4.2) holds. **Starts a zero-motion lease** of `lease_ms`. New `arm_epoch`. | DISARMED |
 | `disarm` | — | Zero output. ARMED → DISARMED. In ESTOP or FAULT the latch is **preserved** (no state change; only `clear_estop` or `clear_fault` clears it, §3.2a). In DISARMED: no-op. | any |
 | `estop` | `source` | §3.2 | any |
@@ -228,6 +228,7 @@ battery:
 
 Rules:
 - `provenance: synthetic` is accepted **only** in `SIM`. Hardware backends refuse it.
+- A SIM **policy profile** (P33) emulates a mode's rules only. It uses synthetic calibration, sets no BENCH or AUTONOMY cap, and does not make a `null` actuation value usable. Hardware backends refuse any profile.
 - Every actuation-relevant `null` blocks the modes that need it. No operational default exists in code or in public configuration (R10).
 - **Wheel faults cannot be bypassed.** A wheel listed in `faults` with status `open` makes every command that would drive that channel non-zero fail with `E_CALIB`. No configuration flag can disable this check. It replaces the current runtime's `HAL_MOTOR_BLOCK_ON_DISABLED_CHANNELS=false` behaviour, which allowed motion despite a disabled channel. A fault is closed only by a bench-evidence record.
 - **Conservative motor limits (P25, approved as a requirement).** `jarvis-board` compiles in per-mode **hard ceilings**. Configuration may set lower caps, never higher ones (contradiction, so rejected). Two cautions:
@@ -270,7 +271,7 @@ Rules (R17):
 
 | Backend | Purpose | Allowed modes |
 |---|---|---|
-| `sim` | CI and DEV. Deterministic. Fault injection: link loss, reset, CRC storm, battery profiles, stale or implausible data, replay. | SIM (BENCH/AUTONOMY *policy* emulation for L1 tests: open decision P33) |
+| `sim` | CI and DEV. Deterministic. Fault injection: link loss, reset, CRC storm, battery profiles, stale or implausible data, replay. | SIM only. BENCH/AUTONOMY *policy* emulation for L1 tests is a **policy profile** inside SIM (P33, [BOARD_CONTRACT_V1.md](./BOARD_CONTRACT_V1.md)): never accepted by a hardware backend (`E_MODE`), and never evidence for a real mode. |
 | `vendor-private` | Interim. Loads the privately installed vendor SDK; never distributed (ADR-0008) | BENCH (L2/L3) only |
 | `native` | Our own protocol implementation per ADR-0008 | BENCH; NORMAL/AUTONOMY after the ADR-0005 evidence |
 

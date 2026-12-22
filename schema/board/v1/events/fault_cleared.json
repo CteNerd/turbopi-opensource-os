@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/events/fault_cleared.json",
+  "title": "fault cleared",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "event",
+    "eseq",
+    "codes"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "event": {
+      "const": "fault_cleared"
+    },
+    "eseq": {
+      "$ref": "../common.json#/$defs/eseq"
+    },
+    "codes": {
+      "$ref": "../common.json#/$defs/fault_codes"
+    }
+  }
+}

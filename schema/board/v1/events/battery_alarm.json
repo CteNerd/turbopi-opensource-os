@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/events/battery_alarm.json",
+  "title": "battery alarm (simulation verifies logic only)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "event",
+    "eseq",
+    "state"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "event": {
+      "const": "battery_alarm"
+    },
+    "eseq": {
+      "$ref": "../common.json#/$defs/eseq"
+    },
+    "state": {
+      "enum": [
+        "WARN",
+        "LOW",
+        "CRITICAL",
+        "STALE",
+        "SENSOR_FAULT"
+      ]
+    }
+  }
+}

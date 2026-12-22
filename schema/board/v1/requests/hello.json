@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/requests/hello.json",
+  "title": "hello request (creates a session; carries no sid)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "seq",
+    "op",
+    "client",
+    "proto"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "seq": {
+      "$ref": "../common.json#/$defs/seq"
+    },
+    "op": {
+      "const": "hello"
+    },
+    "client": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+    },
+    "proto": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 255
+      },
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true
+    },
+    "role": {
+      "enum": [
+        "control",
+        "telemetry"
+      ],
+      "$comment": "default control; telemetry sessions never take control and may only get_state, subscribe, estop, disarm"
+    }
+  }
+}

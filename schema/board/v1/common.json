@@ -1,0 +1,447 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/common.json",
+  "title": "jarvis-board v1 shared definitions",
+  "$comment": "Draft 2020-12. Provisional protocol bounds are labelled; none are calibration or safety thresholds. See docs/revival/BOARD_CONTRACT_V1.md.",
+  "$defs": {
+    "version": {
+      "const": 1
+    },
+    "sid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "$comment": "server-generated random 128-bit session id, lowercase hex"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "eseq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "arm_epoch": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "boot_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "$comment": "sha256 hex"
+    },
+    "mode": {
+      "enum": [
+        "SIM",
+        "BENCH",
+        "NORMAL",
+        "AUTONOMY"
+      ]
+    },
+    "policy_profile": {
+      "enum": [
+        "none",
+        "BENCH",
+        "AUTONOMY"
+      ],
+      "$comment": "P33: SIM-only emulation of BENCH/AUTONOMY policy. Never valid with a non-sim backend or a non-SIM mode."
+    },
+    "backend": {
+      "enum": [
+        "sim",
+        "vendor-private",
+        "native"
+      ]
+    },
+    "state": {
+      "enum": [
+        "BOOT",
+        "FAULT",
+        "DISARMED",
+        "ARMED",
+        "ESTOP"
+      ]
+    },
+    "source": {
+      "enum": [
+        "operator",
+        "behavior",
+        "core",
+        "voice"
+      ]
+    },
+    "estop_source": {
+      "enum": [
+        "operator",
+        "key",
+        "api",
+        "core",
+        "voice",
+        "watchdog"
+      ]
+    },
+    "fault_code": {
+      "type": "string",
+      "pattern": "^[A-Z0-9_]{1,32}$"
+    },
+    "fault_codes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/fault_code"
+      },
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true
+    },
+    "error_code": {
+      "enum": [
+        "E_STATE",
+        "E_MODE",
+        "E_LIMIT",
+        "E_LEASE",
+        "E_ESTOP",
+        "E_FAULT",
+        "E_LINK",
+        "E_BATT_LOW",
+        "E_BATT_STALE",
+        "E_BATT_FAULT",
+        "E_CONFIG",
+        "E_CALIB",
+        "E_PROTO",
+        "E_REPLAY",
+        "E_SESSION",
+        "E_AUTH"
+      ]
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/error_code"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 200
+        }
+      }
+    },
+    "lease_ms": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5000,
+      "$comment": "provisional protocol outer bound; the runtime lease_max_ms is configuration and lower"
+    },
+    "unit_interval": {
+      "type": "number",
+      "minimum": -1,
+      "maximum": 1
+    },
+    "mono_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "operator_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+    },
+    "grant_op": {
+      "enum": [
+        "arm",
+        "clear_estop",
+        "clear_fault"
+      ]
+    },
+    "grant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "sid",
+        "mode",
+        "boot_id",
+        "nonce",
+        "operator",
+        "exp_mono_ms",
+        "mac"
+      ],
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/grant_op"
+        },
+        "sid": {
+          "$ref": "#/$defs/sid"
+        },
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "boot_id": {
+          "$ref": "#/$defs/boot_id"
+        },
+        "nonce": {
+          "$ref": "#/$defs/nonce"
+        },
+        "operator": {
+          "$ref": "#/$defs/operator_id"
+        },
+        "exp_mono_ms": {
+          "$ref": "#/$defs/mono_ms"
+        },
+        "mac": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "$comment": "HMAC-SHA256 over the other fields; verified by jarvis-board, not by this schema"
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lease_max_ms",
+        "hold_period_ms"
+      ],
+      "properties": {
+        "lease_max_ms": {
+          "$ref": "#/$defs/lease_ms"
+        },
+        "hold_period_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5000
+        },
+        "duty_cap": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "battery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "mv",
+        "age_ms",
+        "thresholds_provenance"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "UNKNOWN",
+            "OK",
+            "WARN",
+            "LOW",
+            "CRITICAL",
+            "STALE",
+            "SENSOR_FAULT"
+          ]
+        },
+        "mv": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "age_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "thresholds_provenance": {
+          "type": "string",
+          "pattern": "^(synthetic|null|bench-evidence:[A-Za-z0-9_.-]{1,64})$"
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "healthy",
+        "rx_age_ms",
+        "crc_errors"
+      ],
+      "properties": {
+        "healthy": {
+          "type": "boolean"
+        },
+        "rx_age_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "crc_errors": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "policy_profile",
+        "state",
+        "faults",
+        "estop",
+        "lease_ms_left",
+        "arm_epoch",
+        "boot_id",
+        "battery",
+        "link",
+        "duty",
+        "head",
+        "config_hash",
+        "calibration_hash",
+        "backend"
+      ],
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "policy_profile": {
+          "$ref": "#/$defs/policy_profile"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "faults": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fault_code"
+          },
+          "maxItems": 32,
+          "uniqueItems": true
+        },
+        "estop": {
+          "type": "boolean"
+        },
+        "lease_ms_left": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000
+        },
+        "arm_epoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "boot_id": {
+          "$ref": "#/$defs/boot_id"
+        },
+        "battery": {
+          "$ref": "#/$defs/battery"
+        },
+        "link": {
+          "$ref": "#/$defs/link"
+        },
+        "duty": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -1,
+            "maximum": 1
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "head": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pan_deg",
+            "tilt_deg"
+          ],
+          "properties": {
+            "pan_deg": {
+              "type": "number",
+              "minimum": -180,
+              "maximum": 180
+            },
+            "tilt_deg": {
+              "type": "number",
+              "minimum": -180,
+              "maximum": 180
+            }
+          }
+        },
+        "config_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "calibration_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "backend": {
+          "$ref": "#/$defs/backend"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "policy_profile": {
+                "const": "none"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "mode": {
+                "const": "SIM"
+              },
+              "backend": {
+                "const": "sim"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "SIM"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "backend": {
+                "enum": [
+                  "vendor-private",
+                  "native"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

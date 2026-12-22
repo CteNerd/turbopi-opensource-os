@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/responses/ack.json",
+  "title": "acknowledgement for ops with no result payload (subscribe, set_mode, disarm, estop, clear_estop, clear_fault, drive, hold, head, stop, indicator)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "seq",
+    "ok"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "seq": {
+      "$ref": "../common.json#/$defs/seq"
+    },
+    "ok": {
+      "const": true
+    }
+  }
+}

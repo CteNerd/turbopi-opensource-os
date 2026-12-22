@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/events/state_changed.json",
+  "title": "state transition",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "event",
+    "eseq",
+    "from",
+    "to",
+    "reason"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "event": {
+      "const": "state_changed"
+    },
+    "eseq": {
+      "$ref": "../common.json#/$defs/eseq"
+    },
+    "from": {
+      "$ref": "../common.json#/$defs/state"
+    },
+    "to": {
+      "$ref": "../common.json#/$defs/state"
+    },
+    "reason": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]{1,48}$"
+    }
+  }
+}

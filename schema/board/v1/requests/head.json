@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/requests/head.json",
+  "title": "head request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "sid",
+    "seq",
+    "op",
+    "arm_epoch",
+    "pan_deg",
+    "tilt_deg",
+    "duration_ms"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "sid": {
+      "$ref": "../common.json#/$defs/sid"
+    },
+    "seq": {
+      "$ref": "../common.json#/$defs/seq"
+    },
+    "op": {
+      "const": "head"
+    },
+    "arm_epoch": {
+      "$ref": "../common.json#/$defs/arm_epoch"
+    },
+    "pan_deg": {
+      "type": "number",
+      "minimum": -180,
+      "maximum": 180
+    },
+    "tilt_deg": {
+      "type": "number",
+      "minimum": -180,
+      "maximum": 180
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5000
+    }
+  }
+}

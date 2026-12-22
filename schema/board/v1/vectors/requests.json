@@ -1,0 +1,1669 @@
+{
+ "synthetic": true,
+ "vectors": [
+  {
+   "name": "hello: valid",
+   "op": "hello",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "hello",
+    "client": "synthetic-client",
+    "proto": [
+     1
+    ]
+   }
+  },
+  {
+   "name": "hello: unknown field rejected",
+   "op": "hello",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "hello",
+    "client": "synthetic-client",
+    "proto": [
+     1
+    ],
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "hello: wrong protocol version",
+   "op": "hello",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "seq": 1,
+    "op": "hello",
+    "client": "synthetic-client",
+    "proto": [
+     1
+    ]
+   }
+  },
+  {
+   "name": "hello: seq zero",
+   "op": "hello",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 0,
+    "op": "hello",
+    "client": "synthetic-client",
+    "proto": [
+     1
+    ]
+   }
+  },
+  {
+   "name": "get_state: valid",
+   "op": "get_state",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "get_state"
+   }
+  },
+  {
+   "name": "get_state: unknown field rejected",
+   "op": "get_state",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "get_state",
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "get_state: wrong protocol version",
+   "op": "get_state",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "get_state"
+   }
+  },
+  {
+   "name": "get_state: seq zero",
+   "op": "get_state",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "get_state"
+   }
+  },
+  {
+   "name": "get_state: missing sid",
+   "op": "get_state",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "get_state"
+   }
+  },
+  {
+   "name": "get_state: malformed sid",
+   "op": "get_state",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "get_state"
+   }
+  },
+  {
+   "name": "subscribe: valid",
+   "op": "subscribe",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "subscribe",
+    "topics": [
+     "state",
+     "events"
+    ],
+    "hz": 5
+   }
+  },
+  {
+   "name": "subscribe: unknown field rejected",
+   "op": "subscribe",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "subscribe",
+    "topics": [
+     "state",
+     "events"
+    ],
+    "hz": 5,
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "subscribe: wrong protocol version",
+   "op": "subscribe",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "subscribe",
+    "topics": [
+     "state",
+     "events"
+    ],
+    "hz": 5
+   }
+  },
+  {
+   "name": "subscribe: seq zero",
+   "op": "subscribe",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "subscribe",
+    "topics": [
+     "state",
+     "events"
+    ],
+    "hz": 5
+   }
+  },
+  {
+   "name": "subscribe: missing sid",
+   "op": "subscribe",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "subscribe",
+    "topics": [
+     "state",
+     "events"
+    ],
+    "hz": 5
+   }
+  },
+  {
+   "name": "subscribe: malformed sid",
+   "op": "subscribe",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "subscribe",
+    "topics": [
+     "state",
+     "events"
+    ],
+    "hz": 5
+   }
+  },
+  {
+   "name": "set_mode: valid",
+   "op": "set_mode",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "set_mode",
+    "mode": "SIM",
+    "policy_profile": "BENCH"
+   }
+  },
+  {
+   "name": "set_mode: unknown field rejected",
+   "op": "set_mode",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "set_mode",
+    "mode": "SIM",
+    "policy_profile": "BENCH",
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "set_mode: wrong protocol version",
+   "op": "set_mode",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "set_mode",
+    "mode": "SIM",
+    "policy_profile": "BENCH"
+   }
+  },
+  {
+   "name": "set_mode: seq zero",
+   "op": "set_mode",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "set_mode",
+    "mode": "SIM",
+    "policy_profile": "BENCH"
+   }
+  },
+  {
+   "name": "set_mode: missing sid",
+   "op": "set_mode",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "set_mode",
+    "mode": "SIM",
+    "policy_profile": "BENCH"
+   }
+  },
+  {
+   "name": "set_mode: malformed sid",
+   "op": "set_mode",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "set_mode",
+    "mode": "SIM",
+    "policy_profile": "BENCH"
+   }
+  },
+  {
+   "name": "arm: valid",
+   "op": "arm",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "arm",
+    "grant": {
+     "op": "arm",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "lease_ms": 500
+   }
+  },
+  {
+   "name": "arm: unknown field rejected",
+   "op": "arm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "arm",
+    "grant": {
+     "op": "arm",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "lease_ms": 500,
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "arm: wrong protocol version",
+   "op": "arm",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "arm",
+    "grant": {
+     "op": "arm",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "lease_ms": 500
+   }
+  },
+  {
+   "name": "arm: seq zero",
+   "op": "arm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "arm",
+    "grant": {
+     "op": "arm",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "lease_ms": 500
+   }
+  },
+  {
+   "name": "arm: missing sid",
+   "op": "arm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "arm",
+    "grant": {
+     "op": "arm",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "lease_ms": 500
+   }
+  },
+  {
+   "name": "arm: malformed sid",
+   "op": "arm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "arm",
+    "grant": {
+     "op": "arm",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "lease_ms": 500
+   }
+  },
+  {
+   "name": "disarm: valid",
+   "op": "disarm",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "disarm"
+   }
+  },
+  {
+   "name": "disarm: unknown field rejected",
+   "op": "disarm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "disarm",
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "disarm: wrong protocol version",
+   "op": "disarm",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "disarm"
+   }
+  },
+  {
+   "name": "disarm: seq zero",
+   "op": "disarm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "disarm"
+   }
+  },
+  {
+   "name": "disarm: missing sid",
+   "op": "disarm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "disarm"
+   }
+  },
+  {
+   "name": "disarm: malformed sid",
+   "op": "disarm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "disarm"
+   }
+  },
+  {
+   "name": "estop: valid",
+   "op": "estop",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "estop",
+    "source": "operator"
+   }
+  },
+  {
+   "name": "estop: unknown field rejected",
+   "op": "estop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "estop",
+    "source": "operator",
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "estop: wrong protocol version",
+   "op": "estop",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "estop",
+    "source": "operator"
+   }
+  },
+  {
+   "name": "estop: seq zero",
+   "op": "estop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "estop",
+    "source": "operator"
+   }
+  },
+  {
+   "name": "estop: missing sid",
+   "op": "estop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "estop",
+    "source": "operator"
+   }
+  },
+  {
+   "name": "estop: malformed sid",
+   "op": "estop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "estop",
+    "source": "operator"
+   }
+  },
+  {
+   "name": "clear_estop: valid",
+   "op": "clear_estop",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "clear_estop",
+    "grant": {
+     "op": "clear_estop",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   }
+  },
+  {
+   "name": "clear_estop: unknown field rejected",
+   "op": "clear_estop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "clear_estop",
+    "grant": {
+     "op": "clear_estop",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "clear_estop: wrong protocol version",
+   "op": "clear_estop",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "clear_estop",
+    "grant": {
+     "op": "clear_estop",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   }
+  },
+  {
+   "name": "clear_estop: seq zero",
+   "op": "clear_estop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "clear_estop",
+    "grant": {
+     "op": "clear_estop",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   }
+  },
+  {
+   "name": "clear_estop: missing sid",
+   "op": "clear_estop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "clear_estop",
+    "grant": {
+     "op": "clear_estop",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   }
+  },
+  {
+   "name": "clear_estop: malformed sid",
+   "op": "clear_estop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "clear_estop",
+    "grant": {
+     "op": "clear_estop",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   }
+  },
+  {
+   "name": "clear_fault: valid",
+   "op": "clear_fault",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "clear_fault",
+    "grant": {
+     "op": "clear_fault",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "codes": [
+     "BATTERY_CRITICAL"
+    ]
+   }
+  },
+  {
+   "name": "clear_fault: unknown field rejected",
+   "op": "clear_fault",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "clear_fault",
+    "grant": {
+     "op": "clear_fault",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "codes": [
+     "BATTERY_CRITICAL"
+    ],
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "clear_fault: wrong protocol version",
+   "op": "clear_fault",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "clear_fault",
+    "grant": {
+     "op": "clear_fault",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "codes": [
+     "BATTERY_CRITICAL"
+    ]
+   }
+  },
+  {
+   "name": "clear_fault: seq zero",
+   "op": "clear_fault",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "clear_fault",
+    "grant": {
+     "op": "clear_fault",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "codes": [
+     "BATTERY_CRITICAL"
+    ]
+   }
+  },
+  {
+   "name": "clear_fault: missing sid",
+   "op": "clear_fault",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "clear_fault",
+    "grant": {
+     "op": "clear_fault",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "codes": [
+     "BATTERY_CRITICAL"
+    ]
+   }
+  },
+  {
+   "name": "clear_fault: malformed sid",
+   "op": "clear_fault",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "clear_fault",
+    "grant": {
+     "op": "clear_fault",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "codes": [
+     "BATTERY_CRITICAL"
+    ]
+   }
+  },
+  {
+   "name": "drive: valid",
+   "op": "drive",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "drive",
+    "arm_epoch": 1,
+    "vx": 0.5,
+    "vy": 0,
+    "wz": -0.25,
+    "lease_ms": 300,
+    "source": "operator"
+   }
+  },
+  {
+   "name": "drive: unknown field rejected",
+   "op": "drive",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "drive",
+    "arm_epoch": 1,
+    "vx": 0.5,
+    "vy": 0,
+    "wz": -0.25,
+    "lease_ms": 300,
+    "source": "operator",
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "drive: wrong protocol version",
+   "op": "drive",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "drive",
+    "arm_epoch": 1,
+    "vx": 0.5,
+    "vy": 0,
+    "wz": -0.25,
+    "lease_ms": 300,
+    "source": "operator"
+   }
+  },
+  {
+   "name": "drive: seq zero",
+   "op": "drive",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "drive",
+    "arm_epoch": 1,
+    "vx": 0.5,
+    "vy": 0,
+    "wz": -0.25,
+    "lease_ms": 300,
+    "source": "operator"
+   }
+  },
+  {
+   "name": "drive: missing sid",
+   "op": "drive",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "drive",
+    "arm_epoch": 1,
+    "vx": 0.5,
+    "vy": 0,
+    "wz": -0.25,
+    "lease_ms": 300,
+    "source": "operator"
+   }
+  },
+  {
+   "name": "drive: malformed sid",
+   "op": "drive",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "drive",
+    "arm_epoch": 1,
+    "vx": 0.5,
+    "vy": 0,
+    "wz": -0.25,
+    "lease_ms": 300,
+    "source": "operator"
+   }
+  },
+  {
+   "name": "hold: valid",
+   "op": "hold",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "hold",
+    "arm_epoch": 1,
+    "lease_ms": 300
+   }
+  },
+  {
+   "name": "hold: unknown field rejected",
+   "op": "hold",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "hold",
+    "arm_epoch": 1,
+    "lease_ms": 300,
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "hold: wrong protocol version",
+   "op": "hold",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "hold",
+    "arm_epoch": 1,
+    "lease_ms": 300
+   }
+  },
+  {
+   "name": "hold: seq zero",
+   "op": "hold",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "hold",
+    "arm_epoch": 1,
+    "lease_ms": 300
+   }
+  },
+  {
+   "name": "hold: missing sid",
+   "op": "hold",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "hold",
+    "arm_epoch": 1,
+    "lease_ms": 300
+   }
+  },
+  {
+   "name": "hold: malformed sid",
+   "op": "hold",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "hold",
+    "arm_epoch": 1,
+    "lease_ms": 300
+   }
+  },
+  {
+   "name": "head: valid",
+   "op": "head",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "head",
+    "arm_epoch": 1,
+    "pan_deg": 10,
+    "tilt_deg": -5,
+    "duration_ms": 200
+   }
+  },
+  {
+   "name": "head: unknown field rejected",
+   "op": "head",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "head",
+    "arm_epoch": 1,
+    "pan_deg": 10,
+    "tilt_deg": -5,
+    "duration_ms": 200,
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "head: wrong protocol version",
+   "op": "head",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "head",
+    "arm_epoch": 1,
+    "pan_deg": 10,
+    "tilt_deg": -5,
+    "duration_ms": 200
+   }
+  },
+  {
+   "name": "head: seq zero",
+   "op": "head",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "head",
+    "arm_epoch": 1,
+    "pan_deg": 10,
+    "tilt_deg": -5,
+    "duration_ms": 200
+   }
+  },
+  {
+   "name": "head: missing sid",
+   "op": "head",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "head",
+    "arm_epoch": 1,
+    "pan_deg": 10,
+    "tilt_deg": -5,
+    "duration_ms": 200
+   }
+  },
+  {
+   "name": "head: malformed sid",
+   "op": "head",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "head",
+    "arm_epoch": 1,
+    "pan_deg": 10,
+    "tilt_deg": -5,
+    "duration_ms": 200
+   }
+  },
+  {
+   "name": "stop: valid",
+   "op": "stop",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "stop",
+    "arm_epoch": 1
+   }
+  },
+  {
+   "name": "stop: unknown field rejected",
+   "op": "stop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "stop",
+    "arm_epoch": 1,
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "stop: wrong protocol version",
+   "op": "stop",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "stop",
+    "arm_epoch": 1
+   }
+  },
+  {
+   "name": "stop: seq zero",
+   "op": "stop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "stop",
+    "arm_epoch": 1
+   }
+  },
+  {
+   "name": "stop: missing sid",
+   "op": "stop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "stop",
+    "arm_epoch": 1
+   }
+  },
+  {
+   "name": "stop: malformed sid",
+   "op": "stop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "stop",
+    "arm_epoch": 1
+   }
+  },
+  {
+   "name": "indicator: valid",
+   "op": "indicator",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "indicator",
+    "pattern": "ready_blink"
+   }
+  },
+  {
+   "name": "indicator: unknown field rejected",
+   "op": "indicator",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "indicator",
+    "pattern": "ready_blink",
+    "extra_field": 1
+   }
+  },
+  {
+   "name": "indicator: wrong protocol version",
+   "op": "indicator",
+   "valid": false,
+   "message": {
+    "v": 2,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "indicator",
+    "pattern": "ready_blink"
+   }
+  },
+  {
+   "name": "indicator: seq zero",
+   "op": "indicator",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 0,
+    "op": "indicator",
+    "pattern": "ready_blink"
+   }
+  },
+  {
+   "name": "indicator: missing sid",
+   "op": "indicator",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "indicator",
+    "pattern": "ready_blink"
+   }
+  },
+  {
+   "name": "indicator: malformed sid",
+   "op": "indicator",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "not-a-sid",
+    "seq": 1,
+    "op": "indicator",
+    "pattern": "ready_blink"
+   }
+  },
+  {
+   "name": "hello: empty proto",
+   "op": "hello",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "hello",
+    "client": "synthetic-client",
+    "proto": []
+   }
+  },
+  {
+   "name": "hello: bad role",
+   "op": "hello",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "op": "hello",
+    "client": "synthetic-client",
+    "proto": [
+     1
+    ],
+    "role": "root"
+   }
+  },
+  {
+   "name": "subscribe: hz above 10",
+   "op": "subscribe",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "subscribe",
+    "topics": [
+     "state",
+     "events"
+    ],
+    "hz": 11
+   }
+  },
+  {
+   "name": "subscribe: empty topics",
+   "op": "subscribe",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "subscribe",
+    "topics": [],
+    "hz": 5
+   }
+  },
+  {
+   "name": "set_mode: bad mode",
+   "op": "set_mode",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "set_mode",
+    "mode": "TURBO",
+    "policy_profile": "BENCH"
+   }
+  },
+  {
+   "name": "arm: grant missing mac",
+   "op": "arm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "arm",
+    "grant": {
+     "op": "arm",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000
+    },
+    "lease_ms": 500
+   }
+  },
+  {
+   "name": "arm: grant unknown field",
+   "op": "arm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "arm",
+    "grant": {
+     "op": "arm",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000",
+     "extra": 1
+    },
+    "lease_ms": 500
+   }
+  },
+  {
+   "name": "arm: grant op not a grant op",
+   "op": "arm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "arm",
+    "grant": {
+     "op": "drive",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "lease_ms": 500
+   }
+  },
+  {
+   "name": "arm: lease_ms zero",
+   "op": "arm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "arm",
+    "grant": {
+     "op": "arm",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "lease_ms": 0
+   }
+  },
+  {
+   "name": "arm: lease_ms above protocol bound",
+   "op": "arm",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "arm",
+    "grant": {
+     "op": "arm",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "lease_ms": 5001
+   }
+  },
+  {
+   "name": "estop: bad source",
+   "op": "estop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "estop",
+    "source": "anyone"
+   }
+  },
+  {
+   "name": "clear_fault: empty codes",
+   "op": "clear_fault",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "clear_fault",
+    "grant": {
+     "op": "clear_fault",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "codes": []
+   }
+  },
+  {
+   "name": "clear_fault: lowercase code",
+   "op": "clear_fault",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "clear_fault",
+    "grant": {
+     "op": "clear_fault",
+     "sid": "00000000000000000000000000000001",
+     "mode": "SIM",
+     "boot_id": "b0000000000000000000000000000001",
+     "nonce": "000000000000000000000000000000a1",
+     "operator": "synthetic-operator",
+     "exp_mono_ms": 5000,
+     "mac": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "codes": [
+     "battery"
+    ]
+   }
+  },
+  {
+   "name": "drive: vx above 1",
+   "op": "drive",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "drive",
+    "arm_epoch": 1,
+    "vx": 1.5,
+    "vy": 0,
+    "wz": -0.25,
+    "lease_ms": 300,
+    "source": "operator"
+   }
+  },
+  {
+   "name": "drive: vx as string",
+   "op": "drive",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "drive",
+    "arm_epoch": 1,
+    "vx": "0.5",
+    "vy": 0,
+    "wz": -0.25,
+    "lease_ms": 300,
+    "source": "operator"
+   }
+  },
+  {
+   "name": "drive: vx boolean",
+   "op": "drive",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "drive",
+    "arm_epoch": 1,
+    "vx": true,
+    "vy": 0,
+    "wz": -0.25,
+    "lease_ms": 300,
+    "source": "operator"
+   }
+  },
+  {
+   "name": "drive: missing arm_epoch",
+   "op": "drive",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "drive",
+    "vx": 0.5,
+    "vy": 0,
+    "wz": -0.25,
+    "lease_ms": 300,
+    "source": "operator"
+   }
+  },
+  {
+   "name": "drive: missing source",
+   "op": "drive",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "drive",
+    "arm_epoch": 1,
+    "vx": 0.5,
+    "vy": 0,
+    "wz": -0.25,
+    "lease_ms": 300
+   }
+  },
+  {
+   "name": "drive: bad source",
+   "op": "drive",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "drive",
+    "arm_epoch": 1,
+    "vx": 0.5,
+    "vy": 0,
+    "wz": -0.25,
+    "lease_ms": 300,
+    "source": "robot"
+   }
+  },
+  {
+   "name": "hold: missing arm_epoch",
+   "op": "hold",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "hold",
+    "lease_ms": 300
+   }
+  },
+  {
+   "name": "head: pan out of sanity range",
+   "op": "head",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "head",
+    "arm_epoch": 1,
+    "pan_deg": 400,
+    "tilt_deg": -5,
+    "duration_ms": 200
+   }
+  },
+  {
+   "name": "head: negative duration",
+   "op": "head",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "head",
+    "arm_epoch": 1,
+    "pan_deg": 10,
+    "tilt_deg": -5,
+    "duration_ms": -1
+   }
+  },
+  {
+   "name": "stop: missing arm_epoch",
+   "op": "stop",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "stop"
+   }
+  },
+  {
+   "name": "indicator: uppercase pattern",
+   "op": "indicator",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "indicator",
+    "pattern": "READY"
+   }
+  },
+  {
+   "name": "unknown op",
+   "op": null,
+   "valid": false,
+   "message": {
+    "v": 1,
+    "sid": "00000000000000000000000000000001",
+    "seq": 1,
+    "op": "format_disk"
+   }
+  }
+ ]
+}

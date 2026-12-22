@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/events/session_ended.json",
+  "title": "session ended",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "event",
+    "eseq",
+    "sid",
+    "reason"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "event": {
+      "const": "session_ended"
+    },
+    "eseq": {
+      "$ref": "../common.json#/$defs/eseq"
+    },
+    "sid": {
+      "$ref": "../common.json#/$defs/sid"
+    },
+    "reason": {
+      "enum": [
+        "takeover",
+        "closed",
+        "hello",
+        "link"
+      ]
+    }
+  }
+}

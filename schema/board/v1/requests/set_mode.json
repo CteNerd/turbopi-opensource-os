@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.invalid/schema/board/v1/requests/set_mode.json",
+  "title": "set_mode request (only while DISARMED)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "sid",
+    "seq",
+    "op",
+    "mode"
+  ],
+  "properties": {
+    "v": {
+      "$ref": "../common.json#/$defs/version"
+    },
+    "sid": {
+      "$ref": "../common.json#/$defs/sid"
+    },
+    "seq": {
+      "$ref": "../common.json#/$defs/seq"
+    },
+    "op": {
+      "const": "set_mode"
+    },
+    "mode": {
+      "$ref": "../common.json#/$defs/mode"
+    },
+    "policy_profile": {
+      "$ref": "../common.json#/$defs/policy_profile"
+    }
+  }
+}
