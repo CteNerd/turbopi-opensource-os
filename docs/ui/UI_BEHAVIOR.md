@@ -30,7 +30,7 @@
 - UI polls GET /control/follow/state to display follow enabled/lost-target state
 - Joystick uses WebSocket control channel (/ws/control)
 - Joystick release sends stop command
-- WebSocket disconnect or heartbeat timeout must stop motion immediately
+- WebSocket disconnect or heartbeat timeout must stop motion immediately; a control WebSocket disconnect or takeover also disarms (S1-4), so after reconnecting the operator must arm again
 - UI polls control state to display Armed, E-Stop latched, and deadman status
 - `UI_DRIVE_INVERT_STEERING=true` flips joystick steering in the UI for kits with mirrored left/right turning behavior
 

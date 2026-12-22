@@ -7,6 +7,7 @@ name: CI / Release
 #   bin/api          (shell launcher, chmod +x)
 #   bin/ui           (shell launcher, chmod +x)
 #   bin/updater      (shell launcher, chmod +x)
+#   bin/wake-word    (shell launcher, chmod +x)
 #   src/api/
 #   src/ui/
 #   src/updater/
@@ -125,11 +126,15 @@ jobs:
           printf '#!/bin/sh\ncd "$(dirname "$0")/.." || exit 1\nexec python3 src/updater/main.py "$@"\n' \
             > "$STAGING/bin/updater"
 
-          chmod +x "$STAGING/bin/api" "$STAGING/bin/ui" "$STAGING/bin/updater"
+          # S1-4 regression: turbopi-wake-word.service runs bin/wake-word.
+          printf '#!/bin/sh\ncd "$(dirname "$0")/.." || exit 1\nexec python3 src/voice/main.py "$@"\n' \
+            > "$STAGING/bin/wake-word"
+
+          chmod +x "$STAGING/bin/api" "$STAGING/bin/ui" "$STAGING/bin/updater" "$STAGING/bin/wake-word"
 
           # Include systemd units so updater can apply runtime service unit fixes
           # during release updates without requiring a separate installer run.
-          for unit in turbopi-api.service turbopi-ui.service turbopi-updater.service; do
+          for unit in turbopi-api.service turbopi-ui.service turbopi-updater.service turbopi-wake-word.service; do
             cp "system/systemd/$unit" "$STAGING/systemd/$unit"
           done
 
@@ -146,10 +151,11 @@ jobs:
       - name: Verify tarball structure
         run: |
           # Smoke-check that the required directories and executables are present.
-          tar -tzf "turbopi-$VERSION.tar.gz" | grep -E '^./bin/(api|ui|updater)$' | sort
-          for required in ./bin/api ./bin/ui ./bin/updater \
-                          ./src/api/main.py ./src/ui/main.py ./src/updater/main.py \
-                          ./systemd/turbopi-api.service ./systemd/turbopi-ui.service ./systemd/turbopi-updater.service; do
+          tar -tzf "turbopi-$VERSION.tar.gz" | grep -E '^./bin/(api|ui|updater|wake-word)$' | sort
+          for required in ./bin/api ./bin/ui ./bin/updater ./bin/wake-word \
+                          ./src/api/main.py ./src/ui/main.py ./src/updater/main.py ./src/voice/main.py \
+                          ./systemd/turbopi-api.service ./systemd/turbopi-ui.service ./systemd/turbopi-updater.service \
+                          ./systemd/turbopi-wake-word.service; do
             if ! tar -tzf "turbopi-$VERSION.tar.gz" | grep -qF "$required"; then
               echo "ERROR: missing $required in release tarball" >&2
               exit 1

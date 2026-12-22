@@ -1,7 +1,19 @@
 #!/usr/bin/env python3
-"""Safety-aware control arbiter for manual teleoperation."""
+"""Safety-aware control arbiter for manual teleoperation.
 
+Concurrency model (S1-4, ADR-0003 amendment; see CONCURRENCY.md):
+- One re-entrant lock guards all arbiter state. Every public entry point runs as
+  a single critical section, including its battery poll and every HAL output, so
+  HTTP request threads, the WebSocket loop and the safety timer are serialized.
+- Precedence: ESTOP > FAULT (latched battery fault) > DISARMED > ARMED.
+- ``arm_epoch`` advances on every arm and on every transition out of ARMED.
+  Commands tagged with an older epoch are rejected (E_SESSION), so queued or
+  delayed commands can never resume motion after a disarm, E-stop or re-arm.
+"""
+
+import functools
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
@@ -14,6 +26,17 @@ from hal.motor import MotorSafetyError, VelocityCommand, create_motor_hal_from_e
 
 
 logger = logging.getLogger(__name__)
+
+
+def _locked(method):
+    """Run an arbiter method as one critical section under the arbiter lock."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
@@ -47,6 +70,8 @@ class ControlState:
     head_backend: str
     battery: Optional[Dict[str, object]] = None
     battery_alarm: bool = False
+    control_state: str = 'DISARMED'
+    arm_epoch: int = 0
 
     def to_dict(self) -> Dict[str, object]:
         """Serialize to JSON-friendly dictionary."""
@@ -73,6 +98,8 @@ class ControlState:
             'head_backend': self.head_backend,
             'battery': self.battery,
             'battery_alarm': self.battery_alarm,
+            'control_state': self.control_state,
+            'arm_epoch': self.arm_epoch,
         }
 
 
@@ -80,7 +107,16 @@ class ControlArbiter:
     """Arbiter that enforces safety before forwarding commands to motor HAL."""
 
     def __init__(self, motor_hal=None, head_hal=None, config=None, battery_monitor=None, battery_source=None,
-                 config_guard=None):
+                 on_event=None, config_guard=None):
+        self._lock = threading.RLock()
+        self.arm_epoch = 0
+        # Terminal latch set by shutdown(): rejects every arm and motion command afterwards.
+        self._shutdown = False
+        # Optional observer, called *inside* the critical section at safety transitions
+        # (estop, estop_clear, battery_latched, battery_clear, shutdown). It adds no
+        # synchronization of its own, so tests observe the production locking only.
+        self._on_event = on_event
+        self._battery_latch_seen = False
         # Optional callable returning a reason to refuse arming for configuration
         # reasons (CR-03: reload failed, or a restart-required change is pending).
         # Only arm consults it; STOP, E-STOP and disarm never depend on configuration.
@@ -135,6 +171,10 @@ class ControlArbiter:
         self._apply_battery_policy()
 
     def _apply_battery_policy(self) -> None:
+        latched = self.battery.latched is not None
+        if latched and not self._battery_latch_seen:
+            self._emit('battery_latched')
+        self._battery_latch_seen = latched
         armed = self.motor_hal.get_state().armed
         action = self.battery.required_action(armed)
         self.battery_alarm = action == BatteryAction.ALARM
@@ -147,6 +187,43 @@ class ControlArbiter:
             self.battery_events.append(('battery_low_disarm', self.battery.state.value))
             logger.warning('Battery LOW while armed: zero output, DISARMED')
 
+    def _emit(self, *event) -> None:
+        if self._on_event is not None:
+            self._on_event(*event)
+
+    def _shutdown_blocked(self) -> Dict[str, object]:
+        return {'status': 'blocked', 'code': 'E_SHUTDOWN', 'message': 'control is shut down'}
+
+    def _control_state(self) -> str:
+        """SHUTDOWN (terminal) > ESTOP > FAULT > DISARMED > ARMED (interface 3.2a)."""
+        if self._shutdown:
+            return 'SHUTDOWN'
+        if self.estop_latched:
+            return 'ESTOP'
+        if self.battery.latched is not None:
+            return 'FAULT'
+        return 'ARMED' if self.motor_hal.get_state().armed else 'DISARMED'
+
+    def current_epoch(self) -> int:
+        """The epoch a command must carry to be applied (read without the lock)."""
+        return self.arm_epoch
+
+    def _leave_armed(self) -> None:
+        """Every transition out of ARMED advances the epoch, fencing older commands."""
+        self.arm_epoch += 1
+
+    def _stale(self, epoch: Optional[int]) -> Optional[Dict[str, object]]:
+        if epoch is not None and epoch != self.arm_epoch:
+            return {'status': 'blocked', 'code': 'E_SESSION',
+                    'message': f'stale command (epoch {epoch}, current {self.arm_epoch})'}
+        return None
+
+    def _hal_failure(self, exc: Exception) -> Dict[str, object]:
+        """A HAL error mid-command leaves no previous output running: zero and disarm."""
+        logger.error('Motor HAL error, zeroing and disarming: %s', exc)
+        self._zero_and_disarm()
+        return {'status': 'error', 'message': str(exc), 'action': 'zeroed_and_disarmed'}
+
     def _zero_and_disarm(self) -> None:
         try:
             self.motor_hal.stop()
@@ -154,12 +231,35 @@ class ControlArbiter:
             logger.error('Motor stop failed: %s', exc)
         self.disarm()
 
+    @_locked
     def clear_battery_fault(self) -> Dict[str, object]:
-        """Operator clear of a latched battery fault (needs the dwell to have elapsed)."""
+        """Operator clear of a latched battery fault (needs the dwell to have elapsed).
+
+        Rejected while E-stop is latched: ESTOP outranks FAULT (interface 3.2a)."""
+        if self.estop_latched:
+            return {'status': 'blocked', 'code': 'E_ESTOP', 'message': 'clear E-Stop first'}
         self._poll_battery()
+        was_latched = self.battery.latched is not None
         ok, reason = self.battery.clear_fault()
+        if ok:
+            self._battery_latch_seen = self.battery.latched is not None
+            if was_latched and not self._battery_latch_seen:  # a no-op clear is not a recovery
+                self._emit('battery_clear')
         return {'status': 'cleared' if ok else 'blocked', 'message': reason}
 
+    @_locked
+    def shutdown(self) -> Dict[str, object]:
+        """Terminal stop for process exit: latch SHUTDOWN, then zero output and disarm.
+
+        The latch is set first, inside the same critical section, so no arm or motion
+        command from another thread can restore output afterwards (PR #103 review)."""
+        self._shutdown = True
+        self._emit('shutdown')
+        self.autonomy_command = None
+        self._zero_and_disarm()
+        return {'status': 'shutdown'}
+
+    @_locked
     def get_state(self) -> ControlState:
         """Return current control state for API/UI status updates."""
         self._poll_battery()
@@ -195,10 +295,15 @@ class ControlArbiter:
             head_backend=self.head_hal.backend_name(),
             battery=self.battery.snapshot(),
             battery_alarm=self.battery_alarm,
+            control_state=self._control_state(),
+            arm_epoch=self.arm_epoch,
         )
 
+    @_locked
     def arm(self) -> Dict[str, object]:
         """Arm control path unless E-Stop is latched."""
+        if self._shutdown:
+            return self._shutdown_blocked()
         if self.estop_latched:
             return {'status': 'blocked', 'message': 'Cannot arm while E-Stop is latched'}
         reason = self._config_guard() if self._config_guard is not None else None
@@ -209,14 +314,34 @@ class ControlArbiter:
         if not permitted:
             return {'status': 'blocked', 'message': f'Cannot arm: {reason}'}
 
+        # Every epoch starts from zero output: a repeated arm while moving must not
+        # leave the previous epoch's output running (its commands are now stale).
+        # The HAL logs and swallows a failed zero write, so check its flag too: never
+        # start an epoch while the previous output may still be applied (PR #103 review).
+        try:
+            self.motor_hal.stop()
+            stop_failed = getattr(self.motor_hal, 'last_stop_failed', False)
+        except MotorSafetyError as exc:
+            logger.error('Motor stop before arm failed: %s', exc)
+            stop_failed = True
+        if stop_failed:
+            self._zero_and_disarm()
+            return {'status': 'error', 'code': 'E_HAL',
+                    'message': 'Cannot arm: zero output could not be confirmed; disarmed'}
+        self.last_linear = 0.0
+        self.last_angular = 0.0
+        self.autonomy_command = None
         self.motor_hal.arm()
+        self.arm_epoch += 1
         self.deadman_triggered = False
         self.last_heartbeat = time.monotonic()
         self.last_manual_input = 0.0
-        return {'status': 'armed'}
+        return {'status': 'armed', 'arm_epoch': self.arm_epoch}
 
+    @_locked
     def disarm(self) -> Dict[str, object]:
         """Disarm control path and stop all motion."""
+        was_armed = self.motor_hal.get_state().armed
         try:
             self.motor_hal.disarm()
         except MotorSafetyError as exc:
@@ -224,11 +349,16 @@ class ControlArbiter:
         self.last_linear = 0.0
         self.last_angular = 0.0
         self.autonomy_command = None
+        if was_armed:
+            self._leave_armed()
         return {'status': 'disarmed'}
 
+    @_locked
     def engage_estop(self) -> Dict[str, object]:
         """Latch E-Stop and force immediate stop/disarm."""
         self.estop_latched = True
+        self._emit('estop')
+        self._leave_armed()
         try:
             self.motor_hal.disarm()
         except MotorSafetyError as exc:
@@ -238,12 +368,17 @@ class ControlArbiter:
         self.autonomy_command = None
         return {'status': 'estop_engaged'}
 
+    @_locked
     def clear_estop(self) -> Dict[str, object]:
-        """Clear E-Stop latch, keeping motors disarmed until explicit arm."""
+        """Clear E-Stop latch, keeping motors disarmed until explicit arm.
+
+        If a battery fault is still latched the state becomes FAULT, not DISARMED."""
         self.estop_latched = False
         self.deadman_triggered = False
-        return {'status': 'estop_cleared'}
+        self._emit('estop_clear')
+        return {'status': 'estop_cleared', 'control_state': self._control_state()}
 
+    @_locked
     def heartbeat(self) -> None:
         """Record liveness signal from active control client."""
         self.last_heartbeat = time.monotonic()
@@ -251,14 +386,23 @@ class ControlArbiter:
         if self.deadman_triggered:
             self.deadman_triggered = False
 
-    def apply_drive(self, linear_mps: float, angular_rps: float) -> Dict[str, object]:
-        """Validate and route manual drive command through motor HAL."""
+    @_locked
+    def apply_drive(self, linear_mps: float, angular_rps: float, epoch: Optional[int] = None) -> Dict[str, object]:
+        """Validate and route manual drive command through motor HAL.
+
+        ``epoch`` is the arm epoch the command was issued under (tagged on receipt);
+        a command from an earlier epoch is rejected with E_SESSION."""
+        if self._shutdown:
+            return self._shutdown_blocked()
         self._poll_battery()
         self._enforce_deadman()
         if self.estop_latched:
             return {'status': 'blocked', 'message': 'E-Stop is latched'}
         if not self.motor_hal.get_state().armed:
             return {'status': 'ignored', 'message': 'Robot is disarmed'}
+        stale = self._stale(epoch)
+        if stale is not None:
+            return stale
 
         linear = _clamp(linear_mps, -self.max_linear_speed, self.max_linear_speed)
         angular = _clamp(angular_rps, -self.max_angular_speed, self.max_angular_speed)
@@ -266,7 +410,7 @@ class ControlArbiter:
         try:
             self.motor_hal.set_velocity(VelocityCommand(linear_mps=linear, angular_rps=angular))
         except MotorSafetyError as exc:
-            return {'status': 'error', 'message': str(exc)}
+            return self._hal_failure(exc)
 
         self.last_linear = linear
         self.last_angular = angular
@@ -278,8 +422,11 @@ class ControlArbiter:
             'mode': 'manual',
         }
 
+    @_locked
     def apply_autonomy(self, command: BehaviorCommand) -> Dict[str, object]:
         """Apply autonomous behavior command unless manual control has priority."""
+        if self._shutdown:
+            return self._shutdown_blocked()
         self._poll_battery()
         self._enforce_deadman()
         self.heartbeat()
@@ -295,7 +442,7 @@ class ControlArbiter:
         try:
             self.motor_hal.set_velocity(VelocityCommand(linear_mps=linear, angular_rps=angular))
         except MotorSafetyError as exc:
-            return {'status': 'error', 'message': str(exc)}
+            return self._hal_failure(exc)
 
         self.autonomy_command = BehaviorCommand(
             behavior=command.behavior,
@@ -312,8 +459,11 @@ class ControlArbiter:
             'angular_rps': angular,
         }
 
+    @_locked
     def apply_head(self, pan_deg: float, tilt_deg: float) -> Dict[str, object]:
         """Apply safe camera head pan/tilt command."""
+        if self._shutdown:
+            return self._shutdown_blocked()
         if self.estop_latched:
             return {'status': 'blocked', 'message': 'E-Stop is latched'}
 
@@ -328,8 +478,11 @@ class ControlArbiter:
             'tilt_deg': position.tilt_deg,
         }
 
+    @_locked
     def center_head(self) -> Dict[str, object]:
         """Center camera head to configured neutral position."""
+        if self._shutdown:
+            return self._shutdown_blocked()
         if self.estop_latched:
             return {'status': 'blocked', 'message': 'E-Stop is latched'}
 
@@ -344,6 +497,7 @@ class ControlArbiter:
             'tilt_deg': position.tilt_deg,
         }
 
+    @_locked
     def stop(self) -> Dict[str, object]:
         """Stop motion while preserving arm state."""
         try:
@@ -355,11 +509,19 @@ class ControlArbiter:
         self.autonomy_command = None
         return {'status': 'stopped'}
 
+    @_locked
     def on_disconnect(self) -> Dict[str, object]:
-        """Safety behavior when control channel disconnects."""
-        self.deadman_triggered = True
-        return self.stop()
+        """Safety behavior when the control channel disconnects or is taken over.
 
+        Zero output and DISARM (interface 4.1): the old session's commands are
+        fenced by the epoch change and a new session must arm explicitly."""
+        self.deadman_triggered = True
+        result = self.stop()
+        self.disarm()
+        result['disarmed'] = True
+        return result
+
+    @_locked
     def check_safety(self) -> None:
         """Public hook for timers/loops: battery policy, then deadman timeout."""
         self._poll_battery()

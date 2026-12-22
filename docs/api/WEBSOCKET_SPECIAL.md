@@ -12,8 +12,9 @@ Low-latency manual control channel for teleoperation.
 
 ## Connection Rules
 - Only one active control connection allowed
-- Disconnect triggers immediate STOP
-- Connection takeover also triggers immediate STOP for the previous session
+- Disconnect triggers immediate STOP **and DISARM** (S1-4, interface 4.1)
+- Connection takeover also triggers immediate STOP and DISARM for the previous session; the new session must arm explicitly
+- Drive commands are fenced by the **arm epoch**: each command is tagged with the epoch at receipt, or with the `arm_epoch` the client sends. A command from an earlier epoch (issued before a disarm, E-stop or re-arm) is rejected with `{"status": "blocked", "code": "E_SESSION"}` and never moves the robot
 - Messages are ignored unless robot is ARMED
 - Drive messages are clamped to configured safety limits
 - WebSocket handshake must originate from same-host TurboPi UI origin
@@ -26,8 +27,11 @@ Low-latency manual control channel for teleoperation.
 {
   "type": "drive",
   "linear": 0.3,
-  "angular": -0.2
+  "angular": -0.2,
+  "arm_epoch": 7
 }
+
+`arm_epoch` is optional (an integer from `/control/state`). If omitted, the epoch at receipt is used.
 
 ### Stop Command
 {
