@@ -14,7 +14,7 @@ reload keeps the previous snapshot and records the error instead of raising, so
 safety paths (STOP, E-STOP, disarm) never depend on a reload succeeding.
 
 Lifecycle (CR-03): restart-required keys (``schema.restart_required``: every
-safety key, every HAL_* key, mode, ports and origin policy) are read once by the
+safety key, every HAL_* key, mode, ports, origin policy, LOG_LEVEL and BATTERY_SIM_PROFILE) are read once by the
 arbiter and HALs. A valid edit that changes one of them is not hot-applied; the
 previous snapshot stays active, ``pending_restart()`` names the keys, and
 ``arm_block_reason()`` refuses arming until a restart. Other keys hot-reload.

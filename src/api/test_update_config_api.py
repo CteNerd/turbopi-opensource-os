@@ -102,6 +102,26 @@ class TestUpdateConfigAPI(unittest.TestCase):
         self.assertEqual(data['error'], 'config_file_managed')
         self.assertEqual(os.environ.get('AUTO_UPDATE'), 'false')
 
+    def test_wake_word_update_refused_in_config_file_mode(self):
+        """PR #110 review: no runtime change and no write to an unrelated file."""
+        self._file_mode('UI_PORT=8081\n')
+        before = open(os.environ['CONFIG_ENV_PATH'], encoding='utf-8').read()
+        engine_patch = patch.object(APIHandler, '_wake_word_engine', None)  # keep the singleton isolated
+        engine_patch.start()
+        self.addCleanup(engine_patch.stop)
+        status, data = self._make_request(
+            '/voice/wake-word/config', method='POST', data={'wake_word': 'Zed'}, origin='http://localhost:8081')
+        self.assertEqual(status, 409)
+        self.assertEqual(data['error'], 'config_file_managed')
+        self.assertEqual(open(os.environ['CONFIG_ENV_PATH'], encoding='utf-8').read(), before)
+
+    def test_wake_word_engine_built_from_validated_file_snapshot(self):
+        self._file_mode('UI_PORT=8081\nWAKE_WORD=Zed\nWAKE_WORD_ENABLED=false\nWAKE_WORD_TIMEOUT=9\n')
+        with patch.object(APIHandler, '_wake_word_engine', None):
+            engine = APIHandler.get_wake_word_engine()
+            cfg = engine.get_config()
+        self.assertEqual((cfg.wake_word, cfg.enabled, cfg.timeout_seconds), ('Zed', False, 9))
+
     def test_estop_and_disarm_still_work_after_config_becomes_invalid(self):
         """A bad edit to the config source must never block STOP/E-STOP (PR #98 review)."""
         path = self._file_mode('UI_PORT=8081\n')

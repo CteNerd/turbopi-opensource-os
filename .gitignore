@@ -31,3 +31,6 @@ config.env
 node_modules/
 venv/
 .venv/
+
+# Machine-specific agent guardrail pointers (never commit)
+CLAUDE.local.md

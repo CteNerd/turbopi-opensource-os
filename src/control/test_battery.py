@@ -211,6 +211,44 @@ class TestStaleness(MonitorHarness):
         self.assertEqual(self.mon.required_action(armed=True), BatteryAction.FAULT)
 
 
+class TestConfirmationContinuity(MonitorHarness):
+    """PR #110 review: confirmation and recovery need consecutive valid samples."""
+
+    def err(self):
+        self.clock.advance_ms(100)
+        self.mon.on_sample(None, self.clock.ms, error=True)
+
+    def test_interleaved_errors_cannot_confirm_unknown_to_ok(self):
+        for _ in range(3):
+            self.feed(3600, n=1)
+            self.err()
+        self.feed(3600, n=1)
+        self.assertEqual(self.mon.state, S.UNKNOWN)
+        self.feed(3600, n=3)
+        self.assertEqual(self.mon.state, S.OK)
+
+    def test_repeated_stale_gaps_do_not_accumulate_confirmation(self):
+        self.reach_ok()
+        self.clock.advance_ms(self.thr.stale_ms + 100)
+        self.mon.tick(armed=False)
+        self.assertEqual(self.mon.state, S.STALE)
+        for _ in range(3):  # healthy readings each separated by another outage
+            self.feed(3600, n=1)
+            self.clock.advance_ms(self.thr.stale_ms + 100)
+            self.mon.tick(armed=False)
+        self.feed(3600, n=1)
+        self.assertEqual(self.mon.state, S.STALE)
+        self.assertFalse(self.mon.arm_permitted()[0])
+        self.feed(3600, n=3)
+        self.assertEqual(self.mon.state, S.OK)
+
+    def test_rejected_timestamp_resets_confirmation(self):
+        self.feed(3600, n=2)
+        self.mon.on_sample(3600, self.clock.ms)  # duplicate timestamp: rejected
+        self.feed(3600, n=1)
+        self.assertEqual(self.mon.state, S.UNKNOWN)
+
+
 class TestSensorFaults(MonitorHarness):
     def assertSensorFault(self, reason):
         self.assertEqual((self.mon.state, self.mon.latched, self.mon.reason), (S.SENSOR_FAULT, S.SENSOR_FAULT, reason))

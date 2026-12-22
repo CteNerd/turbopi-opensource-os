@@ -46,7 +46,7 @@ from hal.camera import CameraCalibration
 # Import wake word engine and command parser (add path for imports)
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'voice'))
 try:
-    from wake_word import WakeWordEngine
+    from wake_word import WakeWordConfig, WakeWordEngine
     WAKE_WORD_AVAILABLE = True
 except ImportError:
     WAKE_WORD_AVAILABLE = False
@@ -788,7 +788,13 @@ class APIHandler(BaseHTTPRequestHandler):
         
         with cls._wake_word_lock:
             if cls._wake_word_engine is None:
-                cls._wake_word_engine = WakeWordEngine()
+                # Built from the validated snapshot (S1-2), never from raw os.environ.
+                cls._wake_word_engine = WakeWordEngine(WakeWordConfig(
+                    wake_word=_cfg('WAKE_WORD'),
+                    enabled=bool(_cfg('WAKE_WORD_ENABLED')),
+                    case_sensitive=False,
+                    timeout_seconds=int(_cfg('WAKE_WORD_TIMEOUT')),
+                ))
                 logging.info("Wake word engine initialized")
             return cls._wake_word_engine
     
@@ -1763,6 +1769,16 @@ class APIHandler(BaseHTTPRequestHandler):
                 self.send_error(400, "At least one of 'wake_word' or 'enabled' must be provided")
                 return
             
+            if config_file_mode():
+                # Same contract as /updates/config: never change runtime state or write an
+                # unrelated file when JARVIS_CONFIG_FILE is the authoritative source.
+                self._send_json_response(409, {
+                    'error': 'config_file_managed',
+                    'message': 'Configuration is managed by JARVIS_CONFIG_FILE; '
+                               'edit it and run python -m config.check',
+                })
+                return
+
             # Update configuration
             try:
                 engine.update_config(wake_word=wake_word, enabled=enabled)

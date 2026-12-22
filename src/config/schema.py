@@ -76,6 +76,8 @@ _RESTART_KEYS = frozenset({
     "JARVIS_MODE", "JARVIS_EVIDENCE_IDS",
     "API_HOST", "API_PORT", "API_WS_PORT", "UI_HOST", "UI_PORT",
     "MANUAL_OVERRIDE_TIMEOUT_MS",
+    # Read once at construction/startup (logging setup, battery telemetry source).
+    "LOG_LEVEL", "BATTERY_SIM_PROFILE",
 })
 
 

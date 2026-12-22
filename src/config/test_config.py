@@ -243,7 +243,7 @@ class TestCheckCli(unittest.TestCase):
     def test_config_hash_ignores_secret_value(self):
         a = load_text('OPENAI_API_KEY=sk-SYNTHETIC-A\n').config_hash
         b = load_text('OPENAI_API_KEY=sk-SYNTHETIC-B\n').config_hash
-        c = load_text('LOG_LEVEL=DEBUG\n').config_hash
+        c = load_text('ROBOT_NAME=Beta\n').config_hash
         self.assertEqual(a, b)
         self.assertNotEqual(a, c)
 
@@ -286,12 +286,12 @@ class TestRuntimeWiring(unittest.TestCase):
             good = active_config()
             self.assertIsNone(reload_error())
             with open(path, 'w') as fh:
-                fh.write('LOG_LEVEL=INFO\nLOG_LEVEL=DEBUG\n')
+                fh.write('ROBOT_NAME=A\nROBOT_NAME=B\n')
             self.assertIs(active_config(), good)  # never raises once a snapshot exists
             self.assertIn('E_DUPLICATE', reload_error())
             with open(path, 'w') as fh:
-                fh.write('LOG_LEVEL=DEBUG\n')
-            self.assertEqual(active_config()['LOG_LEVEL'], 'DEBUG')
+                fh.write('ROBOT_NAME=Beta\n')
+            self.assertEqual(active_config()['ROBOT_NAME'], 'Beta')
             self.assertIsNone(reload_error())
 
     def test_updater_release_mirror_key_is_known(self):
@@ -382,17 +382,17 @@ class TestConfigLifecycle(unittest.TestCase):
     def test_hot_key_edit_applies(self):
         from config import active_config, arm_block_reason, pending_restart
         active_config()
-        _rewrite(self.path, 'MAX_LINEAR_SPEED=0.4\nLOG_LEVEL=DEBUG\n')
-        self.assertEqual(active_config()['LOG_LEVEL'], 'DEBUG')
+        _rewrite(self.path, 'MAX_LINEAR_SPEED=0.4\nROBOT_NAME=Beta\n')
+        self.assertEqual(active_config()['ROBOT_NAME'], 'Beta')
         self.assertEqual(pending_restart(), ())
         self.assertIsNone(arm_block_reason())
 
     def test_mixed_edit_applies_nothing(self):
         from config import active_config, pending_restart
         active_config()
-        _rewrite(self.path, 'MAX_LINEAR_SPEED=0.3\nLOG_LEVEL=DEBUG\n')
+        _rewrite(self.path, 'MAX_LINEAR_SPEED=0.3\nROBOT_NAME=Beta\n')
         cfg = active_config()
-        self.assertEqual((cfg['MAX_LINEAR_SPEED'], cfg['LOG_LEVEL']), (0.4, 'INFO'))
+        self.assertEqual((cfg['MAX_LINEAR_SPEED'], cfg['ROBOT_NAME']), (0.4, 'TurboPi'))
         self.assertEqual(pending_restart(), ('MAX_LINEAR_SPEED',))
 
     def test_invalid_edit_refuses_arm_but_not_stop(self):
@@ -409,9 +409,9 @@ class TestConfigLifecycle(unittest.TestCase):
         for name, spec in SCHEMA.items():
             if spec.safety or name.startswith('HAL_'):
                 self.assertTrue(restart_required(name), name)
-        for name in ('JARVIS_MODE', 'API_PORT', 'API_WS_PORT', 'UI_PORT', 'UI_HOST', 'API_HOST'):
+        for name in ('LOG_LEVEL', 'BATTERY_SIM_PROFILE', 'JARVIS_MODE', 'API_PORT', 'API_WS_PORT', 'UI_PORT', 'UI_HOST', 'API_HOST'):
             self.assertTrue(restart_required(name), name)
-        for name in ('LOG_LEVEL', 'AUTO_UPDATE', 'ROBOT_NAME', 'AUTO_UPDATE_SCHEDULE_UTC'):
+        for name in ('AUTO_UPDATE', 'ROBOT_NAME', 'AUTO_UPDATE_SCHEDULE_UTC'):
             self.assertFalse(restart_required(name), name)
 
 
