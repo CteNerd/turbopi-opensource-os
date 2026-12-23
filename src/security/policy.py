@@ -5,7 +5,7 @@ authenticated client. Arm and the clear operations need a fresh confirmation and
 """
 from typing import Optional
 
-PUBLIC = {('GET', '/health'), ('POST', '/auth/login'), ('POST', '/auth/pair'), ('OPTIONS', '*')}
+PUBLIC = {('GET', '/health'), ('GET', '/'), ('GET', '/teleop.js'), ('GET', '/teleop_logic.js'), ('GET', '/teleop.css'), ('POST', '/auth/login'), ('POST', '/auth/pair'), ('OPTIONS', '*')}
 
 ROLES = {
     ('GET', '/control/state'): 'viewer', ('GET', '/control/follow/state'): 'viewer',

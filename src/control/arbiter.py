@@ -406,7 +406,8 @@ class ControlArbiter:
             self.deadman_triggered = False
 
     @_locked
-    def apply_drive(self, linear_mps: float, angular_rps: float, epoch: Optional[int] = None) -> Dict[str, object]:
+    def apply_drive(self, linear_mps: float, angular_rps: float, epoch: Optional[int] = None,
+                    lateral_mps: float = 0.0) -> Dict[str, object]:
         """Validate and route manual drive command through motor HAL.
 
         ``epoch`` is the arm epoch the command was issued under (tagged on receipt);
@@ -425,9 +426,10 @@ class ControlArbiter:
 
         linear = _clamp(linear_mps, -self.max_linear_speed, self.max_linear_speed)
         angular = _clamp(angular_rps, -self.max_angular_speed, self.max_angular_speed)
+        lateral = _clamp(lateral_mps, -self.max_linear_speed, self.max_linear_speed)
 
         try:
-            self.motor_hal.set_velocity(VelocityCommand(linear_mps=linear, angular_rps=angular))
+            self.motor_hal.set_velocity(VelocityCommand(linear_mps=linear, angular_rps=angular, lateral_mps=lateral))
         except MotorSafetyError as exc:
             return self._hal_failure(exc)
 
@@ -437,6 +439,7 @@ class ControlArbiter:
         return {
             'status': 'ok',
             'linear_mps': linear,
+            'lateral_mps': lateral,
             'angular_rps': angular,
             'mode': 'manual',
         }

@@ -1,0 +1,91 @@
+/* JARVIS teleoperation: pure logic (no DOM), unit-tested with `node --test`. L1 simulation scope. */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) { module.exports = factory(); } else { root.TeleopLogic = factory(); }
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  var DEADZONE = 0.12;
+  var SEND_MS = 50;            // 20 Hz drive stream, well inside the 50 Hz server limit and the 500 ms lease
+  var HEARTBEAT_MS = 200;
+  var HEAD_SEND_MS = 100;
+
+  function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+
+  function applyDeadzone(v, dz) {
+    dz = dz === undefined ? DEADZONE : dz;
+    var a = Math.abs(v);
+    if (a < dz) { return 0; }
+    return clamp((v < 0 ? -1 : 1) * (a - dz) / (1 - dz), -1, 1);          // never exceeds full deflection
+  }
+
+  /* Pointer offset from the pad centre (px, y grows downward) -> unit vector, circle-clamped, y up positive. */
+  function padVector(dx, dy, radius) {
+    var x = dx / radius, y = -dy / radius, m = Math.sqrt(x * x + y * y);
+    if (m > 1) { x /= m; y /= m; }
+    return { x: x, y: y };
+  }
+
+  /* Two pads -> drive command in SI units. limit is the operator's speed cap (0..1). Forward = up,
+     strafe right = right, rotate right = right (right-turn positive, like the arbiter). */
+  function driveCommand(pad, rot, limit, maxLinear, maxAngular) {
+    limit = clamp(limit, 0, 1);
+    return {
+      linear: applyDeadzone(pad.y) * limit * maxLinear,
+      lateral: applyDeadzone(pad.x) * limit * maxLinear,
+      angular: applyDeadzone(rot) * limit * maxAngular
+    };
+  }
+
+  function isZero(cmd) { return cmd.linear === 0 && cmd.lateral === 0 && cmd.angular === 0; }
+
+  /* Head pad (absolute): centre = neutral, edges = configured limits. */
+  function headCommand(x, y, st) {
+    var pan = x >= 0 ? x * st.head_pan_max_deg : -x * st.head_pan_min_deg;
+    var tilt = y >= 0 ? y * st.head_tilt_max_deg : -y * st.head_tilt_min_deg;
+    return { pan_deg: Math.round(pan * 10) / 10, tilt_deg: Math.round(tilt * 10) / 10 };
+  }
+
+  function isSimulated(st) { return !!st && st.motor_backend === 'sim'; }
+
+  /* Single place that decides what the operator may do right now. */
+  function capabilities(st, linkOk, wsOpen, role) {
+    var operator = role === 'operator' || role === 'admin';
+    var armed = !!(st && st.armed);
+    var estop = !!(st && st.estop_latched);
+    return {
+      canDrive: operator && armed && !estop && linkOk && wsOpen,
+      canArm: operator && !!st && !armed && !estop && linkOk,
+      canDisarm: operator && armed && linkOk,
+      canClearEstop: operator && estop && linkOk,
+      canEstop: !!role,                           // available to every signed-in role, even on a bad link
+      canHead: operator && armed && !estop && linkOk && wsOpen
+    };
+  }
+
+  function stateBadge(st, linkOk) {
+    if (!linkOk || !st) { return { text: 'NO LINK', cls: 'bad' }; }
+    if (st.estop_latched) { return { text: 'E-STOP', cls: 'bad' }; }
+    if (st.control_state === 'FAULT') { return { text: 'FAULT', cls: 'bad' }; }
+    if (st.armed) { return { text: 'ARMED', cls: 'armed' }; }
+    return { text: 'DISARMED', cls: 'safe' };
+  }
+
+  function batteryInfo(b) {
+    if (!b) { return { text: 'Battery: n/a', cls: 'unknown' }; }
+    var mv = b.mv === null || b.mv === undefined ? '' : ' ' + (b.mv / 1000).toFixed(2) + ' V';
+    var cls = 'unknown';
+    if (b.state === 'OK' || b.state === 'NORMAL') { cls = 'ok'; }
+    else if (b.state === 'WARN' || b.state === 'LOW') { cls = 'warn'; }
+    else if (b.state === 'CRITICAL' || b.state === 'SENSOR_FAULT' || b.state === 'STALE' || b.latched) { cls = 'bad'; }
+    return { text: 'Battery ' + b.state + mv + (b.latched ? ' (latched)' : ''), cls: cls };
+  }
+
+  /* Detect an armed -> disarmed transition the operator did not ask for (lease, link, fault, deadman). */
+  function unexpectedDisarm(prev, cur, userRequested) {
+    return !!prev && !!cur && prev.armed && !cur.armed && !cur.estop_latched && !userRequested;
+  }
+
+  return { DEADZONE: DEADZONE, SEND_MS: SEND_MS, HEARTBEAT_MS: HEARTBEAT_MS, HEAD_SEND_MS: HEAD_SEND_MS,
+           clamp: clamp, applyDeadzone: applyDeadzone, padVector: padVector, driveCommand: driveCommand,
+           isZero: isZero, headCommand: headCommand, isSimulated: isSimulated, capabilities: capabilities,
+           stateBadge: stateBadge, batteryInfo: batteryInfo, unexpectedDisarm: unexpectedDisarm };
+});

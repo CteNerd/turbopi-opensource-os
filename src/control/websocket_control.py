@@ -68,9 +68,10 @@ class ControlWebSocketBridge:
             try:
                 linear = float(message.get('linear', 0.0))
                 angular = float(message.get('angular', 0.0))
+                lateral = float(message.get('lateral', 0.0))
             except (TypeError, ValueError):
                 return {'status': 'error', 'message': 'invalid_drive_values'}
-            return self.arbiter.apply_drive(linear, angular, epoch=epoch)
+            return self.arbiter.apply_drive(linear, angular, epoch=epoch, lateral_mps=lateral)
 
         if message_type == 'head':
             if bool(message.get('center', False)):

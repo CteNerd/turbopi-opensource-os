@@ -1,0 +1,211 @@
+/* JARVIS teleoperation controller (DOM). L1 simulation scope: every command goes through the authenticated
+   API -> arbiter -> board path. Safety rules implemented here:
+   - drive is only streamed while a pointer is held; release/cancel/blur/hide/disconnect sends STOP at once;
+   - the server lease (and deadman) expires motion if this page stops sending;
+   - no automatic re-arm after any interruption: arming is an explicit two-step gesture. */
+(function () {
+  'use strict';
+  var L = window.TeleopLogic;
+  var $ = function (id) { return document.getElementById(id); };
+  var S = { csrf: null, role: null, who: '', st: null, httpOk: false, failures: 0, ws: null, wsOpen: false, seq: 0,
+            speed: 0.5, move: { x: 0, y: 0, on: false }, turn: { v: 0, on: false }, head: { x: 0, y: 0, on: false },
+            lastSent: 0, lastHeadSent: 0, wasMoving: false, userDisarm: false, pending: null, videoAt: 0 };
+
+  /* ---------------- HTTP ---------------- */
+  function api(method, path, body, headers) {
+    var h = Object.assign({}, headers || {});
+    if (method !== 'GET' && S.csrf) { h['X-CSRF-Token'] = S.csrf; }
+    if (body !== undefined) { h['Content-Type'] = 'application/json'; }
+    return fetch(path, { method: method, headers: h, credentials: 'same-origin', cache: 'no-store',
+                         body: body === undefined ? undefined : JSON.stringify(body) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { status: r.status, body: j }; }); });
+  }
+  function uuid() {
+    if (window.crypto && crypto.randomUUID) { return crypto.randomUUID(); }
+    var a = new Uint8Array(16); crypto.getRandomValues(a);
+    return Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+  function notice(text, bad) { var n = $('notice'); n.textContent = text || ''; n.hidden = !text; n.className = 'notice' + (bad ? ' bad' : ''); }
+
+  /* ---------------- login ---------------- */
+  function showLogin(msg) {
+    closeWs(); S.csrf = null; S.role = null;
+    $('app').hidden = true; $('login').hidden = false; $('loginMsg').textContent = msg || '';
+  }
+  function enter(info) {
+    S.csrf = info.csrf; S.role = info.role; S.who = info.name || info.role;
+    $('login').hidden = true; $('app').hidden = false;
+    $('who').textContent = S.who + ' (' + S.role + ')';
+    setVideo(); poll(); connectWs();
+  }
+  $('loginForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var token = $('tokenInput').value.trim(); $('loginMsg').textContent = '';
+    api('POST', '/auth/login', { token: token }).then(function (r) {
+      $('tokenInput').value = '';
+      if (r.status === 200) { return api('GET', '/auth/me').then(function (m) { enter(m.body); }); }
+      $('loginMsg').textContent = r.status === 429 ? 'Too many attempts. Wait and retry.' : 'Sign-in failed.';
+    }).catch(function () { $('loginMsg').textContent = 'Cannot reach the robot.'; });
+  });
+  $('logoutBtn').addEventListener('click', function () {
+    sendStop(); api('POST', '/auth/logout').then(function () { showLogin('Signed out.'); });
+  });
+
+  /* ---------------- telemetry ---------------- */
+  function poll() {
+    if (!S.role) { return; }
+    api('GET', '/control/state').then(function (r) {
+      if (r.status === 401) { showLogin('Session ended. Sign in again.'); return; }
+      if (r.status !== 200) { throw new Error('state ' + r.status); }
+      S.failures = 0; S.httpOk = true;
+      if (L.unexpectedDisarm(S.st, r.body, S.userDisarm)) { notice('Disarmed by the safety system (lease, link or fault). Re-arm to continue.', true); }
+      if (r.body.armed) { S.userDisarm = false; }
+      S.st = r.body; render();
+    }).catch(function () { if (++S.failures >= 2) { S.httpOk = false; sendStop(); render(); } })
+      .then(function () { setTimeout(poll, 500); });
+  }
+
+  function render() {
+    var st = S.st, link = S.httpOk, caps = L.capabilities(st, link, S.wsOpen, S.role);
+    var b = L.stateBadge(st, link); var el = $('stateBadge'); el.textContent = b.text; el.className = 'badge ' + b.cls;
+    var sim = L.isSimulated(st); $('simBadge').hidden = !sim; $('simLabel').hidden = !sim;
+    if (st && !sim) { var h = $('simBadge'); h.hidden = false; h.textContent = 'HARDWARE: ' + st.motor_backend; h.className = 'badge bad'; }
+    else { $('simBadge').textContent = 'SIMULATION'; $('simBadge').className = 'badge sim'; }
+    var bi = L.batteryInfo(st && st.battery); $('battery').textContent = bi.text; $('battery').className = 'chip ' + bi.cls;
+    var lk = $('link'); lk.textContent = !link ? 'Link: LOST' : (S.wsOpen ? 'Link: live' : 'Link: control channel down');
+    lk.className = 'chip ' + (!link ? 'bad' : (S.wsOpen ? 'ok' : 'warn'));
+    $('armBtn').disabled = !caps.canArm; $('disarmBtn').disabled = !caps.canDisarm;
+    $('clearBtn').hidden = !(st && st.estop_latched); $('clearBtn').disabled = !caps.canClearEstop;
+    $('estopBtn').disabled = !caps.canEstop;
+    ['movePad', 'turnPad'].forEach(function (id) { $(id).classList.toggle('disabled', !caps.canDrive); });
+    $('headPad').classList.toggle('disabled', !caps.canHead);
+    $('speedBox').hidden = S.role === 'viewer';
+    if (st) {
+      $('rLin').textContent = (st.linear_mps || 0).toFixed(2); $('rAng').textContent = (st.angular_rps || 0).toFixed(2);
+      $('rPan').textContent = Math.round(st.head_pan_deg); $('rTilt').textContent = Math.round(st.head_tilt_deg);
+      $('rEpoch').textContent = st.arm_epoch;
+    }
+    if (!caps.canDrive && S.wasMoving) { releaseAll(); }
+  }
+
+  /* ---------------- control channel ---------------- */
+  function closeWs() { if (S.ws) { try { S.ws.close(); } catch (e) { /* closing anyway */ } } S.ws = null; S.wsOpen = false; }
+  function connectWs() {
+    if (S.role === 'viewer' || !S.role) { return; }
+    api('POST', '/ws/ticket').then(function (r) {
+      if (r.status !== 200) { return; }
+      var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+      var ws = new WebSocket(proto + location.hostname + ':' + r.body.ws_port + '/ws/control', [r.body.subprotocol, 'ticket.' + r.body.ticket]);
+      S.ws = ws; S.seq = 0;
+      ws.onopen = function () { S.wsOpen = true; render(); };
+      ws.onmessage = function (e) { try { var m = JSON.parse(e.data); if (m.status === 'blocked' || m.status === 'error') { notice('Command refused: ' + (m.message || m.code), true); } } catch (x) { /* ignore */ } };
+      ws.onclose = function () { var was = S.wsOpen; S.wsOpen = false; S.ws = null; releaseAll(true); render();
+        if (was && S.role) { notice('Control channel lost. Motion stopped and the robot disarms. Re-arm to continue.', true); }
+        if (S.role) { setTimeout(connectWs, 2000); } };
+      ws.onerror = function () { /* onclose follows */ };
+    });
+  }
+  function send(msg) { if (S.ws && S.wsOpen) { msg.seq = ++S.seq; S.ws.send(JSON.stringify(msg)); return true; } return false; }
+  function sendStop() { send({ type: 'stop' }); }
+
+  /* ---------------- pads (pointer events: multi-touch, captured, always release to zero) ---------------- */
+  function bindPad(id, state, onMove, onEnd, stopsWheels) {
+    var pad = $(id), active = null;
+    function pos(e) { var r = pad.getBoundingClientRect(); return { dx: e.clientX - (r.left + r.width / 2), dy: e.clientY - (r.top + r.height / 2), r: r }; }
+    pad.addEventListener('pointerdown', function (e) {
+      if (pad.classList.contains('disabled') || active !== null) { return; }
+      active = e.pointerId; try { pad.setPointerCapture(e.pointerId); } catch (x) { /* ok */ }
+      state.on = true; pad.classList.add('active'); onMove(pos(e)); e.preventDefault();
+    });
+    pad.addEventListener('pointermove', function (e) { if (e.pointerId === active) { onMove(pos(e)); e.preventDefault(); } });
+    function end(e) {
+      if (e.pointerId !== active) { return; }
+      active = null; state.on = false; pad.classList.remove('active'); onEnd(); if (stopsWheels) { sendStop(); }
+    }
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (t) { pad.addEventListener(t, end); });
+    pad._reset = function () { active = null; state.on = false; pad.classList.remove('active'); onEnd(); };
+  }
+  function knob(id, x, y) { $(id).style.transform = 'translate(' + (x * 150) + '%,' + (-y * 150) + '%)'; }
+  bindPad('movePad', S.move, function (p) { var v = L.padVector(p.dx, p.dy, p.r.width / 2); S.move.x = v.x; S.move.y = v.y; knob('moveKnob', v.x * 0.9, v.y * 0.9); },
+          function () { S.move.x = S.move.y = 0; knob('moveKnob', 0, 0); }, true);
+  bindPad('turnPad', S.turn, function (p) { S.turn.v = L.clamp(p.dx / (p.r.width / 2), -1, 1); $('turnKnob').style.transform = 'translate(' + (S.turn.v * 120) + '%,0)'; },
+          function () { S.turn.v = 0; $('turnKnob').style.transform = ''; }, true);
+  bindPad('headPad', S.head, function (p) { var v = L.padVector(p.dx, p.dy, p.r.width / 2); S.head.x = v.x; S.head.y = v.y; knob('headKnob', v.x * 0.9, v.y * 0.9); },
+          function () { knob('headKnob', S.head.x * 0.9, S.head.y * 0.9); }, false);   // head keeps its position; wheels untouched
+  function releaseAll(skipSend) {
+    ['movePad', 'turnPad'].forEach(function (id) { $(id)._reset(); });
+    S.wasMoving = false; if (!skipSend) { sendStop(); }
+  }
+  $('speed').addEventListener('change', function (e) { S.speed = parseFloat(e.target.value); });
+
+  /* ---------------- stream loop ---------------- */
+  setInterval(function () {
+    var st = S.st, now = Date.now(); if (!st || !S.wsOpen) { return; }
+    var cmd = L.driveCommand({ x: S.move.x, y: S.move.y }, S.turn.v, S.speed, st.max_linear_speed, st.max_angular_speed);
+    var caps = L.capabilities(st, S.httpOk, S.wsOpen, S.role);
+    var held = S.move.on || S.turn.on;
+    if (caps.canDrive && held && !L.isZero(cmd)) {
+      send({ type: 'drive', linear: cmd.linear, lateral: cmd.lateral, angular: cmd.angular, arm_epoch: st.arm_epoch });
+      S.wasMoving = true; S.lastSent = now;
+    } else if (S.wasMoving) {
+      send({ type: 'stop' }); S.wasMoving = false; S.lastSent = now;                     // released or went to centre
+    } else if (st.armed && now - S.lastSent >= L.HEARTBEAT_MS) {
+      send({ type: 'heartbeat' }); S.lastSent = now;                                      // keeps the lease alive while idle
+    }
+    if (S.head.on && caps.canHead && now - S.lastHeadSent >= L.HEAD_SEND_MS) {
+      var h = L.headCommand(S.head.x, S.head.y, st); send({ type: 'head', pan_deg: h.pan_deg, tilt_deg: h.tilt_deg }); S.lastHeadSent = now;
+    }
+  }, L.SEND_MS);
+  $('centerBtn').addEventListener('click', function () { S.head.x = S.head.y = 0; knob('headKnob', 0, 0); send({ type: 'head', center: true }); });
+
+  // Anything that could leave a finger "held" while the page is not looking: stop.
+  ['blur', 'pagehide', 'orientationchange'].forEach(function (t) { window.addEventListener(t, function () { releaseAll(); }); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) { releaseAll(); } });
+
+  /* ---------------- arm / disarm / e-stop ---------------- */
+  function twoStep(btn, label, path, onDone) {
+    btn.addEventListener('click', function () {
+      if (S.pending !== btn) {                         // first tap: ask for a deliberate second tap within 5 s
+        resetPending(); S.pending = btn; btn.classList.add('confirm'); btn.textContent = 'CONFIRM ' + label + ' (5s)';
+        btn._t = setTimeout(resetPending, 4800); return;
+      }
+      resetPending();
+      api('POST', '/control/confirm', { action: path }).then(function (c) {
+        if (c.status !== 200) { throw new Error('confirm'); }
+        return api('POST', path, undefined, { 'X-Confirm-Token': c.body.confirm_token, 'Idempotency-Key': uuid() });
+      }).then(function (r) { onDone(r); }).catch(function () { notice('Request failed.', true); });
+    });
+  }
+  function resetPending() {
+    var b = S.pending; S.pending = null;
+    if (b) { clearTimeout(b._t); b.classList.remove('confirm'); b.textContent = b.id === 'armBtn' ? 'ARM' : 'CLEAR E-STOP'; }
+  }
+  function result(r) {
+    if (r.body && (r.body.status === 'blocked' || r.body.status === 'error' || r.status >= 400)) { notice('Refused: ' + (r.body.message || r.body.error || r.status), true); }
+    else { notice(''); }
+    if (S.st && r.body && typeof r.body.arm_epoch === 'number') { S.st.arm_epoch = r.body.arm_epoch; }
+    poll_now();
+  }
+  function poll_now() { api('GET', '/control/state').then(function (r) { if (r.status === 200) { S.st = r.body; render(); } }); }
+  twoStep($('armBtn'), 'ARM', '/control/arm', result);
+  twoStep($('clearBtn'), 'CLEAR', '/control/estop/reset', result);
+  $('disarmBtn').addEventListener('click', function () { S.userDisarm = true; releaseAll(); api('POST', '/control/disarm').then(result); });
+  $('estopBtn').addEventListener('click', function () {
+    releaseAll(); S.userDisarm = true;                       // zero on the control channel first, then latch over HTTP
+    api('POST', '/control/estop').then(function (r) { notice(r.status === 200 ? 'E-STOP engaged.' : 'E-STOP request failed: ' + r.status, true); poll_now(); })
+      .catch(function () { notice('E-STOP request could not reach the robot. Motion stops by lease expiry.', true); });
+  });
+
+  /* ---------------- video ---------------- */
+  function setVideo() {
+    var v = $('video'), tag = $('videoState');
+    v.onload = function () { tag.textContent = 'live'; tag.className = ''; };
+    v.onerror = function () { tag.textContent = 'camera unavailable'; tag.className = 'bad'; setTimeout(setVideo, 2000); };
+    tag.textContent = 'connecting'; v.src = '/video/stream?seconds=600&t=' + Date.now(); S.videoAt = Date.now();
+  }
+  setInterval(function () { if (S.role && Date.now() - S.videoAt > 590000) { setVideo(); } }, 5000);
+
+  /* ---------------- boot ---------------- */
+  api('GET', '/auth/me').then(function (r) { if (r.status === 200) { enter(r.body); } else { showLogin(''); } })
+    .catch(function () { showLogin('Cannot reach the robot.'); });
+})();
