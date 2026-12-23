@@ -5,7 +5,7 @@
   - No item opens a hardware device, touches JARVIS, or needs the battery, a card flash or hardware triage.
   - Work runs on the Mac with `sim` backends. Commits stay local until P19 is lifted.
 - Toolchain: an isolated Python 3.11 Docker test environment (P28 approved), and .NET SDK 10.0.405, already installed. The Core lives in the private repo `CteNerd/jarvis-core` (P29). There are no real AI providers in Sprint 1.
-- Order, as set by the owner: S1-1 → S1-7. S1-2 and S1-3 may overlap once S1-1 is green.
+- Order, as set by the owner: S1-1 → S1-6. **S1-7 is deferred to MVP 3 (see `PRODUCT_ROADMAP.md`); its L1-only scope is unchanged.** S1-2 and S1-3 may overlap once S1-1 is green.
 
 ## Global rules (every item)
 - [ ] The acceptance criteria are restated as a checklist in the PR (AGENTS.md).
@@ -107,7 +107,7 @@
 - [ ] BENCH-mode policy is enforced even in sim: non-operator sources are rejected (ADR-0012).
 - [ ] Fault injection: link loss, board reset, CRC storm, client `SIGKILL` while driving gives commanded zero within one control tick after lease expiry. This is logic timing only.
 
-## S1-7: JARVIS Core contract and simulated integration (E7.1, R12)
+## S1-7: JARVIS Core contract and simulated integration (E7.1, R12) — deferred to MVP 3
 **Acceptance criteria**
 - [ ] JSON Schemas for the device-gateway contract (`hello`, heartbeat, events, intents with leases ≤ 500 ms, read-only queries) under `schema/gateway/v1/`.
 - [ ] A **fake device gateway**, in Python against the arbiter in SIM, so that Core can be exercised without a robot.
@@ -126,7 +126,7 @@
 ---
 
 ## Definition of done (sprint)
-- [ ] S1-1 to S1-7 acceptance criteria met on local branches. The full Python suite is green in one invocation. The .NET contract tests are green.
+- [ ] S1-1 to S1-6 acceptance criteria met on local branches. The full Python suite is green in one invocation. (S1-7 and its .NET contract tests are deferred to MVP 3 and not part of this sign-off.)
 - [ ] Docs updated: capability matrix (E2.7), interface and ADR cross-links, test plan.
 - [ ] No hardware access occurred. Reviewed against the guardrails in `CLAUDE.md`.
 - [ ] A review request goes to the owner. Commits and pushes happen only after P19.

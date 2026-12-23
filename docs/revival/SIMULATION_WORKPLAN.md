@@ -14,7 +14,7 @@
 | 4 | E2.4 / E2.5 Arbiter concurrency and defect regressions | S1-4 |
 | 5 | E4.1 / E4.10 Versioned board interface, sessions, replay | S1-5 |
 | 6 | E4.2 Simulated `jarvis-board` | S1-6 |
-| 7 | E7.1 Core contract, fake gateway, .NET scaffold (R12) | S1-7 |
+| deferred to MVP 3 | E7.1 Core contract, fake gateway, .NET scaffold (R12), still simulation-only (L1) | S1-7 (#96) |
 | later | E4.3 Arbiter → board client (SIM) | Sprint 2 |
 | later | E5.3 / E5.4 AuthN/Z, WS tickets, revocation, rate limits in SIM (ADR-0006 §8–§10) | Sprint 2 |
 | later | E5.6 Signing, epochs and authorized-rollback logic in the updater, with tests (ADR-0007 rev 2) | Sprint 2 |
