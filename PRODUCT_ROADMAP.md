@@ -11,7 +11,7 @@ Three product milestones. Engineering issues are reused, not duplicated. All gua
 ## MVP 1 — Vision: delivered, pending PR #120 and iPad check
 - Delivered: `src/camera/` read-only HTTPS camera service with token auth; the owner verified the live feed on **iPhone Safari** (real camera, RECOVERY, battery OFF); interruption and recovery tested. Runbook and helper: `docs/revival/MVP1_VISION_RUNBOOK.md`, `tools/camera/vision.sh`.
 - Still open: **iPad Safari** has not been tested; merge of #120; the service is temporary (tmpfs, started by hand) until E5 and a service design exist.
-- Acceptance (all required): real frames; `/status` reports `source: camera`; unauthenticated requests refused. Simulated video never counts.
+- Acceptance (all required): real frames; `/status` reports `source: camera`; unauthenticated requests refused; **the real feed verified on an iPad** (the iPhone check alone does not complete MVP 1). Simulated video never counts.
 - Known limits: the camera offers only 640x480 (4:3) at about 12.7 fps, shown letterboxed in a 16:9 viewport; one process can hold the camera at a time (vendor stack conflicts); shared token, no per-user roles yet (#85, E5.3).
 
 ## MVP 2 — Control: critical path to supervised browser teleoperation
@@ -25,9 +25,10 @@ Operational teleop is **L4** (ADR-0012). Two tracks run in parallel; the hardwar
 
 **Hardware track (owner gates, in order):**
 1. Owner decisions: #108 (battery-switch guardrail vs L3), #106 (L2 telemetry start), #105 (P34 first-motion procedure).
-2. E1.1a battery go decision, then L2 (E6.1 protocol, E6.2 cutoff verification) with E4.6 hardware backend in BENCH only (#81, #84, #86).
-3. L3: E6.3 failsafe gate matrix, E6.5/E6.6 wheel and servo mapping (blocked by #105); E6.4 interlock if the gate fails.
-4. L4: E6.8 floor teleop at reduced speed, only with ADR-0005 evidence bound to the current build.
+2. **L2** (non-motion; full entry conditions in ADR-0012): E1.1a go decision, vendor-start containment or a clean DEV card, network baseline or isolation, owner session approval, and the R18 physical battery-protection plan. L2 activities: E6.2 cutoff verification, E1.1b telemetry-versus-meter validation, and E4.6 hardware backend in BENCH only (#81, #84, #86).
+3. **L3 entry:** E6.2 verified, E1.1b complete with evidence-based battery thresholds, validated minimum calibration, E6.1 approved test protocol, and **#105 (P34) resolved. #105 gates every L3 characterization activity (C2 and later), including the E6.3 failsafe matrix.** Then, in order: E6.3 failsafe gate matrix (E6.4 interlock if it fails), E6.5/E6.6 wheel and servo mapping.
+4. **L3F:** owner-approved floor-load characterization (E6.10: stopping time and distance, slip, strafe accuracy), only after the lifted-wheel evidence passes. It precedes L4.
+5. **L4:** E6.8 floor teleop at reduced speed. Requires both the lifted-wheel (C2) and floor-load (C3) results, ADR-0005 evidence bound to the current build, fully validated calibration, and E5 complete.
 
 Not on the critical path: voice, AI, autonomy, image distribution (E7-E9).
 
