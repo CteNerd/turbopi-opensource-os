@@ -97,3 +97,14 @@ Status: **approved by the owner 2026-12-22** (see `DECISIONS_PENDING.md`, P33 / 
 - **Calibration:** validated recursively: required keys, nested unknown keys, types and ranges; channels are integers only; documented SIM nulls stay valid.
 - **Sim motor and head:** output moves toward its target by at most the slew limit times the **real elapsed time**, applied per control tick and per message, so a burst of messages gains nothing. Zero is immediate. `head` interpolates over `duration_ms` on the injected clock and stops where it is when ARMED is left.
 - **Topics:** `state` subscribers receive `state_changed`; `events` subscribers receive every event.
+
+## E4.3: arbiter to board client (MVP 2)
+**L1 simulation only.** `jarvis-api` reaches motion only through `src/board/client.py` (`BoardClient`) and the board-backed HALs in `src/hal/board_hal.py`, selected with `HAL_MOTOR_BACKEND=board` and `HAL_HEAD_BACKEND=board` plus `BOARD_SOCKET` and `BOARD_GRANT_KEY_FILE` (owner-only hex key shared with the board; `python -m board --grant-key-file`).
+
+- The in-process vendor path is removed from the API: `HAL_*_BACKEND=vendor` raises `E_CONFIG` in the factories and the vendor SDK is never imported. The legacy vendor adapter classes remain only until E4.6 re-homes them as the board's private backend (BENCH only, hardware-gated) and #100 quarantines the probe scripts.
+- Fail closed: any transport error drops the session (the board zeroes and DISARMS), clears the epoch, and a new session must arm again. A second control session fences the first. Board refusals (battery, link, fault, E-stop) surface as `blocked` from `arm`.
+- E-stop is forwarded to the board and latches there (E4.11). Clearing needs a signed `clear_estop` grant. The arbiter stays latched if the board refuses.
+- Heartbeats renew the lease by re-sending the last command (rate-limited to a quarter lease). No heartbeat means the lease expires and the board disarms.
+- Head moves need an armed session (interface 4). `vy` is not yet exposed by the arbiter (mecanum strafe arrives with the teleop UI).
+- Sim convention only: `wz = -angular_rps` so the arbiter's right-turn-positive meaning is kept. Real polarity is characterised under #105. The arbiter's battery monitor still runs its simulated source; board telemetry replaces it in E4.8.
+- Tests: `src/hal/test_board_hal.py` (arbiter over a real socket to the sim board, including kill-the-API-connection, lease expiry, no auto-resume, wrong key, takeover).
