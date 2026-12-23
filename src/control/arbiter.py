@@ -72,6 +72,7 @@ class ControlState:
     battery_alarm: bool = False
     control_state: str = 'DISARMED'
     arm_epoch: int = 0
+    lateral_mps: float = 0.0
 
     def to_dict(self) -> Dict[str, object]:
         """Serialize to JSON-friendly dictionary."""
@@ -82,6 +83,7 @@ class ControlState:
             'deadman_triggered': self.deadman_triggered,
             'linear_mps': self.linear_mps,
             'angular_rps': self.angular_rps,
+            'lateral_mps': self.lateral_mps,
             'max_linear_speed': self.max_linear_speed,
             'max_angular_speed': self.max_angular_speed,
             'active_behavior': self.active_behavior,
@@ -136,6 +138,7 @@ class ControlArbiter:
         self.last_manual_input = 0.0
         self.last_linear = 0.0
         self.last_angular = 0.0
+        self.last_lateral = 0.0
         self.autonomy_command: Optional[BehaviorCommand] = None
         # Battery monitor (S1-3). SIM backends get simulated telemetry; any other
         # backend has no telemetry source yet (E4), so the monitor stays UNKNOWN
@@ -279,6 +282,7 @@ class ControlArbiter:
             deadman_triggered=self.deadman_triggered,
             linear_mps=self.last_linear,
             angular_rps=self.last_angular,
+            lateral_mps=self.last_lateral,
             max_linear_speed=self.max_linear_speed,
             max_angular_speed=self.max_angular_speed,
             active_behavior=active_behavior,
@@ -330,6 +334,7 @@ class ControlArbiter:
                     'message': 'Cannot arm: zero output could not be confirmed; disarmed'}
         self.last_linear = 0.0
         self.last_angular = 0.0
+        self.last_lateral = 0.0
         self.autonomy_command = None
         try:
             self.motor_hal.arm()
@@ -338,6 +343,7 @@ class ControlArbiter:
             logger.error('Motor arm refused: %s', exc)
             self.last_linear = 0.0
             self.last_angular = 0.0
+            self.last_lateral = 0.0
             return {'status': 'blocked', 'message': f'Cannot arm: {exc}'}
         self.arm_epoch += 1
         self.deadman_triggered = False
@@ -355,6 +361,7 @@ class ControlArbiter:
             logger.error('Motor disarm failed: %s', exc)
         self.last_linear = 0.0
         self.last_angular = 0.0
+        self.last_lateral = 0.0
         self.autonomy_command = None
         if was_armed:
             self._leave_armed()
@@ -373,6 +380,7 @@ class ControlArbiter:
             logger.error('Motor E-Stop/disarm failed: %s', exc)
         self.last_linear = 0.0
         self.last_angular = 0.0
+        self.last_lateral = 0.0
         self.autonomy_command = None
         return {'status': 'estop_engaged'}
 
@@ -406,7 +414,8 @@ class ControlArbiter:
             self.deadman_triggered = False
 
     @_locked
-    def apply_drive(self, linear_mps: float, angular_rps: float, epoch: Optional[int] = None) -> Dict[str, object]:
+    def apply_drive(self, linear_mps: float, angular_rps: float, epoch: Optional[int] = None,
+                    lateral_mps: float = 0.0) -> Dict[str, object]:
         """Validate and route manual drive command through motor HAL.
 
         ``epoch`` is the arm epoch the command was issued under (tagged on receipt);
@@ -425,18 +434,21 @@ class ControlArbiter:
 
         linear = _clamp(linear_mps, -self.max_linear_speed, self.max_linear_speed)
         angular = _clamp(angular_rps, -self.max_angular_speed, self.max_angular_speed)
+        lateral = _clamp(lateral_mps, -self.max_linear_speed, self.max_linear_speed)
 
         try:
-            self.motor_hal.set_velocity(VelocityCommand(linear_mps=linear, angular_rps=angular))
+            self.motor_hal.set_velocity(VelocityCommand(linear_mps=linear, angular_rps=angular, lateral_mps=lateral))
         except MotorSafetyError as exc:
             return self._hal_failure(exc)
 
         self.last_linear = linear
         self.last_angular = angular
+        self.last_lateral = lateral
         self.last_manual_input = time.monotonic()
         return {
             'status': 'ok',
             'linear_mps': linear,
+            'lateral_mps': lateral,
             'angular_rps': angular,
             'mode': 'manual',
         }
@@ -470,6 +482,7 @@ class ControlArbiter:
         )
         self.last_linear = linear
         self.last_angular = angular
+        self.last_lateral = 0.0
         return {
             'status': 'ok',
             'mode': 'autonomous',
@@ -525,6 +538,7 @@ class ControlArbiter:
             logger.error('Motor stop failed: %s', exc)
         self.last_linear = 0.0
         self.last_angular = 0.0
+        self.last_lateral = 0.0
         self.autonomy_command = None
         return {'status': 'stopped'}
 

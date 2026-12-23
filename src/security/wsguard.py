@@ -9,7 +9,7 @@ DRIVE_MIN_INTERVAL_S = 0.02            # 50 Hz
 _FIELDS = {
     'heartbeat': {'type', 'seq'},
     'stop': {'type', 'seq'},
-    'drive': {'type', 'seq', 'linear', 'angular', 'arm_epoch'},
+    'drive': {'type', 'seq', 'linear', 'lateral', 'angular', 'arm_epoch'},
     'head': {'type', 'seq', 'pan_deg', 'tilt_deg', 'center'},
 }
 
@@ -44,7 +44,8 @@ class MessageGuard:
             return None, self._reject('seq_required')
         if seq <= self.last_seq:
             return None, self._reject('replayed_seq')
-        if kind == 'drive' and not (_num(msg.get('linear', 0.0), 10) and _num(msg.get('angular', 0.0), 10)):
+        if kind == 'drive' and not (_num(msg.get('linear', 0.0), 10) and _num(msg.get('angular', 0.0), 10)
+                                    and _num(msg.get('lateral', 0.0), 10)):
             return None, self._reject('invalid_drive_values')
         if kind == 'drive' and 'arm_epoch' in msg and (not isinstance(msg['arm_epoch'], int) or isinstance(msg['arm_epoch'], bool)):
             return None, self._reject('invalid_arm_epoch')

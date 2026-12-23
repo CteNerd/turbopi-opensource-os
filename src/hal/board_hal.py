@@ -114,13 +114,14 @@ class BoardMotorHAL(BaseMotorHAL):
         if not self._state.armed:
             raise MotorSafetyError('Motors are disarmed')
         vx = _clamp(command.linear_mps / self.calibration.max_linear_speed, -1.0, 1.0)
+        vy = _clamp(command.lateral_mps / self.calibration.max_linear_speed, -1.0, 1.0)
         wz = -_clamp(command.angular_rps / self.calibration.max_angular_speed, -1.0, 1.0)
         try:
-            self.client.drive(vx, 0.0, wz, self.lease_ms)
+            self.client.drive(vx, vy, wz, self.lease_ms)
         except (BoardLinkError, BoardRejected) as exc:
             self._lost()
             raise MotorSafetyError(str(exc)) from exc
-        self._last_vec = (vx, 0.0, wz)
+        self._last_vec = (vx, vy, wz)
         self._last_sent = time.monotonic()
         self._state = MotorState(armed=True, last_command=command)
         return (vx, vx)

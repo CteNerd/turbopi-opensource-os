@@ -1065,7 +1065,24 @@ class APIHandler(BaseHTTPRequestHandler):
         auth, source = self._auth, self.client_address[0]
         if (method, path) == ('GET', '/auth/me'):
             p = self._principal
-            self._send_json_response(200, {'client_id': p.client_id, 'name': p.name, 'role': p.role})
+            session = getattr(self._decision, 'session', None)
+            self._send_json_response(200, {'client_id': p.client_id, 'name': p.name, 'role': p.role,
+                                           'csrf': session.csrf if session else None})
+        elif method == 'GET' and path in TELEOP_ASSETS:
+            name, ctype = TELEOP_ASSETS[path]
+            try:
+                with open(os.path.join(TELEOP_DIR, name), 'rb') as fh:
+                    data = fh.read()
+            except OSError:
+                self._send_json_response(404, {'error': 'not_found'})
+                return True
+            self.send_response(200)
+            for k, v in (('Content-Type', ctype), ('Content-Length', str(len(data))), ('Cache-Control', 'no-store'),
+                         ('Content-Security-Policy', TELEOP_CSP), ('X-Content-Type-Options', 'nosniff'),
+                         ('Referrer-Policy', 'no-referrer'), ('X-Frame-Options', 'DENY')):
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
         elif (method, path) == ('POST', '/auth/login'):
             body = self._read_small_json()
             if body is None:
@@ -1100,7 +1117,8 @@ class APIHandler(BaseHTTPRequestHandler):
                 self._send_json_response(403, {'error': 'forbidden', 'message': 'origin not allowed'})
             else:
                 self._send_json_response(200, {'ticket': auth.issue_ticket(self._decision, origin), 'expires_in_s': 30,
-                                               'subprotocol': 'jarvis.v1'}, {'Cache-Control': 'no-store'})
+                                               'subprotocol': 'jarvis.v1',
+                                               'ws_port': startup_config()['API_WS_PORT']}, {'Cache-Control': 'no-store'})
         elif (method, path) == ('POST', '/control/confirm'):
             body = self._read_small_json()
             if body is None:
@@ -2257,6 +2275,16 @@ def install_stop_on_exit(arbiter) -> None:
 
 
 WS_SUBPROTOCOL = 'jarvis.v1'
+TELEOP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'ui', 'teleop')
+TELEOP_ASSETS = {
+    '/': ('index.html', 'text/html; charset=utf-8'),
+    '/teleop.js': ('teleop.js', 'application/javascript; charset=utf-8'),
+    '/teleop_logic.js': ('teleop_logic.js', 'application/javascript; charset=utf-8'),
+    '/teleop.css': ('teleop.css', 'text/css; charset=utf-8'),
+}
+# Static, secret-free assets; every data call the page makes is authenticated (E5.4).
+TELEOP_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+              "connect-src 'self' ws: wss:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 REVOCATION_POLL_S = 0.5
 
 

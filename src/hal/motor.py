@@ -42,6 +42,7 @@ class VelocityCommand:
 
     linear_mps: float = 0.0
     angular_rps: float = 0.0
+    lateral_mps: float = 0.0   # mecanum strafe, + = right (sign unverified until P34, #105); ignored by differential backends
 
 
 @dataclass(frozen=True)

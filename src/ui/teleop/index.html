@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0b0f14">
+<title>JARVIS Teleoperation</title>
+<link rel="stylesheet" href="/teleop.css">
+</head>
+<body>
+<div id="login" class="screen" hidden>
+  <form id="loginForm" autocomplete="off">
+    <h1>JARVIS</h1>
+    <p>Supervised teleoperation</p>
+    <input id="tokenInput" type="password" inputmode="text" autocapitalize="off" autocorrect="off" spellcheck="false"
+           placeholder="Access token" aria-label="Access token" required>
+    <button id="loginBtn" type="submit">Sign in</button>
+    <p id="loginMsg" class="msg" role="alert"></p>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <header id="bar">
+    <span id="stateBadge" class="badge safe">DISARMED</span>
+    <span id="simBadge" class="badge sim">SIMULATION</span>
+    <span id="battery" class="chip unknown">Battery n/a</span>
+    <span id="link" class="chip unknown">Link: connecting</span>
+    <span id="who" class="chip"></span>
+    <button id="logoutBtn" class="small" type="button">Sign out</button>
+  </header>
+  <div id="notice" class="notice" role="status" hidden></div>
+
+  <main>
+    <section id="videoBox">
+      <div id="viewport"><img id="video" alt="Live camera" draggable="false"><div id="simLabel">SIMULATED CAMERA</div>
+        <div id="videoState">connecting</div></div>
+      <div id="readout">
+        <span>fwd <b id="rLin">0.00</b></span><span>side <b id="rLat">0.00</b></span><span>turn <b id="rAng">0.00</b></span>
+        <span>pan <b id="rPan">0</b>&deg;</span><span>tilt <b id="rTilt">0</b>&deg;</span><span>epoch <b id="rEpoch">0</b></span>
+      </div>
+    </section>
+
+    <section id="controls">
+      <button id="estopBtn" type="button" aria-label="Emergency stop">E-STOP</button>
+      <div id="armRow">
+        <button id="armBtn" type="button">ARM</button>
+        <button id="disarmBtn" type="button">DISARM</button>
+        <button id="clearBtn" type="button" hidden>CLEAR E-STOP</button>
+        <label id="speedBox">Speed <select id="speed" aria-label="Speed limit">
+          <option value="0.25">25%</option><option value="0.5" selected>50%</option><option value="1">100%</option></select></label>
+      </div>
+      <div id="pads">
+        <div class="padWrap"><div id="movePad" class="pad round" aria-label="Move: forward and strafe"><div id="moveKnob" class="knob"></div></div>
+          <span class="cap">MOVE / STRAFE</span></div>
+        <div class="padWrap"><div id="turnPad" class="pad bar" aria-label="Rotate"><div id="turnKnob" class="knob"></div></div>
+          <span class="cap">TURN</span></div>
+        <div class="padWrap"><div id="headPad" class="pad round head" aria-label="Camera pan and tilt"><div id="headKnob" class="knob"></div></div>
+          <span class="cap">CAMERA <button id="centerBtn" class="small" type="button">center</button></span></div>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="/teleop_logic.js"></script>
+<script src="/teleop.js"></script>
+</body>
+</html>
