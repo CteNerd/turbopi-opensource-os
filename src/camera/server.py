@@ -50,7 +50,7 @@ LOGIN_PAGE = b"""<!doctype html><meta name=viewport content="width=device-width,
 VIEW_PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <title>JARVIS Vision</title><body style="margin:0;background:#111;color:#eee;font-family:sans-serif">
 <div id=banner style="padding:.4em .8em;background:%(bg)s">%(label)s &middot; read-only &middot; <span id=st>connecting</span></div>
-<img id=v src="/stream" style="width:100%%;display:block" alt="Live camera">
+<div style="width:100%%;aspect-ratio:16/9;max-height:calc(100vh - 2.4em);background:#000"><img id=v src="/stream" style="width:100%%;height:100%%;object-fit:contain;display:block" alt="Live camera"></div>
 <script>
 const v=document.getElementById('v'),st=document.getElementById('st'),bn=document.getElementById('banner');
 const base=bn.style.background;

@@ -180,3 +180,8 @@ def test_silent_tcp_client_cannot_block_tls_accept(tmp_path):
         assert c.getresponse().status == 200
     finally:
         silent.close(); srv.shutdown(); srv.server_close(); src.stop()
+
+
+def test_viewer_is_responsive_16_9_without_stretching(svc):
+    _, body = req(svc, 'GET', '/', BEARER)
+    assert b'aspect-ratio:16/9' in body and b'object-fit:contain' in body
