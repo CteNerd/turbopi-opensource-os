@@ -8,16 +8,28 @@ Three product milestones. Engineering issues are reused, not duplicated. All gua
 | **MVP 2 — Control** | Supervised teleop: mecanum drive, pan/tilt, telemetry, battery, E-stop. Simulation first. | https://github.com/CteNerd/turbopi-opensource-os/issues/116 | Simulation (L1) now. Powered work is on hold (#108). L2 is non-motion checks only, L3 is approved bench characterization, and **operational supervised teleoperation needs L4** (ADR-0012) |
 | **MVP 3 — Intelligence** | .NET 10 Core on the M1, device gateway, voice, AI providers, vision, MCP, authorized autonomy. | https://github.com/CteNerd/turbopi-opensource-os/issues/117 | Simulation-only work (e.g. #96, L1) is not gated by MVP 2. Physical autonomy needs the MVP 2 gates, L4 evidence and **L5** (ADR-0012) |
 
-## MVP 1 — Vision
-- Reused: camera HAL and MJPEG framing (closed #19).
-- New: `src/camera/` standalone read-only service; runbook `docs/revival/MVP1_VISION_RUNBOOK.md`.
-- Acceptance (all required): real robot frames on the iPad; `/status` reports `source: camera`; unauthenticated requests are refused. Simulated video never counts.
-- Follow-on: TLS and viewer/operator roles (#85, E5.4).
+## MVP 1 — Vision: delivered, pending PR #120 and iPad check
+- Delivered: `src/camera/` read-only HTTPS camera service with token auth; the owner verified the live feed on **iPhone Safari** (real camera, RECOVERY, battery OFF); interruption and recovery tested. Runbook and helper: `docs/revival/MVP1_VISION_RUNBOOK.md`, `tools/camera/vision.sh`.
+- Still open: **iPad Safari** has not been tested; merge of #120; the service is temporary (tmpfs, started by hand) until E5 and a service design exist.
+- Acceptance (all required): real frames; `/status` reports `source: camera`; unauthenticated requests refused. Simulated video never counts.
+- Known limits: the camera offers only 640x480 (4:3) at about 12.7 fps, shown letterboxed in a 16:9 viewport; one process can hold the camera at a time (vendor stack conflicts); shared token, no per-user roles yet (#85, E5.3).
 
-## MVP 2 — Control
-- Safety core: S1-1..S1-6 done (#97-#99, #103, #112, #113); hardening #114.
-- Open engineering: #81 (E1 triage), #82, #83, #84 (board driver), #85 (E5 security), #86 (E6 hardware validation), #100, #101, #104.
-- Owner decisions gating hardware: #105 (P34), #106 (P32), #108.
+## MVP 2 — Control: critical path to supervised browser teleoperation
+Operational teleop is **L4** (ADR-0012). Two tracks run in parallel; the hardware track is the long pole.
+
+**Software track (L1, no owner gate, start now):**
+1. E4.3 arbiter to board client; remove the in-process vendor SDK from the API (#84).
+2. E5.2-E5.4 TLS, per-client tokens, viewer/operator roles, WS tickets, revocation, reusing the MVP 1 camera pattern (#85).
+3. Browser teleop UI against the sim board: drive pad (mecanum), pan/tilt, E-stop, battery and link telemetry, camera view, all through the arbiter (#84, #116).
+4. E4.4 OS-enforced board exclusivity; E4.9 E-stop key; #100 quarantine of legacy actuating probe scripts; #101 validated config for units.
+
+**Hardware track (owner gates, in order):**
+1. Owner decisions: #108 (battery-switch guardrail vs L3), #106 (L2 telemetry start), #105 (P34 first-motion procedure).
+2. E1.1a battery go decision, then L2 (E6.1 protocol, E6.2 cutoff verification) with E4.6 hardware backend in BENCH only (#81, #84, #86).
+3. L3: E6.3 failsafe gate matrix, E6.5/E6.6 wheel and servo mapping (blocked by #105); E6.4 interlock if the gate fails.
+4. L4: E6.8 floor teleop at reduced speed, only with ADR-0005 evidence bound to the current build.
+
+Not on the critical path: voice, AI, autonomy, image distribution (E7-E9).
 
 ## MVP 3 — Intelligence
 - #87 (E7 Core), #88 (E8 voice/vision/autonomy), #89 (E9 image distribution).
