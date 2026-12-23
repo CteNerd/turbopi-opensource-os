@@ -331,7 +331,14 @@ class ControlArbiter:
         self.last_linear = 0.0
         self.last_angular = 0.0
         self.autonomy_command = None
-        self.motor_hal.arm()
+        try:
+            self.motor_hal.arm()
+        except MotorSafetyError as exc:
+            # The board refused (battery, link, fault, lease...) or is unreachable: stay disarmed.
+            logger.error('Motor arm refused: %s', exc)
+            self.last_linear = 0.0
+            self.last_angular = 0.0
+            return {'status': 'blocked', 'message': f'Cannot arm: {exc}'}
         self.arm_epoch += 1
         self.deadman_triggered = False
         self.last_heartbeat = time.monotonic()
@@ -360,9 +367,10 @@ class ControlArbiter:
         self._emit('estop')
         self._leave_armed()
         try:
-            self.motor_hal.disarm()
+            # A board-backed HAL latches the board's own E-stop (survives sessions, E4.11).
+            getattr(self.motor_hal, 'estop', self.motor_hal.disarm)()
         except MotorSafetyError as exc:
-            logger.error('Motor disarm during E-Stop failed: %s', exc)
+            logger.error('Motor E-Stop/disarm failed: %s', exc)
         self.last_linear = 0.0
         self.last_angular = 0.0
         self.autonomy_command = None
@@ -373,6 +381,14 @@ class ControlArbiter:
         """Clear E-Stop latch, keeping motors disarmed until explicit arm.
 
         If a battery fault is still latched the state becomes FAULT, not DISARMED."""
+        clear = getattr(self.motor_hal, 'clear_estop', None)
+        if clear is not None:
+            try:
+                clear()
+            except MotorSafetyError as exc:
+                # The board keeps the latch (and so do we): clearing needs a valid board-side grant.
+                logger.error('Board E-Stop clear refused: %s', exc)
+                return {'status': 'blocked', 'message': f'Cannot clear E-Stop: {exc}'}
         self.estop_latched = False
         self.deadman_triggered = False
         self._emit('estop_clear')
@@ -382,6 +398,9 @@ class ControlArbiter:
     def heartbeat(self) -> None:
         """Record liveness signal from active control client."""
         self.last_heartbeat = time.monotonic()
+        renew = getattr(self.motor_hal, 'renew_lease', None)
+        if renew is not None:
+            renew()
         # Clear deadman trigger when heartbeat is received (safety re-enabled)
         if self.deadman_triggered:
             self.deadman_triggered = False

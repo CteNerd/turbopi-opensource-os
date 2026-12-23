@@ -299,32 +299,16 @@ def create_motor_hal_from_env(config=None) -> BaseMotorHAL:
     except ConfigError as exc:
         raise MotorSafetyError(str(exc)) from exc
     backend = cfg['HAL_MOTOR_BACKEND']
-    vendor_required = cfg['HAL_MOTOR_VENDOR_REQUIRED']
-    logger.info(f"[HAL] Requested HAL_MOTOR_BACKEND={backend} (required={vendor_required})")
+    logger.info(f"[HAL] Requested HAL_MOTOR_BACKEND={backend}")
     if backend == 'vendor':
-        try:
-            logger.info("[HAL] Attempting to instantiate HiwonderTurboPiMotorHAL (vendor backend)")
-            hal = HiwonderTurboPiMotorHAL(config=cfg)
-            logger.info("[HAL] Successfully instantiated HiwonderTurboPiMotorHAL")
-            return hal
-        except MotorSafetyError as exc:
-            logger.error(f"[HAL] MotorSafetyError during vendor backend instantiation: {exc}", exc_info=True)
-            if vendor_required:
-                logger.critical('[HAL] HAL_MOTOR_BACKEND=vendor but vendor backend is unavailable and required; raising error.')
-                raise MotorSafetyError(
-                    'HAL_MOTOR_BACKEND=vendor but vendor backend is unavailable while HAL_MOTOR_VENDOR_REQUIRED=true'
-                ) from exc
-            logger.warning('[HAL] Falling back to SimulatedMotorHAL because vendor backend is unavailable: %s', str(exc))
-            return SimulatedMotorHAL(calibration=MotorCalibration.from_config(cfg))
-        except Exception as exc:
-            logger.error(f"[HAL] Unexpected error during vendor backend instantiation: {exc}", exc_info=True)
-            if vendor_required:
-                logger.critical('[HAL] HAL_MOTOR_BACKEND=vendor but vendor backend is unavailable and required; raising error.')
-                raise MotorSafetyError(
-                    'HAL_MOTOR_BACKEND=vendor but vendor backend is unavailable while HAL_MOTOR_VENDOR_REQUIRED=true'
-                ) from exc
-            logger.warning('[HAL] Falling back to SimulatedMotorHAL due to unexpected error: %s', str(exc))
-            return SimulatedMotorHAL(calibration=MotorCalibration.from_config(cfg))
+        # E4.3 / ADR-0004: the API process never opens vendor hardware. jarvis-board owns it.
+        raise MotorSafetyError(
+            'E_CONFIG: in-process vendor hardware access is removed; use HAL_MOTOR_BACKEND=board '
+            '(jarvis-board owns the hardware, ADR-0004)'
+        )
+    if backend == 'board':
+        from hal.board_hal import BoardMotorHAL, board_link
+        return BoardMotorHAL(board_link(cfg, MotorSafetyError), MotorCalibration.from_config(cfg), config=cfg)
 
     if backend != 'sim':
         logger.warning('[HAL] Unknown HAL_MOTOR_BACKEND=%s (expected "sim" or "vendor"), falling back to sim', backend)

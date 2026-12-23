@@ -143,7 +143,9 @@ SCHEMA: Dict[str, KeySpec] = dict(
         _safety_int("CONTROL_LEASE_MS", 500),  # bounds enforced as a contradiction rule
         _k("MANUAL_OVERRIDE_TIMEOUT_MS", "int", default=500, min=1, max=5000),
         # --- Motor HAL ---
-        _k("HAL_MOTOR_BACKEND", "enum", default="sim", choices=("sim", "vendor")),
+        _k("HAL_MOTOR_BACKEND", "enum", default="sim", choices=("sim", "vendor", "board")),
+        _k("BOARD_SOCKET", "str", default=""),
+        _k("BOARD_GRANT_KEY_FILE", "str", default=""),
         _k("HAL_MOTOR_VENDOR_REQUIRED", "bool", default=False),
         _safety_int("HAL_MOTOR_MAX_DUTY", 35, lo=0, lo_excl=True, hi=100),
         _k("HAL_MOTOR_DISABLED_CHANNELS", "intset", default=frozenset()),
@@ -156,7 +158,7 @@ SCHEMA: Dict[str, KeySpec] = dict(
         _safety_float("HAL_MOTOR_CHANNEL_SCALE_3", 1.0, lo=0.0, hi=2.0),
         _safety_float("HAL_MOTOR_CHANNEL_SCALE_4", 1.0, lo=0.0, hi=2.0),
         # --- Head HAL (servo bounds are safety-critical calibration) ---
-        _k("HAL_HEAD_BACKEND", "enum", default="sim", choices=("sim", "vendor")),
+        _k("HAL_HEAD_BACKEND", "enum", default="sim", choices=("sim", "vendor", "board")),
         _k("HAL_HEAD_VENDOR_REQUIRED", "bool", default=False),
         _safety_float("HAL_HEAD_PAN_MIN_DEG", -70.0, lo=-180, hi=180),
         _safety_float("HAL_HEAD_PAN_MAX_DEG", 70.0, lo=-180, hi=180),

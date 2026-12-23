@@ -266,32 +266,16 @@ def create_head_hal_from_env(config=None) -> BaseHeadHAL:
     except ConfigError as exc:
         raise HeadSafetyError(str(exc)) from exc
     backend = cfg['HAL_HEAD_BACKEND']
-    vendor_required = cfg['HAL_HEAD_VENDOR_REQUIRED']
-    logger.info(f"[HAL] Requested HAL_HEAD_BACKEND={backend} (required={vendor_required})")
+    logger.info(f"[HAL] Requested HAL_HEAD_BACKEND={backend}")
     if backend == 'vendor':
-        try:
-            logger.info("[HAL] Attempting to instantiate HiwonderTurboPiHeadHAL (vendor backend)")
-            hal = HiwonderTurboPiHeadHAL(config=cfg)
-            logger.info("[HAL] Successfully instantiated HiwonderTurboPiHeadHAL")
-            return hal
-        except HeadSafetyError as exc:
-            logger.error(f"[HAL] HeadSafetyError during vendor backend instantiation: {exc}", exc_info=True)
-            if vendor_required:
-                logger.critical('[HAL] HAL_HEAD_BACKEND=vendor but vendor backend is unavailable and required; raising error.')
-                raise HeadSafetyError(
-                    'HAL_HEAD_BACKEND=vendor but vendor backend is unavailable while HAL_HEAD_VENDOR_REQUIRED=true'
-                ) from exc
-            logger.warning('[HAL] Falling back to SimulatedHeadHAL because vendor backend is unavailable: %s', str(exc))
-            return SimulatedHeadHAL(calibration=HeadCalibration.from_config(cfg))
-        except Exception as exc:
-            logger.error(f"[HAL] Unexpected error during vendor backend instantiation: {exc}", exc_info=True)
-            if vendor_required:
-                logger.critical('[HAL] HAL_HEAD_BACKEND=vendor but vendor backend is unavailable and required; raising error.')
-                raise HeadSafetyError(
-                    'HAL_HEAD_BACKEND=vendor but vendor backend is unavailable while HAL_HEAD_VENDOR_REQUIRED=true'
-                ) from exc
-            logger.warning('[HAL] Falling back to SimulatedHeadHAL due to unexpected error: %s', str(exc))
-            return SimulatedHeadHAL(calibration=HeadCalibration.from_config(cfg))
+        # E4.3 / ADR-0004: the API process never opens vendor hardware. jarvis-board owns it.
+        raise HeadSafetyError(
+            'E_CONFIG: in-process vendor hardware access is removed; use HAL_HEAD_BACKEND=board '
+            '(jarvis-board owns the hardware, ADR-0004)'
+        )
+    if backend == 'board':
+        from hal.board_hal import BoardHeadHAL, board_link
+        return BoardHeadHAL(board_link(cfg, HeadSafetyError), HeadCalibration.from_config(cfg), config=cfg)
 
     if backend != 'sim':
         logger.warning('[HAL] Unknown HAL_HEAD_BACKEND=%s (expected "sim" or "vendor"), falling back to sim', backend)
