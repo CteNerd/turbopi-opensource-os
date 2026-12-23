@@ -70,7 +70,7 @@ class TestStaticContract(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'node not available')
     def test_node_logic_tests(self):
-        out = subprocess.run(['node', '--test', os.path.join(UI, 'teleop_logic.test.js')], capture_output=True, text=True)
+        out = subprocess.run(['node', '--test', os.path.join(UI, 'teleop_logic.test.js'), os.path.join(UI, 'teleop_controller.test.js')], capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
 
@@ -232,8 +232,10 @@ class TestTeleopFlow(Browser):
         time.sleep(0.4)
         fl, fr, rl, rr = self.duty()
         self.assertTrue(fl < 0 < fr and rl > 0 > rr, self.duty())              # mecanum strafe: diagonal pairs oppose
+        self.assertEqual(self.state()['lateral_mps'], 0.25)                    # telemetry carries the accepted strafe
         self.assertEqual(self.send(ws, type='stop')['status'], 'stopped')      # finger lifted
         self.assertTrue(self.wait_for(lambda: self.duty() == (0.0, 0.0, 0.0, 0.0)))
+        self.assertEqual(self.state()['lateral_mps'], 0.0)
         self.assertTrue(self.core.armed)                                       # stop keeps ARMED; no auto-disarm surprise
 
     def test_forward_and_turn_are_distinct_wheel_patterns(self):

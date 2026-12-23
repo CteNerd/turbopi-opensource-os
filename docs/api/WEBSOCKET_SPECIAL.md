@@ -27,9 +27,12 @@ Low-latency manual control channel for teleoperation.
 {
   "type": "drive",
   "linear": 0.3,
+  "lateral": 0.1,
   "angular": -0.2,
   "arm_epoch": 7
 }
+
+`lateral` (m/s, optional, default 0) is the mecanum strafe, positive = right (sign unverified until #105). It is clamped to the linear limit, forwarded to the board as `vy`, and reported back in the acknowledgement and in `GET /control/state` as `lateral_mps` (the *accepted, clamped* value; it returns to `0` on every stop, disarm, E-stop, disconnect, re-arm and autonomous command). With authentication enabled (`docs/api/AUTH.md`) each message also needs a strictly increasing `seq`.
 
 `arm_epoch` is optional (an integer from `/control/state`). If omitted, the epoch at receipt is used.
 

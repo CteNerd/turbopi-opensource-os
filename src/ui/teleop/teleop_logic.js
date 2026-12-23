@@ -7,6 +7,7 @@
   var SEND_MS = 50;            // 20 Hz drive stream, well inside the 50 Hz server limit and the 500 ms lease
   var HEARTBEAT_MS = 200;
   var HEAD_SEND_MS = 100;
+  var STATE_MAX_AGE_MS = 1500; // telemetry older than this is stale: motion renewal stops and the UI shows NO LINK
 
   function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 
@@ -34,6 +35,8 @@
       angular: applyDeadzone(rot) * limit * maxAngular
     };
   }
+
+  function isFresh(lastAt, now, maxAge) { return !!lastAt && (now - lastAt) <= (maxAge === undefined ? STATE_MAX_AGE_MS : maxAge); }
 
   function isZero(cmd) { return cmd.linear === 0 && cmd.lateral === 0 && cmd.angular === 0; }
 
@@ -84,7 +87,7 @@
     return !!prev && !!cur && prev.armed && !cur.armed && !cur.estop_latched && !userRequested;
   }
 
-  return { DEADZONE: DEADZONE, SEND_MS: SEND_MS, HEARTBEAT_MS: HEARTBEAT_MS, HEAD_SEND_MS: HEAD_SEND_MS,
+  return { DEADZONE: DEADZONE, SEND_MS: SEND_MS, HEARTBEAT_MS: HEARTBEAT_MS, HEAD_SEND_MS: HEAD_SEND_MS, STATE_MAX_AGE_MS: STATE_MAX_AGE_MS, isFresh: isFresh,
            clamp: clamp, applyDeadzone: applyDeadzone, padVector: padVector, driveCommand: driveCommand,
            isZero: isZero, headCommand: headCommand, isSimulated: isSimulated, capabilities: capabilities,
            stateBadge: stateBadge, batteryInfo: batteryInfo, unexpectedDisarm: unexpectedDisarm };

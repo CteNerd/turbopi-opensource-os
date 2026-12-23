@@ -87,3 +87,10 @@ test('send cadence stays inside the server drive limit and below the lease', () 
   assert.ok(L.SEND_MS >= 20);            // server drops drive faster than 50 Hz
   assert.ok(L.HEARTBEAT_MS < 500 / 2);   // renews well inside a 500 ms lease
 });
+
+test('telemetry freshness has a hard deadline', () => {
+  assert.strictEqual(L.isFresh(0, 5000), false);
+  assert.strictEqual(L.isFresh(1000, 1000 + L.STATE_MAX_AGE_MS), true);
+  assert.strictEqual(L.isFresh(1000, 1001 + L.STATE_MAX_AGE_MS), false);
+  assert.ok(L.STATE_MAX_AGE_MS < 2000);
+});

@@ -136,5 +136,31 @@ class TestControlArbiter(unittest.TestCase):
         self.assertEqual(result['status'], 'blocked')
 
 
+    def test_lateral_velocity_is_clamped_reported_and_zeroed_on_every_stop_path(self):
+        a = self.arbiter
+        a.arm()
+        self.assertEqual(a.apply_drive(0.0, 0.0, lateral_mps=0.2)['lateral_mps'], 0.2)
+        self.assertEqual(a.get_state().lateral_mps, 0.2)
+        self.assertEqual(a.get_state().to_dict()['lateral_mps'], 0.2)
+        self.assertEqual(a.apply_drive(0.0, 0.0, lateral_mps=-9.0)['lateral_mps'], -0.5)      # clamped to MAX_LINEAR_SPEED
+        self.assertEqual(a.get_state().lateral_mps, -0.5)
+        for stop in (a.stop, a.disarm, a.engage_estop, a.on_disconnect):
+            a.clear_estop()
+            a.arm()
+            a.apply_drive(0.0, 0.0, lateral_mps=0.3)
+            stop()
+            self.assertEqual(a.get_state().lateral_mps, 0.0, stop.__name__)
+        a.clear_estop()
+        a.arm()
+        a.apply_drive(0.0, 0.0, lateral_mps=0.3)
+        a.arm()                                                                               # re-arm starts from zero
+        self.assertEqual(a.get_state().lateral_mps, 0.0)
+        a.apply_drive(0.0, 0.0, lateral_mps=0.3)
+        self.assertEqual(a.apply_autonomy(BehaviorCommand(behavior='follow', linear_mps=0.1, angular_rps=0.0))['status'], 'overridden')
+        time.sleep(0.15)                                                                      # manual override window ends
+        a.apply_autonomy(BehaviorCommand(behavior='follow', linear_mps=0.1, angular_rps=0.0))
+        self.assertEqual(a.get_state().lateral_mps, 0.0)
+
+
 if __name__ == '__main__':
     unittest.main()

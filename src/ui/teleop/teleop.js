@@ -9,15 +9,16 @@
   var $ = function (id) { return document.getElementById(id); };
   var S = { csrf: null, role: null, who: '', st: null, httpOk: false, failures: 0, ws: null, wsOpen: false, seq: 0,
             speed: 0.5, move: { x: 0, y: 0, on: false }, turn: { v: 0, on: false }, head: { x: 0, y: 0, on: false },
-            lastSent: 0, lastHeadSent: 0, wasMoving: false, userDisarm: false, pending: null, videoAt: 0 };
+            lastSent: 0, lastHeadSent: 0, wasMoving: false, userDisarm: false, pending: null, videoAt: 0,
+            lastStateAt: 0, inflightAt: 0, pollId: 0 };
 
   /* ---------------- HTTP ---------------- */
-  function api(method, path, body, headers) {
+  function api(method, path, body, headers, signal) {
     var h = Object.assign({}, headers || {});
     if (method !== 'GET' && S.csrf) { h['X-CSRF-Token'] = S.csrf; }
     if (body !== undefined) { h['Content-Type'] = 'application/json'; }
     return fetch(path, { method: method, headers: h, credentials: 'same-origin', cache: 'no-store',
-                         body: body === undefined ? undefined : JSON.stringify(body) })
+                         signal: signal, body: body === undefined ? undefined : JSON.stringify(body) })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { status: r.status, body: j }; }); });
   }
   function uuid() {
@@ -36,7 +37,7 @@
     S.csrf = info.csrf; S.role = info.role; S.who = info.name || info.role;
     $('login').hidden = true; $('app').hidden = false;
     $('who').textContent = S.who + ' (' + S.role + ')';
-    setVideo(); poll(); connectWs();
+    setVideo(); S.lastStateAt = 0; poll(); connectWs();
   }
   $('loginForm').addEventListener('submit', function (e) {
     e.preventDefault();
@@ -52,18 +53,35 @@
   });
 
   /* ---------------- telemetry ---------------- */
+  var POLL_MS = 500, REQ_TIMEOUT_MS = 1000;
+  // Fixed cadence, never chained to a request settling: a hung request cannot stall polling or keep stale
+  // telemetry alive. Freshness is enforced by the watchdog below, not by fetch behaving.
   function poll() {
     if (!S.role) { return; }
-    api('GET', '/control/state').then(function (r) {
+    var now = Date.now();
+    if (S.inflightAt && now - S.inflightAt < REQ_TIMEOUT_MS * 2) { return; }
+    var id = ++S.pollId, ctl = window.AbortController ? new AbortController() : null;
+    S.inflightAt = now;
+    var timer = setTimeout(function () { if (ctl) { ctl.abort(); } }, REQ_TIMEOUT_MS);
+    api('GET', '/control/state', undefined, undefined, ctl ? ctl.signal : undefined).then(function (r) {
+      if (id !== S.pollId) { return; }                       // an abandoned request never revives telemetry
       if (r.status === 401) { showLogin('Session ended. Sign in again.'); return; }
       if (r.status !== 200) { throw new Error('state ' + r.status); }
-      S.failures = 0; S.httpOk = true;
-      if (L.unexpectedDisarm(S.st, r.body, S.userDisarm)) { notice('Disarmed by the safety system (lease, link or fault). Re-arm to continue.', true); }
+      var prev = S.st;
+      S.lastStateAt = Date.now(); S.httpOk = true;
+      if (L.unexpectedDisarm(prev, r.body, S.userDisarm)) { notice('Disarmed by the safety system (lease, link or fault). Re-arm to continue.', true); }
       if (r.body.armed) { S.userDisarm = false; }
+      if (prev && prev.arm_epoch !== r.body.arm_epoch) { releaseAll(true); }   // held input never survives an epoch change
       S.st = r.body; render();
-    }).catch(function () { if (++S.failures >= 2) { S.httpOk = false; sendStop(); render(); } })
-      .then(function () { setTimeout(poll, 500); });
+    }).catch(function () { /* the watchdog decides when telemetry is too old */ })
+      .then(function () { clearTimeout(timer); if (id === S.pollId) { S.inflightAt = 0; } });
   }
+  setInterval(poll, POLL_MS);
+  setInterval(function () {
+    if (S.role && S.httpOk && !L.isFresh(S.lastStateAt, Date.now(), L.STATE_MAX_AGE_MS)) {
+      S.httpOk = false; releaseAll(); render();               // stale: stop, invalidate held input, show NO LINK
+    }
+  }, 100);
 
   function render() {
     var st = S.st, link = S.httpOk, caps = L.capabilities(st, link, S.wsOpen, S.role);
@@ -81,11 +99,12 @@
     $('headPad').classList.toggle('disabled', !caps.canHead);
     $('speedBox').hidden = S.role === 'viewer';
     if (st) {
-      $('rLin').textContent = (st.linear_mps || 0).toFixed(2); $('rAng').textContent = (st.angular_rps || 0).toFixed(2);
+      $('rLin').textContent = (st.linear_mps || 0).toFixed(2); $('rLat').textContent = (st.lateral_mps || 0).toFixed(2); $('rAng').textContent = (st.angular_rps || 0).toFixed(2);
       $('rPan').textContent = Math.round(st.head_pan_deg); $('rTilt').textContent = Math.round(st.head_tilt_deg);
       $('rEpoch').textContent = st.arm_epoch;
     }
-    if (!caps.canDrive && S.wasMoving) { releaseAll(); }
+    if (!caps.canDrive && (S.move.on || S.turn.on || S.wasMoving)) { releaseAll(); }
+    if (!caps.canHead && S.head.on) { releaseAll(); }
   }
 
   /* ---------------- control channel ---------------- */
@@ -133,14 +152,14 @@
   bindPad('headPad', S.head, function (p) { var v = L.padVector(p.dx, p.dy, p.r.width / 2); S.head.x = v.x; S.head.y = v.y; knob('headKnob', v.x * 0.9, v.y * 0.9); },
           function () { knob('headKnob', S.head.x * 0.9, S.head.y * 0.9); }, false);   // head keeps its position; wheels untouched
   function releaseAll(skipSend) {
-    ['movePad', 'turnPad'].forEach(function (id) { $(id)._reset(); });
+    ['movePad', 'turnPad', 'headPad'].forEach(function (id) { $(id)._reset(); });   // wheels and head; the head is not re-centred
     S.wasMoving = false; if (!skipSend) { sendStop(); }
   }
   $('speed').addEventListener('change', function (e) { S.speed = parseFloat(e.target.value); });
 
   /* ---------------- stream loop ---------------- */
   setInterval(function () {
-    var st = S.st, now = Date.now(); if (!st || !S.wsOpen) { return; }
+    var st = S.st, now = Date.now(); if (!st || !S.wsOpen || !S.httpOk) { return; }   // stale telemetry: no drive, head or heartbeat renewal
     var cmd = L.driveCommand({ x: S.move.x, y: S.move.y }, S.turn.v, S.speed, st.max_linear_speed, st.max_angular_speed);
     var caps = L.capabilities(st, S.httpOk, S.wsOpen, S.role);
     var held = S.move.on || S.turn.on;
