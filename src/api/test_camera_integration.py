@@ -163,6 +163,120 @@ class TestLiveCamera(Rig):
         self.assertEqual((status, r.getheader('Retry-After')), (503, '5'))
 
 
+class BigFrameCamera(BaseCameraHAL):
+    """~256 KiB frames: a viewer that stops reading fills the socket buffers within a second or two."""
+    def get_frame(self):
+        return CameraFrame(b'\xff\xd8' + b'\0' * 262144 + b'\xff\xd9', 1, 1, 'jpeg', 'now')
+
+
+class TestRelayBounds(Rig):
+    """Relay lifetime and resources (ADR-0006): stalled or vanished viewers and a stalled upstream always release the
+    upstream connection and the viewer slot; the control path is unaffected."""
+
+    def setUp(self):
+        super().setUp()
+        self.slots = threading.BoundedSemaphore(1)
+        for p in (patch.object(APIHandler, '_stream_slots', self.slots), patch.object(APIHandler, 'RELAY_IO_TIMEOUT_S', 0.6)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def free(self, within=6.0):
+        end = time.time() + within
+        while time.time() < end:
+            if self.slots.acquire(blocking=False):
+                self.slots.release()
+                return True
+            time.sleep(0.05)
+        return False
+
+    def fresh_viewer_works(self):
+        status, body, _ = self.get('/video/stream?frames=2')
+        return status == 200 and body.count(b'\xff\xd8') >= 2
+
+    def raw(self, rcvbuf=None):
+        import socket
+        c = socket.socket()
+        if rcvbuf:
+            c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+        c.connect(('127.0.0.1', self.port))
+        c.sendall(f'GET /video/stream?seconds=600 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {self.viewer}\r\n\r\n'.encode())
+        return c
+
+    def state_ok(self):
+        return json.loads(self.get('/control/state')[1])['armed'] is False
+
+    def test_viewer_that_stops_reading_releases_slot_and_capacity_returns(self):
+        self.source.stop()
+        self.source = cs.FrameSource(BigFrameCamera(calibration=CameraCalibration(16, 16, 30)))
+        self.cam_srv.RequestHandlerClass  # same service; swap its source via a fresh one below
+        self.cam_srv.shutdown(); self.cam_srv.server_close()
+        self.source.start()
+        self.cam_srv = cs.create_server('127.0.0.1', 0, self.source, cs.Auth(CAM_TOKEN))
+        threading.Thread(target=self.cam_srv.serve_forever, daemon=True).start()
+        APIHandler._camera_upstream = CameraUpstream(f'http://127.0.0.1:{self.cam_srv.server_address[1]}', CAM_TOKEN, timeout=3)
+        time.sleep(0.5)
+        c = self.raw(rcvbuf=4096)
+        c.settimeout(3)
+        c.recv(1024)                                   # take the headers, then stop reading
+        self.assertFalse(self.slots.acquire(blocking=False), 'viewer holds the only slot while connected')
+        self.assertTrue(self.free(), 'a stalled viewer must not pin the slot')
+        c.close()
+        self.assertTrue(self.fresh_viewer_works(), 'reconnect gets a slot')
+        self.assertTrue(self.state_ok())
+
+    def test_viewer_disconnect_releases_slot(self):
+        self.wait = time.sleep(0.4)
+        c = self.raw()
+        c.recv(4096)
+        c.close()
+        self.assertTrue(self.free())
+        self.assertTrue(self.fresh_viewer_works())
+
+    def test_upstream_stall_releases_slot_and_ends_the_response(self):
+        import socket
+        stall = socket.socket(); stall.bind(('127.0.0.1', 0)); stall.listen(4)
+        self.addCleanup(stall.close)
+        held = []
+
+        def accept():
+            while True:
+                try:
+                    conn, _ = stall.accept()
+                except OSError:
+                    return
+                conn.recv(4096)
+                conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=b\r\n\r\n')   # then silence
+                held.append(conn)
+        threading.Thread(target=accept, daemon=True).start()
+        with patch.object(APIHandler, '_camera_upstream', CameraUpstream(f'http://127.0.0.1:{stall.getsockname()[1]}', CAM_TOKEN, timeout=3)):
+            t0 = time.time()
+            c = self.raw()
+            c.settimeout(8)
+            data = b''
+            while True:                                # the relay must end the response itself
+                chunk = c.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            self.assertLess(time.time() - t0, 6, 'bounded by the relay I/O timeout, not the 600 s stream length')
+            self.assertTrue(data.startswith(b'HTTP/1.0 200') or data.startswith(b'HTTP/1.1 200'))
+            c.close()
+            self.assertTrue(self.free())
+        for h in held:
+            h.close()
+        self.assertTrue(self.fresh_viewer_works())    # real service again
+        self.assertTrue(self.state_ok())
+
+    def test_repeated_reconnects_do_not_exhaust_slots(self):
+        time.sleep(0.4)
+        for _ in range(6):
+            c = self.raw()
+            c.recv(1024)
+            c.close()
+            self.assertTrue(self.free(), 'slot returned after each viewer')
+        self.assertTrue(self.fresh_viewer_works())
+
+
 class TestSimulatedCamera(Rig):
     live = False
 

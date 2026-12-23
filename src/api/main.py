@@ -779,6 +779,7 @@ class APIHandler(BaseHTTPRequestHandler):
     # MVP 1 camera service relayed to authenticated viewers (None: the in-process, simulated camera HAL).
     _camera_upstream: Optional[CameraUpstream] = None
     _stream_slots = threading.BoundedSemaphore(3)
+    RELAY_IO_TIMEOUT_S = 5.0     # every downstream write and upstream read in the relay is bounded by this
     _principal = None
     _control_lock = threading.Lock()
 
@@ -1728,6 +1729,7 @@ class APIHandler(BaseHTTPRequestHandler):
         conn = None
         try:
             try:
+                self.connection.settimeout(self.RELAY_IO_TIMEOUT_S)   # a viewer that stops reading cannot pin a slot (any transport)
                 conn, resp, ctype = self._camera_upstream.open_stream(frames)
             except UpstreamError as exc:
                 logging.warning('camera upstream: %s', exc)
@@ -1737,6 +1739,8 @@ class APIHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', ctype)
             self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
             self.end_headers()
+            if conn.sock is not None:
+                conn.sock.settimeout(self.RELAY_IO_TIMEOUT_S)         # upstream stall ends the relay
             deadline = time.monotonic() + seconds
             while time.monotonic() < deadline:
                 chunk = resp.read1(16384)
