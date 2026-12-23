@@ -1130,7 +1130,7 @@ class TestPr113Server(SocketHarness):
             while not stop.is_set():
                 n += 1
                 try:
-                    self.server.queue.put_nowait((dummy, {'op': 'drive' if n % 2 else 'get_state', 'seq': n}, 0))
+                    self.server.queue.put_nowait((dummy, {'op': 'drive' if n % 2 else 'get_state', 'seq': n}, 0, 0))
                 except Exception:
                     pass
         threads = [threading.Thread(target=flood, daemon=True) for _ in range(3)]
@@ -1169,6 +1169,112 @@ class TestNoHardwareReachable(unittest.TestCase):
                     self.assertNotIn(f'from {needle}', text, (name, needle))
         self.assertFalse(any('vendor' in n for n in BoardCore.__dict__ if n.startswith('backend')))
         self.assertEqual(BoardCore(clock=FakeClock(), config=validate_config({})).backend, 'sim')
+
+
+class TestIssue114Hardening(SocketHarness):
+    """Regressions for the six findings batched in issue #114."""
+
+    def hello(self, role='control'):
+        return TestSocketDaemon.hello(self, role)
+
+    def arm(self, c, n, lease_ms=500):
+        c.send({'v': 1, 'sid': c.sid, 'seq': 2, 'op': 'arm', 'lease_ms': lease_ms, 'grant': self.grant(c.sid, n)})
+        resp = c.recv()
+        self.assertTrue(resp['ok'], resp)
+        return resp['result']['arm_epoch']
+
+    def test_recurring_fault_restarts_the_recovery_dwell(self):
+        core, clock = make_core()
+        core.inject_link_loss()
+        core.inject_link_restore()
+        advance(core, clock, 100)
+        self.assertIsNotNone(core.faults['LINK_LOST'])          # absence timestamp started
+        core.inject_link_loss()                                  # loss and restore between ticks
+        self.assertIsNone(core.faults['LINK_LOST'])              # dwell restarts on every occurrence
+
+    def test_queued_lease_runs_from_receipt_and_expired_ones_are_rejected(self):
+        core, clock = make_core()
+        c = Cli(core)
+        now = core.now_ms()
+        late = core.handle({'v': 1, 'sid': c.sid, 'seq': 2, 'op': 'arm', 'lease_ms': 100, 'grant': c.grant('arm')},
+                           received_ms=now - 200)
+        self.assertEqual(late['error'], 'E_LEASE')
+        ok = core.handle({'v': 1, 'sid': c.sid, 'seq': 3, 'op': 'arm', 'lease_ms': 100, 'grant': c.grant('arm')},
+                         received_ms=now - 40)
+        self.assertTrue(ok['ok'], ok)
+        self.assertEqual(core.lease_deadline_ms, now - 40 + 100)
+
+    def test_integer_valued_float_leases_are_still_clamped_and_expired(self):
+        core, clock = make_core()
+        c = Cli(core)
+        now = core.now_ms()
+        for lease in (100.0, 1e2):
+            late = core.handle({'v': 1, 'sid': c.sid, 'seq': c.seq + 1, 'op': 'arm', 'lease_ms': lease,
+                                'grant': c.grant('arm')}, received_ms=now - 200)
+            c.seq += 1
+            self.assertEqual(late['error'], 'E_LEASE')
+
+    def test_queued_expiry_is_checked_after_session_and_replay_validation(self):
+        core, clock = make_core()
+        c = Cli(core)
+        now = core.now_ms()
+        core.session_closed(c.sid)
+        gone = core.handle({'v': 1, 'sid': c.sid, 'seq': 2, 'op': 'arm', 'lease_ms': 100, 'grant': c.grant('arm')},
+                           received_ms=now - 500)
+        self.assertEqual(gone['error'], 'E_SESSION')            # not E_LEASE
+        c2 = Cli(core)
+        ok = core.handle({'v': 1, 'sid': c2.sid, 'seq': 2, 'op': 'get_state'}, received_ms=now - 500)
+        self.assertTrue(ok['ok'])
+        replay = core.handle({'v': 1, 'sid': c2.sid, 'seq': 2, 'op': 'arm', 'lease_ms': 100, 'grant': c2.grant('arm')},
+                             received_ms=now - 500)
+        self.assertEqual(replay['error'], 'E_REPLAY')           # not E_LEASE
+
+    def test_a_sid_is_unusable_on_another_connection(self):
+        self.start()
+        a, _ = self.hello()
+        b, _ = self.hello(role='telemetry')
+        b.send({'v': 1, 'sid': a.sid, 'seq': 2, 'op': 'get_state'})
+        self.assertEqual(b.recv()['error']['code'], 'E_SESSION')
+
+    def test_a_rejected_estop_does_not_void_the_controllers_queue(self):
+        self.start()
+        a, _ = self.hello()
+        b, _ = self.hello(role='telemetry')
+        epoch = self.arm(a, 0x91)
+        self.server.paused.set()
+        time.sleep(0.05)
+        a.send({'v': 1, 'sid': a.sid, 'seq': 3, 'op': 'stop', 'arm_epoch': epoch})
+        time.sleep(0.1)
+        b.send({'v': 1, 'sid': a.sid, 'seq': 4, 'op': 'estop', 'source': 'operator'})   # not b's session
+        self.assertEqual(b.recv()['error']['code'], 'E_SESSION')
+        self.assertEqual(self.server.queue.qsize(), 1)
+        self.server.paused.clear()
+        self.assertTrue(a.recv()['ok'])
+
+    def test_lease_loss_voids_a_queued_arm(self):
+        self.start()
+        a, _ = self.hello()
+        self.arm(a, 0x92, lease_ms=100)
+        self.server.paused.set()
+        time.sleep(0.05)
+        a.send({'v': 1, 'sid': a.sid, 'seq': 3, 'op': 'arm', 'lease_ms': 500, 'grant': self.grant(a.sid, 0x93)})
+        time.sleep(0.1)
+        self.assertEqual(self.server.queue.qsize(), 1)
+        self.clock.t += 0.5
+        self.core.tick()                                         # lease expires
+        self.assertEqual(self.core.state, 'DISARMED')
+        self.assertEqual(self.server.queue.qsize(), 0)           # no re-arm without a new operator action
+        self.assertEqual(a.recv()['error']['code'], 'E_SESSION')
+        self.server.paused.clear()
+        time.sleep(0.1)
+        self.assertEqual(self.core.state, 'DISARMED')
+
+    def test_an_idle_connection_survives_the_socket_timeout(self):
+        self.start()
+        a, _ = self.hello()
+        time.sleep(1.4)                                          # longer than the writer's 1 s socket timeout
+        a.send({'v': 1, 'sid': a.sid, 'seq': 2, 'op': 'get_state'})
+        self.assertTrue(a.recv()['ok'])
 
 
 if __name__ == '__main__':
