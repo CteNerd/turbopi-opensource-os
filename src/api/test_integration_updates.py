@@ -26,6 +26,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'tools', 'r21'))
 import r21_guard  # noqa: E402  (R21: child processes run with the guard installed)
+from security.auth import ClientStore  # noqa: E402
 
 
 def _free_port():
@@ -59,6 +60,11 @@ def _api_env():
     port = _free_port()
     env['API_PORT'] = str(port)
     env['API_WS_PORT'] = str(_free_port())
+    # E5: the service refuses to start without a credential store and a loopback-or-TLS listener.
+    env['API_HOST'] = '127.0.0.1'
+    auth_dir = tempfile.mkdtemp(prefix='jauth')
+    env['AUTH_STATE_DIR'] = auth_dir
+    _, _TOKENS[port] = ClientStore(os.path.join(auth_dir, 'clients.json')).issue('test-admin', 'admin', 3600)
     for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
         env[key] = _DEAD_PROXY
     # Only loopback bypasses the dead proxy: the local release fixture (CR-02).
@@ -68,6 +74,7 @@ def _api_env():
 
 
 _LOOPBACK = 'localhost,127.0.0.1'
+_TOKENS = {}
 _FIXTURE_VERSION = '9.9.9'
 _FIXTURE_SHA256 = 'ab' * 32
 
@@ -207,7 +214,7 @@ def _check_updates_against_fixture(releases_url):
     try:
         # Make request to /updates/check
         conn = http.client.HTTPConnection('localhost', port, timeout=5)
-        conn.request('GET', '/updates/check')
+        conn.request('GET', '/updates/check', headers={'Authorization': f'Bearer {_TOKENS[port]}'})
         response = conn.getresponse()
         
         assert response.status == 200, f"Expected 200, got {response.status}"
@@ -242,7 +249,7 @@ def test_updates_apply_endpoint():
         try:
             # Make POST request to /updates/apply
             conn = http.client.HTTPConnection('localhost', port, timeout=5)
-            conn.request('POST', '/updates/apply', headers={'Origin': 'http://localhost:8081'})
+            conn.request('POST', '/updates/apply', headers={'Origin': 'http://localhost:8081', 'Authorization': f'Bearer {_TOKENS[port]}'})
             response = conn.getresponse()
             
             # Read response body
