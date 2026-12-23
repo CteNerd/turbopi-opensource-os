@@ -24,6 +24,7 @@ import base64
 import io
 import tarfile
 import tempfile
+from ssl import SSLError as ssl_error
 from typing import Optional, Dict
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from datetime import datetime, timezone
@@ -42,6 +43,10 @@ from config import (ConfigError, active_config, arm_block_reason, config_file_mo
 from control import ControlArbiter, ControlWebSocketBridge, FollowBehavior, TargetObservation
 from hal import CameraError, FakeCameraHAL, OpenCVCameraHAL
 from hal.camera import CameraCalibration
+from security.auth import ClientStore
+from security.service import AuthService
+from security.tls import make_http_server, require_transport
+from security.wsguard import MessageGuard
 
 # Import wake word engine and command parser (add path for imports)
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'voice'))
@@ -765,6 +770,11 @@ class APIHandler(BaseHTTPRequestHandler):
 
     # Global control arbiter for teleoperation
     _control_arbiter: Optional[ControlArbiter] = None
+
+    # E5.4: authentication and authorization. Fail closed: with no AuthService installed every
+    # protected route is refused (main() installs one; tests install a stub in src/api/conftest.py).
+    _auth: Optional[AuthService] = None
+    _principal = None
     _control_lock = threading.Lock()
 
     # Global camera HAL for video streaming
@@ -935,10 +945,12 @@ class APIHandler(BaseHTTPRequestHandler):
                          self.log_date_time_string(),
                          format % args))
 
-    def _send_json_response(self, status_code: int, payload: Dict):
+    def _send_json_response(self, status_code: int, payload: Dict, extra_headers: Optional[Dict[str, str]] = None):
         """Send a JSON response with the provided status code."""
         self.send_response(status_code)
         self.send_header('Content-Type', 'application/json')
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(json.dumps(payload).encode())
 
@@ -988,8 +1000,10 @@ class APIHandler(BaseHTTPRequestHandler):
         # the UI port must not trigger side effects (PR #99 review).
         request_host = (self.headers.get('Host') or '').split(':', 1)[0].lower()
         ui_port = startup_config()['UI_PORT']  # restart-required; same as the WS guard
-        if (not request_host or parsed_header.hostname.lower() != request_host
-                or parsed_header.port != ui_port):
+        # E5: the unified UI is served by this API, so its own origin (scheme-less netloc equals Host) is trusted too.
+        own_origin = parsed_header.netloc.lower() == (self.headers.get('Host') or '').lower()
+        if not own_origin and (not request_host or parsed_header.hostname.lower() != request_host
+                               or parsed_header.port != ui_port):
             self._send_json_response(403, {
                 'error': 'forbidden',
                 'message': 'Requests to this endpoint must originate from the TurboPi UI.'
@@ -1016,6 +1030,100 @@ class APIHandler(BaseHTTPRequestHandler):
         self.send_header('Access-Control-Allow-Headers', 'Content-Type')
         super().end_headers()
     
+    def _authorize(self, method: str) -> bool:
+        """Default-deny gate for every route (ADR-0006 section 1). Origin checks stay as defence in depth."""
+        path = urllib.parse.urlparse(self.path).path
+        if self._auth is None:
+            from security import policy
+            if policy.is_public(method, path):
+                return True
+            self._send_json_response(503, {'error': 'auth_unavailable', 'message': 'authentication is not configured'})
+            return False
+        decision = self._auth.decide(method, path, self.headers, self.client_address[0])
+        if decision.allowed:
+            self._principal, self._decision = decision.principal, decision
+            return True
+        extra = {'Retry-After': str(int(decision.retry_after) + 1)} if decision.status == 429 else None
+        self._send_json_response(decision.status, {'error': decision.code, 'message': decision.message}, extra)
+        return False
+
+    def _read_small_json(self, limit: int = 1024) -> Optional[Dict]:
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 <= length <= limit:
+                raise ValueError
+            body = json.loads(self.rfile.read(length).decode('utf-8')) if length else {}
+            if not isinstance(body, dict):
+                raise ValueError
+            return body
+        except (ValueError, UnicodeDecodeError):
+            self._send_json_response(400, {'error': 'bad_request', 'message': 'a small JSON object is required'})
+            return None
+
+    def handle_auth(self, method: str, path: str) -> bool:
+        """Auth endpoints. Returns True when the request was one of them."""
+        auth, source = self._auth, self.client_address[0]
+        if (method, path) == ('GET', '/auth/me'):
+            p = self._principal
+            self._send_json_response(200, {'client_id': p.client_id, 'name': p.name, 'role': p.role})
+        elif (method, path) == ('POST', '/auth/login'):
+            body = self._read_small_json()
+            if body is None:
+                return True
+            decision, sid, csrf = auth.login(body.get('token'), source)
+            if not decision.allowed:
+                self._send_json_response(decision.status, {'error': decision.code, 'message': decision.message})
+            else:
+                p = decision.principal
+                self._send_json_response(200, {'role': p.role, 'client_id': p.client_id, 'csrf': csrf},
+                                         {'Set-Cookie': auth.cookie_header(sid, auth.sessions.ttl_s),
+                                          'Cache-Control': 'no-store'})
+        elif (method, path) == ('POST', '/auth/logout'):
+            for part in (self.headers.get('Cookie') or '').split(';'):
+                name, _, value = part.strip().partition('=')
+                if name == 'jarvis_session':
+                    auth.sessions.destroy(value)
+            self._send_json_response(200, {'status': 'logged_out'}, {'Set-Cookie': auth.cookie_header('', 0)})
+        elif (method, path) == ('POST', '/auth/pair'):
+            body = self._read_small_json()
+            if body is None:
+                return True
+            decision, client_id, token = auth.pair(body.get('code'), str(body.get('name') or ''), source)
+            if not decision.allowed:
+                self._send_json_response(decision.status, {'error': decision.code, 'message': decision.message})
+            else:
+                self._send_json_response(200, {'client_id': client_id, 'role': 'operator', 'token': token},
+                                         {'Cache-Control': 'no-store'})
+        elif (method, path) == ('POST', '/ws/ticket'):
+            origin, host = self.headers.get('Origin'), self.headers.get('Host')
+            if not is_valid_control_ws_origin(origin, host, startup_config()['UI_PORT']) and not self._same_origin(origin, host):
+                self._send_json_response(403, {'error': 'forbidden', 'message': 'origin not allowed'})
+            else:
+                self._send_json_response(200, {'ticket': auth.issue_ticket(self._decision, origin), 'expires_in_s': 30,
+                                               'subprotocol': 'jarvis.v1'}, {'Cache-Control': 'no-store'})
+        elif (method, path) == ('POST', '/control/confirm'):
+            body = self._read_small_json()
+            if body is None:
+                return True
+            from security import policy
+            action = body.get('action')
+            if action not in policy.CONFIRM:
+                self._send_json_response(400, {'error': 'bad_request', 'message': 'unknown action'})
+            else:
+                self._send_json_response(200, {'confirm_token': auth.confirms.issue(self._principal, action),
+                                               'expires_in_s': 5}, {'Cache-Control': 'no-store'})
+        else:
+            return False
+        return True
+
+    @staticmethod
+    def _same_origin(origin: Optional[str], host: Optional[str]) -> bool:
+        """The unified UI is served by this API itself: Origin must name exactly this Host."""
+        if not origin or not host:
+            return False
+        parsed = urllib.parse.urlparse(origin)
+        return parsed.scheme in ('http', 'https') and parsed.netloc.lower() == host.lower()
+
     def do_OPTIONS(self):
         """Handle OPTIONS requests for CORS preflight"""
         self.send_response(200)
@@ -1025,6 +1133,10 @@ class APIHandler(BaseHTTPRequestHandler):
         """Handle GET requests"""
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if not self._authorize('GET'):
+            return
+        if self.handle_auth('GET', path):
+            return
 
         if path == '/health':
             self.handle_health()
@@ -1053,6 +1165,10 @@ class APIHandler(BaseHTTPRequestHandler):
     
     def do_POST(self):
         """Handle POST requests"""
+        if not self._authorize('POST'):
+            return
+        if self.handle_auth('POST', urllib.parse.urlparse(self.path).path):
+            return
         if self.path == '/updates/apply':
             self.handle_updates_apply()
         elif self.path == '/updates/config':
@@ -2140,8 +2256,26 @@ def install_stop_on_exit(arbiter) -> None:
         signal.signal(sig, _on_signal)
 
 
-def build_ws_handler(bridge, ui_port: int):
-    """WebSocket control handler (shared by main() and the S1-4 concurrency tests)."""
+WS_SUBPROTOCOL = 'jarvis.v1'
+REVOCATION_POLL_S = 0.5
+
+
+def _ws_ticket_from(headers) -> Optional[str]:
+    """The ticket travels as a ``ticket.<value>`` Sec-WebSocket-Protocol entry, never in the URL."""
+    for part in (headers.get('Sec-WebSocket-Protocol') or '').split(','):
+        part = part.strip()
+        if part.startswith('ticket.'):
+            return part[len('ticket.'):]
+    return None
+
+
+def build_ws_handler(bridge, ui_port: int, auth: Optional[AuthService] = None, allow_unauthenticated: bool = False):
+    """WebSocket control handler (shared by main() and the S1-4 concurrency tests).
+
+    Fail closed: without an AuthService the handler refuses every connection unless a test explicitly
+    passes ``allow_unauthenticated=True``. With auth: ticket handshake, per-message re-validation,
+    strict schema, strictly increasing ``seq``, drive rate limit, revocation closes within ~0.5 s.
+    A close while controlling means STOP then DISARMED (bridge.disconnect)."""
 
     async def ws_handler(websocket, path=None):
         path = path if path is not None else getattr(websocket, 'path', None)
@@ -2151,17 +2285,53 @@ def build_ws_handler(bridge, ui_port: int):
 
         origin = websocket.request_headers.get('Origin')
         host_header = websocket.request_headers.get('Host')
-        if not is_valid_control_ws_origin(origin, host_header, ui_port):
+        principal = None
+        if auth is not None:
+            host = (host_header or '').rsplit(':', 1)[0].lower().strip('[]')
+            parsed = urllib.parse.urlparse(origin or '')
+            if not origin or (parsed.hostname or '').lower() != host:
+                await websocket.close(code=1008, reason='Forbidden origin')
+                return
+            ticket = _ws_ticket_from(websocket.request_headers)
+            principal = auth.redeem_ticket(ticket, origin) if ticket else None
+            if principal is None or not principal.allows('operator'):
+                await websocket.close(code=1008, reason='Unauthorized')
+                return
+        elif not allow_unauthenticated:
+            await websocket.close(code=1008, reason='Authentication not configured')
+            return
+        elif not is_valid_control_ws_origin(origin, host_header, ui_port):
             await websocket.close(code=1008, reason='Forbidden origin')
             return
 
         connection_id = id(websocket)
         bridge.connect(connection_id)
+        guard = MessageGuard() if auth is not None else None
+
+        async def watch_revocation():
+            while True:
+                await asyncio.sleep(REVOCATION_POLL_S)
+                if not auth.principal_active(principal.client_id):
+                    await websocket.close(code=1008, reason='Revoked')
+                    return
+
+        watcher = asyncio.ensure_future(watch_revocation()) if auth is not None else None
         try:
             async for message in websocket:
+                if auth is not None:
+                    if not auth.principal_active(principal.client_id):      # ongoing validation, every message
+                        await websocket.close(code=1008, reason='Revoked')
+                        break
+                    forward, reply = guard.check(message)
+                    if reply is not None:
+                        await websocket.send(json.dumps(reply))
+                        continue
+                    message = json.dumps(forward)
                 result = bridge.handle_text(connection_id, message)
                 await websocket.send(json.dumps(result))
         finally:
+            if watcher is not None:
+                watcher.cancel()
             bridge.disconnect(connection_id)
 
     return ws_handler
@@ -2214,12 +2384,27 @@ def main():
     install_stop_on_exit(arbiter)
     bridge = ControlWebSocketBridge(arbiter)
     ui_port = cfg['UI_PORT']
-    ws_handler = build_ws_handler(bridge, ui_port)
+
+    # E5.2/E5.4: TLS on every listener (plaintext only on loopback) and a mandatory credential store.
+    try:
+        tls_ctx = require_transport(host, cfg['API_TLS_CERT'], cfg['API_TLS_KEY'])
+    except (PermissionError, OSError, ssl_error) as exc:
+        logging.critical('%s', exc)
+        sys.exit(78)
+    if not cfg['AUTH_STATE_DIR']:
+        logging.critical('E_CONFIG: AUTH_STATE_DIR is required (owner-only directory for the client store)')
+        sys.exit(78)
+    auth = AuthService(ClientStore(os.path.join(cfg['AUTH_STATE_DIR'], 'clients.json')), cfg['AUTH_STATE_DIR'],
+                       secure_cookie=tls_ctx is not None)
+    APIHandler._auth = auth
+    ws_handler = build_ws_handler(bridge, ui_port, auth=auth)
+    scheme = 'wss' if tls_ctx else 'ws'
 
     def run_websocket_server():
         async def runner():
-            async with ws_serve(ws_handler, host, ws_port):
-                logging.info(f"Control WebSocket listening on ws://{host}:{ws_port}/ws/control")
+            async with ws_serve(ws_handler, host, ws_port, ssl=tls_ctx, subprotocols=[WS_SUBPROTOCOL],
+                                max_size=4096):
+                logging.info(f"Control WebSocket listening on {scheme}://{host}:{ws_port}/ws/control")
                 while True:
                     APIHandler.get_control_arbiter().check_safety()
                     await asyncio.sleep(0.05)
@@ -2229,7 +2414,7 @@ def main():
     threading.Thread(target=run_websocket_server, daemon=True).start()
 
     # Use a threaded server so long-running stream handlers do not block all API routes.
-    server = ThreadingHTTPServer((host, port), APIHandler)
+    server = make_http_server(host, port, APIHandler, tls_ctx)
     
     try:
         server.serve_forever()

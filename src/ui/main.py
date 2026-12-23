@@ -1712,9 +1712,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 UI_SOCKET_TIMEOUT_S = 10
 
 
-def create_ui_server(host: str, port: int) -> ThreadingHTTPServer:
-    """Threaded UI server: one idle connection never blocks other requests."""
-    server = ThreadingHTTPServer((host, port), UIHandler)
+def create_ui_server(host: str, port: int, tls_context=None) -> ThreadingHTTPServer:
+    """Threaded UI server: one idle connection never blocks other requests (TLS handshake in the worker)."""
+    from security.tls import make_http_server
+    server = make_http_server(host, port, UIHandler, tls_context)
     server.daemon_threads = True
     return server
 
@@ -1785,7 +1786,13 @@ def main():
     logging.info(f"Access UI at: http://{host}:{port}/")
 
     # Create and start HTTP server
-    server = create_ui_server(host, port)
+    from security.tls import require_transport
+    try:
+        tls_context = require_transport(host, os.environ.get('API_TLS_CERT', ''), os.environ.get('API_TLS_KEY', ''))
+    except (PermissionError, OSError) as exc:    # E5.2: no plaintext listener off loopback
+        logging.critical('%s', exc)
+        sys.exit(78)
+    server = create_ui_server(host, port, tls_context)
     
     try:
         server.serve_forever()

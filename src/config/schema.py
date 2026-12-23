@@ -75,6 +75,7 @@ class KeySpec:
 _RESTART_KEYS = frozenset({
     "JARVIS_MODE", "JARVIS_EVIDENCE_IDS",
     "API_HOST", "API_PORT", "API_WS_PORT", "UI_HOST", "UI_PORT",
+    "API_TLS_CERT", "API_TLS_KEY", "AUTH_STATE_DIR",
     "MANUAL_OVERRIDE_TIMEOUT_MS",
     # Read once at construction/startup (logging setup, battery telemetry source).
     "LOG_LEVEL", "BATTERY_SIM_PROFILE",
@@ -119,6 +120,9 @@ SCHEMA: Dict[str, KeySpec] = dict(
         _k("API_HOST", "str", default="0.0.0.0"),
         _k("API_PORT", "port", default=8080),
         _k("API_WS_PORT", "port", default=8765),
+        _k("API_TLS_CERT", "str", default=""),
+        _k("API_TLS_KEY", "str", default=""),
+        _k("AUTH_STATE_DIR", "str", default=""),
         _k("UI_HOST", "str", default="0.0.0.0"),
         _k("UI_PORT", "port", default=8081),
         _k("UI_DRIVE_INVERT_STEERING", "bool", default=False),

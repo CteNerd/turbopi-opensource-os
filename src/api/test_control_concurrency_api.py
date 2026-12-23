@@ -97,7 +97,7 @@ class TestConcurrentControlStress(unittest.TestCase):
                 stop = asyncio.Event()
                 ws_state['stop'] = stop
                 ws_state['loop'] = asyncio.get_running_loop()
-                async with serve(build_ws_handler(bridge, ui_port), 'localhost', 0) as server:
+                async with serve(build_ws_handler(bridge, ui_port, allow_unauthenticated=True), 'localhost', 0) as server:
                     ws_state['port'] = server.sockets[0].getsockname()[1]
                     loop_ready.set()
                     while not stop.is_set():
