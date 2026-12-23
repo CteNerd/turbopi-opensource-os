@@ -15,8 +15,8 @@ Level **L0** (non-actuating). Actuator power stays OFF (battery switch OFF, ADR-
 |---|---|---|
 | A1 | Pi on its own supply, battery switch OFF, RECOVERY card (owner confirms) | Power state is the owner's |
 | A2 | Read-only inspection: camera nodes, OpenCV, running services, listeners, boot-time actuation paths | Robot access |
-| A3 | Copy `src/camera/`, `src/hal/`, `src/config/`, the server certificate, its key and the token file to a scratch directory on the robot (key and token mode 600) | Write on the robot |
-| A4 | Run in the foreground as an unprivileged user, no `sudo`, no unit (see below) | Camera device access and **network exposure** |
+| A3 | Copy `src/camera/`, `src/hal/`, `src/config/`, the server certificate, its key and the token into a **RAM-backed tmpfs directory** (`/dev/shm/<dir>`, mode 700). **Nothing is written to the RECOVERY card** (no files, credentials, bytecode or logs); the directory vanishes on reboot or on removal | Write to robot RAM only |
+| A4 | Run in the foreground as an unprivileged user with `PYTHONDONTWRITEBYTECODE=1`, no `sudo`, no unit, bound to the Wi-Fi interface address only (see below) | Camera device access and **network exposure** |
 | A5 | Open `https://<robot-name>:<port>/` in Safari on the iPad | |
 
 **Preconditions for A4 (stop if any fails):** no other process holds the camera device; no process started by the service or sharing its user can reach the board, I2C or serial paths; the motion API, UI and updater are neither started nor modified. If a vendor or project service already uses the camera, the owner decides how to free it (stopping a service is itself an approval item).
@@ -28,9 +28,9 @@ Level **L0** (non-actuating). Actuator power stays OFF (battery switch OFF, ADR-
 4. iPad: AirDrop `ca.pem`, install the profile (Settings → General → VPN & Device Management), then enable full trust (Settings → General → About → Certificate Trust Settings).
 
 ### Run (A4)
-`python3 src/camera/server.py --backend opencv --device <n> --host 0.0.0.0 --port <port> --allow-lan --tls-cert server.pem --tls-key server.key --token-file token`
+`cd /dev/shm/<dir> && PYTHONDONTWRITEBYTECODE=1 python3 src/camera/server.py --backend opencv --device <n> --host <wifi-interface-address> --port <port> --allow-lan --tls-cert server.pem --tls-key server.key --token-file token`
 
-`--allow-lan` is refused without both TLS flags. Only this one listener is added. Sessions use a Secure, HttpOnly, SameSite=Strict cookie. Stop with Ctrl-C.
+`--allow-lan` is refused without both TLS flags. Only this one listener is added, on one interface; do not bind `0.0.0.0` (the robot may have a second interface, and vendor services already listen on all interfaces). Sessions use a Secure, HttpOnly, SameSite=Strict cookie. Stop with Ctrl-C.
 
 Out of scope: installing packages, enabling a systemd unit, changing existing services, firewall changes, pan/tilt.
 
@@ -41,4 +41,4 @@ Generate on the Mac: `umask 077; python3 -c "import secrets;print(secrets.token_
 Real frames from the robot camera visible on the iPad; `/status` says `source: camera`; unauthenticated requests get 401; no actuator process or service was started. Simulated video is not acceptance.
 
 ## Rollback
-Ctrl-C the process; delete the scratch dir, key and token file. Nothing else on the robot changed.
+Ctrl-C the process, then `rm -rf /dev/shm/<dir>` (or reboot: tmpfs is cleared). The RECOVERY card is never written, so its verified state is unchanged. Any alternative that needs on-card files requires separate owner-approved working media, not RECOVERY.
