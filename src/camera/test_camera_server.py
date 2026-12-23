@@ -185,3 +185,28 @@ def test_silent_tcp_client_cannot_block_tls_accept(tmp_path):
 def test_viewer_is_responsive_16_9_without_stretching(svc):
     _, body = req(svc, 'GET', '/', BEARER)
     assert b'aspect-ratio:16/9' in body and b'object-fit:contain' in body
+
+
+def test_source_recovers_after_camera_failure(monkeypatch):
+    import time
+    from hal.camera import BaseCameraHAL, CameraError, CameraFrame
+
+    class Flaky(BaseCameraHAL):
+        fails = 3
+
+        def get_frame(self):
+            if Flaky.fails > 0:
+                Flaky.fails -= 1
+                raise CameraError('simulated unplug')
+            return CameraFrame(cs.SIM_JPEG, 1, 1, 'jpeg', 'now')
+
+    monkeypatch.setattr(cs, 'STALE_S', 0.5)
+    src = cs.FrameSource(Flaky(calibration=CameraCalibration(16, 16, 30)))
+    src.start()
+    try:
+        deadline = time.time() + 8
+        while src.latest()[1] is None and time.time() < deadline:
+            time.sleep(0.1)
+        assert src.latest()[1] is not None and src.last_error == ''      # recovered without a restart
+    finally:
+        src.stop()

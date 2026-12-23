@@ -37,6 +37,21 @@ Out of scope: installing packages, enabling a systemd unit, changing existing se
 ## Token
 Generate on the Mac: `umask 077; python3 -c "import secrets;print(secrets.token_urlsafe(32))" > token`. Keep it out of the repo and shell history.
 
+## Operating procedures (repeatable; helper: `tools/camera/vision.sh`)
+Set `JARVIS_CAMERA_PKI` to the private directory (outside the repo) that holds `ca.pem`, `server.pem`, `server.key` and `token` (mode 600).
+- **Start:** `tools/camera/vision.sh start` deploys code and credentials to tmpfs on the robot and runs the service bound to the Wi-Fi address (no sudo, no unit, RECOVERY untouched). It prints `/status`; `source` must be `camera`.
+- **Status / URL:** `tools/camera/vision.sh status`, `tools/camera/vision.sh url`.
+- **Stop:** `tools/camera/vision.sh stop` kills the process; `clean` also removes the tmpfs directory. A robot reboot clears everything, so start again afterwards.
+- **Onboard a device (iPhone or iPad, same Wi-Fi):** AirDrop `ca.pem` and install it (Settings → General → VPN & Device Management); enable full trust (Settings → General → About → Certificate Trust Settings); open the `url`, enter the token, and confirm the green LIVE CAMERA banner with non-zero fps. Move your hand in front of the lens to confirm the picture follows. Transfer the token with Universal Clipboard (`pbcopy < "$JARVIS_CAMERA_PKI/token"`) or AirDrop; never paste it into chat or an issue.
+- **Authentication:** one shared token, 5 failed attempts per minute lock a client out, sessions last 8 hours and are lost on restart (log in again). To rotate the token: write a new one (`umask 077; python3 -c "import secrets;print(secrets.token_urlsafe(32))" > token`), then `stop` and `start`. The server certificate is valid 90 days: re-issue it from the CA on the Mac and `start` again. The CA key never leaves the Mac.
+- **Recovery behaviour (tested):** if the service stops, open streams end and the page shows UNAVAILABLE; after `start`, `/status` is `available: true` and new streams deliver frames. If the camera read fails, the service retries by itself, and frames older than 3 s are never shown as live (regression test `test_source_recovers_after_camera_failure`).
+- **Camera conflicts:** only one process can use the camera. If the vendor stack has it, the page shows UNAVAILABLE; the owner decides whether to free it (stopping a service needs approval).
+
+## Verification record
+- Physical camera on RECOVERY (L0, battery OFF): real frames captured; 640x480 (4:3, no 16:9 mode) at about 12.7 fps; served over HTTPS with authentication from the Pi's RAM-backed filesystem.
+- Safari on **iPhone**: owner verified the live camera feed visually. **iPad Safari has not been tested** and is not recorded as verified.
+- Interruption and recovery: stream ended cleanly when the service stopped, the service refused connections while down, and a restart restored `source: camera` and streaming.
+
 ## Acceptance (MVP 1)
 Real frames from the robot camera visible on the iPad; `/status` says `source: camera`; unauthenticated requests get 401; no actuator process or service was started. Simulated video is not acceptance.
 
