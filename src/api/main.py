@@ -43,6 +43,7 @@ from config import (ConfigError, active_config, arm_block_reason, config_file_mo
 from control import ControlArbiter, ControlWebSocketBridge, FollowBehavior, TargetObservation
 from hal import CameraError, FakeCameraHAL, OpenCVCameraHAL
 from hal.camera import CameraCalibration
+from camera.upstream import CameraUpstream, UpstreamError
 from security.auth import ClientStore
 from security.service import AuthService
 from security.tls import make_http_server, require_transport
@@ -774,6 +775,10 @@ class APIHandler(BaseHTTPRequestHandler):
     # E5.4: authentication and authorization. Fail closed: with no AuthService installed every
     # protected route is refused (main() installs one; tests install a stub in src/api/conftest.py).
     _auth: Optional[AuthService] = None
+
+    # MVP 1 camera service relayed to authenticated viewers (None: the in-process, simulated camera HAL).
+    _camera_upstream: Optional[CameraUpstream] = None
+    _stream_slots = threading.BoundedSemaphore(3)
     _principal = None
     _control_lock = threading.Lock()
 
@@ -1170,6 +1175,8 @@ class APIHandler(BaseHTTPRequestHandler):
             self.handle_updates_config_get()
         elif path == '/video/stream':
             self.handle_video_stream(parsed.query)
+        elif path == '/video/source':
+            self.handle_video_source()
         elif path == '/video/stats':
             self.handle_video_stats()
         elif path == '/diagnostics/bundle':
@@ -1694,8 +1701,60 @@ class APIHandler(BaseHTTPRequestHandler):
         )
         self._send_json_response(200, {'status': 'accepted' if accepted else 'ignored'})
 
+    def handle_video_source(self):
+        """GET /video/source: what the pictures are. ``source`` is ``camera`` (real), ``sim`` or ``unknown``;
+        ``available`` is false whenever no fresh frame can be shown. Independent of motion/telemetry provenance."""
+        up = self._camera_upstream
+        if up is not None:
+            payload = up.status()
+        else:
+            cam = self.get_camera_hal()
+            payload = {'source': 'sim' if isinstance(cam, FakeCameraHAL) else 'camera', 'available': True,
+                       'fps': float(cam.calibration.fps), 'error': ''}
+        self._send_json_response(200, dict(payload, via='camera-service' if up is not None else 'in-process'),
+                                 {'Cache-Control': 'no-store'})
+
+    def _proxy_video_stream(self, query: str):
+        """Relay the MVP 1 camera service's MJPEG to this authenticated viewer (token stays server-side)."""
+        params = urllib.parse.parse_qs(query)
+        try:
+            frames = max(min(int(params.get('frames', ['0'])[0]), 10000), 0)
+            seconds = max(min(float(params.get('seconds', [str(DEFAULT_VIDEO_STREAM_SECONDS)])[0]), 3600.0), 0.1)
+        except ValueError:
+            frames, seconds = 0, DEFAULT_VIDEO_STREAM_SECONDS
+        if not self._stream_slots.acquire(blocking=False):
+            self._send_json_response(503, {'error': 'too_many_viewers'}, {'Retry-After': '5'})
+            return
+        conn = None
+        try:
+            try:
+                conn, resp, ctype = self._camera_upstream.open_stream(frames)
+            except UpstreamError as exc:
+                logging.warning('camera upstream: %s', exc)
+                self._send_json_response(502, {'error': 'camera_unavailable', 'message': 'camera service unavailable'})
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+            self.end_headers()
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                chunk = resp.read1(16384)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            logging.info('Video relay ended')
+        finally:
+            if conn is not None:
+                conn.close()
+            self._stream_slots.release()
+
     def handle_video_stream(self, query: str):
         """Handle GET /video/stream endpoint with multipart MJPEG output."""
+        if self._camera_upstream is not None:
+            return self._proxy_video_stream(query)
         camera = self.get_camera_hal()
         max_frames = 0
         max_seconds = DEFAULT_VIDEO_STREAM_SECONDS
@@ -2426,6 +2485,15 @@ def main():
                        secure_cookie=tls_ctx is not None)
     APIHandler._auth = auth
     ws_handler = build_ws_handler(bridge, ui_port, auth=auth)
+    if cfg['CAMERA_SERVICE_URL']:
+        try:
+            from camera.server import load_token
+            APIHandler._camera_upstream = CameraUpstream(cfg['CAMERA_SERVICE_URL'], load_token(cfg['CAMERA_SERVICE_TOKEN_FILE']),
+                                                         cfg['CAMERA_SERVICE_CA_FILE'])
+        except (ValueError, OSError) as exc:
+            logging.critical('E_CONFIG: camera service upstream unusable: %s', exc)
+            sys.exit(78)
+        logging.info('Camera: relaying the camera service (video only)')
     scheme = 'wss' if tls_ctx else 'ws'
 
     def run_websocket_server():

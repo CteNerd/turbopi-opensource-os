@@ -10,7 +10,7 @@
   var S = { csrf: null, role: null, who: '', st: null, httpOk: false, failures: 0, ws: null, wsOpen: false, seq: 0,
             speed: 0.5, move: { x: 0, y: 0, on: false }, turn: { v: 0, on: false }, head: { x: 0, y: 0, on: false },
             lastSent: 0, lastHeadSent: 0, wasMoving: false, userDisarm: false, pending: null, videoAt: 0,
-            lastStateAt: 0, inflightAt: 0, pollId: 0 };
+            lastStateAt: 0, inflightAt: 0, pollId: 0, cam: null, camAt: 0 };
 
   /* ---------------- HTTP ---------------- */
   function api(method, path, body, headers, signal) {
@@ -37,7 +37,7 @@
     S.csrf = info.csrf; S.role = info.role; S.who = info.name || info.role;
     $('login').hidden = true; $('app').hidden = false;
     $('who').textContent = S.who + ' (' + S.role + ')';
-    setVideo(); S.lastStateAt = 0; poll(); connectWs();
+    setVideo(); S.lastStateAt = 0; poll(); pollCam(); connectWs();
   }
   $('loginForm').addEventListener('submit', function (e) {
     e.preventDefault();
@@ -77,6 +77,12 @@
       .then(function () { clearTimeout(timer); if (id === S.pollId) { S.inflightAt = 0; } });
   }
   setInterval(poll, POLL_MS);
+  // Camera provenance is polled separately: pictures can be live while telemetry is simulated, and vice versa.
+  function pollCam() {
+    if (!S.role) { return; }
+    api('GET', '/video/source').then(function (r) { if (r.status === 200) { S.cam = r.body; S.camAt = Date.now(); render(); } }).catch(function () { /* stale after 6 s */ });
+  }
+  setInterval(pollCam, 2000);
   setInterval(function () {
     if (S.role && S.httpOk && !L.isFresh(S.lastStateAt, Date.now(), L.STATE_MAX_AGE_MS)) {
       S.httpOk = false; releaseAll(); render();               // stale: stop, invalidate held input, show NO LINK
@@ -86,10 +92,14 @@
   function render() {
     var st = S.st, link = S.httpOk, caps = L.capabilities(st, link, S.wsOpen, S.role);
     var b = L.stateBadge(st, link); var el = $('stateBadge'); el.textContent = b.text; el.className = 'badge ' + b.cls;
-    var sim = L.isSimulated(st); $('simBadge').hidden = !sim; $('simLabel').hidden = !sim;
+    var sim = L.isSimulated(st); $('simBadge').hidden = !sim;
+    var camFresh = L.isFresh(S.camAt, Date.now(), 6000), cb = L.cameraBadge(S.cam, camFresh);
+    $('camBadge').textContent = cb.text; $('camBadge').className = 'cam ' + cb.cls;
+    var pv = L.provenance(st, S.cam, camFresh); $('provenance').textContent = pv.text; $('provenance').className = 'prov ' + pv.cls;
+    $('rTag').textContent = sim ? 'SIMULATED' : '';
     if (st && !sim) { var h = $('simBadge'); h.hidden = false; h.textContent = 'HARDWARE: ' + st.motor_backend; h.className = 'badge bad'; }
     else { $('simBadge').textContent = 'SIMULATION'; $('simBadge').className = 'badge sim'; }
-    var bi = L.batteryInfo(st && st.battery); $('battery').textContent = bi.text; $('battery').className = 'chip ' + bi.cls;
+    var bi = L.batteryInfo(st && st.battery); $('battery').textContent = bi.text + (sim ? ' (simulated)' : ''); $('battery').className = 'chip ' + bi.cls;
     var lk = $('link'); lk.textContent = !link ? 'Link: LOST' : (S.wsOpen ? 'Link: live' : 'Link: control channel down');
     lk.className = 'chip ' + (!link ? 'bad' : (S.wsOpen ? 'ok' : 'warn'));
     $('armBtn').disabled = !caps.canArm; $('disarmBtn').disabled = !caps.canDisarm;

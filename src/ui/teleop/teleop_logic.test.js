@@ -94,3 +94,26 @@ test('telemetry freshness has a hard deadline', () => {
   assert.strictEqual(L.isFresh(1000, 1001 + L.STATE_MAX_AGE_MS), false);
   assert.ok(L.STATE_MAX_AGE_MS < 2000);
 });
+
+test('camera badge states what the pictures are, never what the robot does', () => {
+  assert.deepStrictEqual(L.cameraBadge({ source: 'camera', available: true, fps: 12.7 }, true), { text: 'LIVE CAMERA 12.7 fps', cls: 'live' });
+  assert.strictEqual(L.cameraBadge({ source: 'sim', available: true }, true).text, 'SIMULATED CAMERA');
+  assert.strictEqual(L.cameraBadge({ source: 'camera', available: false }, true).text, 'CAMERA UNAVAILABLE');
+  assert.strictEqual(L.cameraBadge({ source: 'camera', available: true }, false).text, 'CAMERA STATUS UNKNOWN');   // stale poll
+  assert.strictEqual(L.cameraBadge({ source: 'unknown', available: true }, true).cls, 'bad');
+  assert.strictEqual(L.cameraBadge(null, true).cls, 'bad');
+});
+
+test('provenance separates live video from simulated motion and telemetry', () => {
+  const sim = { motor_backend: 'sim' }, live = { source: 'camera', available: true }, fake = { source: 'sim', available: true };
+  assert.strictEqual(L.provenance(sim, live, true).cls, 'mixed');
+  assert.match(L.provenance(sim, live, true).text, /LIVE VIDEO, SIMULATED MOTION AND TELEMETRY/);
+  assert.match(L.provenance(sim, live, true).text, /will not move/);
+  assert.strictEqual(L.provenance(sim, fake, true).cls, 'simall');
+  assert.match(L.provenance(sim, { source: 'camera', available: false }, true).text, /Camera is not live/);
+  assert.match(L.provenance(sim, live, false).text, /Camera is not live/);               // stale camera status is never shown as live
+  assert.strictEqual(L.provenance({ motor_backend: 'vendor-private' }, live, true).cls, 'hw');
+  assert.strictEqual(L.provenance(null, live, true).cls, 'none');
+  assert.strictEqual(L.isLive(live, true), true);
+  assert.strictEqual(L.isLive(fake, true), false);
+});

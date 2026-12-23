@@ -9,7 +9,7 @@ PUBLIC = {('GET', '/health'), ('GET', '/'), ('GET', '/teleop.js'), ('GET', '/tel
 
 ROLES = {
     ('GET', '/control/state'): 'viewer', ('GET', '/control/follow/state'): 'viewer',
-    ('GET', '/system/version'): 'viewer', ('GET', '/video/stream'): 'viewer', ('GET', '/video/stats'): 'viewer',
+    ('GET', '/system/version'): 'viewer', ('GET', '/video/stream'): 'viewer', ('GET', '/video/stats'): 'viewer', ('GET', '/video/source'): 'viewer',
     ('GET', '/voice/wake-word/status'): 'viewer', ('GET', '/updates/check'): 'viewer',
     ('GET', '/auth/me'): 'viewer', ('POST', '/auth/logout'): 'viewer', ('POST', '/ws/ticket'): 'operator',
     ('GET', '/updates/config'): 'admin', ('GET', '/diagnostics/bundle'): 'admin',

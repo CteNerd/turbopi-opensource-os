@@ -75,7 +75,7 @@ class KeySpec:
 _RESTART_KEYS = frozenset({
     "JARVIS_MODE", "JARVIS_EVIDENCE_IDS",
     "API_HOST", "API_PORT", "API_WS_PORT", "UI_HOST", "UI_PORT",
-    "API_TLS_CERT", "API_TLS_KEY", "AUTH_STATE_DIR",
+    "API_TLS_CERT", "API_TLS_KEY", "AUTH_STATE_DIR", "CAMERA_SERVICE_URL", "CAMERA_SERVICE_TOKEN_FILE", "CAMERA_SERVICE_CA_FILE",
     "MANUAL_OVERRIDE_TIMEOUT_MS",
     # Read once at construction/startup (logging setup, battery telemetry source).
     "LOG_LEVEL", "BATTERY_SIM_PROFILE",
@@ -123,6 +123,10 @@ SCHEMA: Dict[str, KeySpec] = dict(
         _k("API_TLS_CERT", "str", default=""),
         _k("API_TLS_KEY", "str", default=""),
         _k("AUTH_STATE_DIR", "str", default=""),
+        # MVP 1 camera service relayed through the API (read-only video; never a motion path).
+        _k("CAMERA_SERVICE_URL", "str", default=""),
+        _k("CAMERA_SERVICE_TOKEN_FILE", "str", default=""),
+        _k("CAMERA_SERVICE_CA_FILE", "str", default=""),
         _k("UI_HOST", "str", default="0.0.0.0"),
         _k("UI_PORT", "port", default=8081),
         _k("UI_DRIVE_INVERT_STEERING", "bool", default=False),

@@ -83,6 +83,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument('--port', type=int, default=8088)
     p.add_argument('--ws-port', type=int, default=8766)
+    p.add_argument('--live-camera-url', default='', help='use the owner-started MVP 1 camera service instead of the simulated one (https://host:port)')
+    p.add_argument('--live-camera-token-file', default='')
+    p.add_argument('--live-camera-ca-file', default='')
     p.add_argument('--relay', action='store_true', help='relay the two ports on the container interface (docker -p 127.0.0.1:...)')
     a = p.parse_args()
 
@@ -104,7 +107,17 @@ def main():
         store = ClientStore(os.path.join(auth, 'clients.json'))
         _, operator = store.issue('demo-operator', 'operator', 8 * 3600)
         _, viewer = store.issue('demo-viewer', 'viewer', 8 * 3600)
-        api_env = dict(env, API_HOST='127.0.0.1', API_PORT=str(a.port), API_WS_PORT=str(a.ws_port), AUTH_STATE_DIR=auth,
+        cam_url, cam_token, cam_ca = a.live_camera_url, a.live_camera_token_file, a.live_camera_ca_file
+        if not cam_url:                                   # the real MVP 1 camera service code, with its SIMULATED source
+            cam_token = os.path.join(work, 'camera.token')
+            with open(os.open(cam_token, os.O_WRONLY | os.O_CREAT, 0o600), 'w') as fh:
+                fh.write(secrets.token_urlsafe(32))
+            cam = subprocess.Popen([sys.executable, os.path.join(ROOT, 'src', 'camera', 'server.py'), '--backend', 'sim',
+                                    '--host', '127.0.0.1', '--port', '8090', '--token-file', cam_token], env=env)
+            procs.append(cam)
+            wait_port(8090, cam)
+            cam_url = 'http://127.0.0.1:8090'
+        api_env = dict(env, CAMERA_SERVICE_URL=cam_url, CAMERA_SERVICE_TOKEN_FILE=cam_token, CAMERA_SERVICE_CA_FILE=cam_ca, API_HOST='127.0.0.1', API_PORT=str(a.port), API_WS_PORT=str(a.ws_port), AUTH_STATE_DIR=auth,
                        HAL_MOTOR_BACKEND='board', HAL_HEAD_BACKEND='board', BOARD_SOCKET=sock, BOARD_GRANT_KEY_FILE=key,
                        HAL_CAMERA_BACKEND='sim', JARVIS_MODE='SIM', LOG_LEVEL='INFO')
         api = subprocess.Popen([sys.executable, os.path.join(ROOT, 'src', 'api', 'main.py')], env=api_env)

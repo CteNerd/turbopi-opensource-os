@@ -29,14 +29,15 @@
     <span id="who" class="chip"></span>
     <button id="logoutBtn" class="small" type="button">Sign out</button>
   </header>
+  <div id="provenance" class="prov none" role="note"></div>
   <div id="notice" class="notice" role="status" hidden></div>
 
   <main>
     <section id="videoBox">
-      <div id="viewport"><img id="video" alt="Live camera" draggable="false"><div id="simLabel">SIMULATED CAMERA</div>
+      <div id="viewport"><img id="video" alt="Live camera" draggable="false"><div id="camBadge" class="cam bad">CAMERA STATUS UNKNOWN</div>
         <div id="videoState">connecting</div></div>
       <div id="readout">
-        <span>fwd <b id="rLin">0.00</b></span><span>side <b id="rLat">0.00</b></span><span>turn <b id="rAng">0.00</b></span>
+        <span id="rTag" class="tag"></span><span>fwd <b id="rLin">0.00</b></span><span>side <b id="rLat">0.00</b></span><span>turn <b id="rAng">0.00</b></span>
         <span>pan <b id="rPan">0</b>&deg;</span><span>tilt <b id="rTilt">0</b>&deg;</span><span>epoch <b id="rEpoch">0</b></span>
       </div>
     </section>

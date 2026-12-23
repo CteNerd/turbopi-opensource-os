@@ -13,7 +13,7 @@ function makeRig(opts) {
   const state = Object.assign({ armed: true, estop_latched: false, control_state: 'ARMED', arm_epoch: 1, linear_mps: 0, angular_rps: 0,
     lateral_mps: 0, max_linear_speed: 0.5, max_angular_speed: 1.2, motor_backend: 'sim', head_backend: 'sim', head_pan_deg: 0, head_tilt_deg: 0,
     head_pan_min_deg: -70, head_pan_max_deg: 70, head_tilt_min_deg: -35, head_tilt_max_deg: 35, battery: { state: 'OK', mv: 7600 } }, opts.state || {});
-  const rig = { state, sent, fetches, hang: false, ws: null };
+  const rig = { state, sent, fetches, hang: false, ws: null, cam: { source: 'camera', available: true, fps: 12.7 }, camHang: false };
   function el(id) {
     if (els[id]) { return els[id]; }
     const cls = new Set(), h = {};
@@ -34,6 +34,7 @@ function makeRig(opts) {
       o = o || {}; fetches.push({ url, method: o.method || 'GET' });
       if (url === '/auth/me') { return respond(200, { client_id: 'c', name: 'op', role: 'operator', csrf: 'csrf' }); }
       if (url === '/control/state') { return rig.hang ? new Promise(() => {}) : respond(200, JSON.parse(JSON.stringify(rig.state))); }
+      if (url === '/video/source') { return rig.camHang ? new Promise(() => {}) : respond(200, JSON.parse(JSON.stringify(rig.cam))); }
       if (url === '/ws/ticket') { return respond(200, { ticket: 't', ws_port: 9, subprotocol: 'jarvis.v1' }); }
       return respond(200, {});
     },
@@ -124,4 +125,21 @@ test('strafe velocity is displayed from accepted telemetry and returns to zero',
   assert.strictEqual(r.el('rLat').textContent, '-0.10');
   r.state.lateral_mps = 0; await r.advance(600);
   assert.strictEqual(r.el('rLat').textContent, '0.00');
+});
+
+test('live camera with simulated motion is labelled as exactly that, and camera loss is not hidden', async () => {
+  const r = makeRig(); await r.boot(); await r.advance(2500);
+  assert.strictEqual(r.el('camBadge').textContent, 'LIVE CAMERA 12.7 fps');
+  assert.match(r.el('provenance').textContent, /LIVE VIDEO, SIMULATED MOTION AND TELEMETRY/);
+  assert.strictEqual(r.el('simBadge').hidden, false);
+  assert.strictEqual(r.el('rTag').textContent, 'SIMULATED');
+  assert.match(r.el('battery').textContent, /\(simulated\)/);
+  r.cam = { source: 'camera', available: false, fps: 0 }; await r.advance(2500);
+  assert.strictEqual(r.el('camBadge').textContent, 'CAMERA UNAVAILABLE');
+  assert.match(r.el('provenance').textContent, /Camera is not live/);
+  r.cam = { source: 'camera', available: true, fps: 12.7 }; r.camHang = true; await r.advance(8000);   // status polling hangs
+  assert.strictEqual(r.el('camBadge').textContent, 'CAMERA STATUS UNKNOWN', 'a stale camera status never shows LIVE');
+  r.camHang = false; r.cam = { source: 'sim', available: true, fps: 15 }; await r.advance(4500);
+  assert.strictEqual(r.el('camBadge').textContent, 'SIMULATED CAMERA');
+  assert.match(r.el('provenance').textContent, /ALL SIMULATED/);
 });

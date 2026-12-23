@@ -47,6 +47,27 @@
     return { pan_deg: Math.round(pan * 10) / 10, tilt_deg: Math.round(tilt * 10) / 10 };
   }
 
+  /* What the PICTURES are (camera service /video/source), independent of what the robot does. */
+  function cameraBadge(cam, fresh) {
+    if (!cam || !fresh) { return { text: 'CAMERA STATUS UNKNOWN', cls: 'bad' }; }
+    if (!cam.available) { return { text: 'CAMERA UNAVAILABLE', cls: 'bad' }; }
+    if (cam.source === 'camera') { return { text: 'LIVE CAMERA' + (cam.fps ? ' ' + cam.fps + ' fps' : ''), cls: 'live' }; }
+    if (cam.source === 'sim') { return { text: 'SIMULATED CAMERA', cls: 'sim' }; }
+    return { text: 'CAMERA SOURCE UNKNOWN', cls: 'bad' };
+  }
+
+  function isLive(cam, fresh) { return !!cam && !!fresh && cam.available === true && cam.source === 'camera'; }
+
+  /* One sentence that says which parts of the screen are real. Never claims safety from simulation. */
+  function provenance(st, cam, camFresh) {
+    if (!st) { return { text: '', cls: 'none' }; }
+    var live = isLive(cam, camFresh), sim = st.motor_backend === 'sim';
+    if (!sim) { return { text: 'HARDWARE BACKEND "' + st.motor_backend + '": commands can move a real robot.', cls: 'hw' }; }
+    if (live) { return { text: 'LIVE VIDEO, SIMULATED MOTION AND TELEMETRY: the picture is real; the robot will not move.', cls: 'mixed' }; }
+    if (cam && camFresh && cam.available && cam.source === 'sim') { return { text: 'ALL SIMULATED: video, motion and telemetry.', cls: 'simall' }; }
+    return { text: 'SIMULATED MOTION AND TELEMETRY. Camera is not live.', cls: 'simall' };
+  }
+
   function isSimulated(st) { return !!st && st.motor_backend === 'sim'; }
 
   /* Single place that decides what the operator may do right now. */
@@ -90,5 +111,5 @@
   return { DEADZONE: DEADZONE, SEND_MS: SEND_MS, HEARTBEAT_MS: HEARTBEAT_MS, HEAD_SEND_MS: HEAD_SEND_MS, STATE_MAX_AGE_MS: STATE_MAX_AGE_MS, isFresh: isFresh,
            clamp: clamp, applyDeadzone: applyDeadzone, padVector: padVector, driveCommand: driveCommand,
            isZero: isZero, headCommand: headCommand, isSimulated: isSimulated, capabilities: capabilities,
-           stateBadge: stateBadge, batteryInfo: batteryInfo, unexpectedDisarm: unexpectedDisarm };
+           stateBadge: stateBadge, cameraBadge: cameraBadge, isLive: isLive, provenance: provenance, batteryInfo: batteryInfo, unexpectedDisarm: unexpectedDisarm };
 });

@@ -22,3 +22,20 @@ Layout is responsive (16:9 viewport, safe-area aware, landscape and portrait, mu
 
 ## Tests
 `src/api/test_teleop_ui.py` replays the exact browser call sequence end to end (login, ticket, WebSocket, two-step arm, hold-to-drive with strafe, release, lease expiry, close, E-stop, viewer limits). `node --test src/ui/teleop/teleop_logic.test.js` covers the pure UI logic and `teleop_controller.test.js` runs the real controller against a stub DOM, fetch, WebSocket and clock (both also run from the Python suite when `node` exists).
+
+## Camera integration (MVP 2)
+
+The page shows the camera from the MVP 1 camera service through the same operator login: `jarvis-api` holds the camera token (mode-600 file, never sent to a browser) and relays `GET /video/stream`; `GET /video/source` (viewer role) reports what the pictures are.
+
+| Setting | Meaning |
+|---|---|
+| `CAMERA_SERVICE_URL` | `https://host:port` of the MVP 1 service (`http://` only on loopback). Empty: the in-process simulated camera. |
+| `CAMERA_SERVICE_TOKEN_FILE` | The service's access token, mode 600 |
+| `CAMERA_SERVICE_CA_FILE` | CA to verify the service (the MVP 1 PKI `ca.pem`) |
+
+Labels (video and motion are labelled independently):
+
+- Badge on the picture: `LIVE CAMERA <fps>`, `SIMULATED CAMERA`, `CAMERA UNAVAILABLE`, or `CAMERA STATUS UNKNOWN` (status older than 6 s; never shown as live).
+- Banner: `LIVE VIDEO, SIMULATED MOTION AND TELEMETRY` when the picture is real and the robot is simulated. The robot does not move. Simulated telemetry and readouts are tagged SIMULATED. Seeing live video proves nothing about motion safety.
+- `tools/demo/teleop_demo.py` starts the camera service code with its **simulated** source by default; pass `--live-camera-url/--live-camera-token-file/--live-camera-ca-file` to use an owner-started L0 camera service. Starting that service on the robot is an L0 step under the MVP 1 runbook and needs the owner; this repository does not do it.
+- Camera loss never changes motion: video is read-only and independent of the safety path. Drive/E-stop/disconnect behaviour is unchanged (see above).
