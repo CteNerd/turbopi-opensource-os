@@ -73,11 +73,17 @@ main { flex:1; min-height:0; display:grid; grid-template-columns:1fr; grid-templ
   #who { display:none; }
   #bar #logoutBtn { min-height:44px; padding:2px 8px; font-size:12px; flex:none; }
   .prov { padding:3px 8px; font-size:11px; line-height:1.2; }
+  .notice { padding:4px 8px; font-size:12px; line-height:1.2; }
+  #viewport { width:min(100%, calc(26vh * 16 / 9)); margin:0 auto; }   /* a short screen trades picture size for reachable controls */
   main { grid-template-rows:auto minmax(0,1fr); gap:4px; padding:4px 8px 6px; }
   #readout { gap:4px 8px; padding:2px 0; font-size:11px; }
   #controls { grid-template-rows:auto auto minmax(0,1fr); gap:6px; }
   #estopBtn { min-height:56px; font-size:22px; border-width:2px; }
-  #armRow { flex-wrap:nowrap; gap:6px; } #armRow button { padding:6px 10px; white-space:nowrap; } #speedBox { font-size:12px; white-space:nowrap; }
+  /* Arm row: a bounded grid that wraps to a second row instead of overflowing, so ARM, DISARM, a visible CLEAR E-STOP and the long
+     CONFIRM labels all stay on screen and tappable (the page itself never scrolls). */
+  #armRow { display:grid; grid-template-columns:repeat(auto-fit, minmax(6.2em, 1fr)); gap:6px; align-items:stretch; }
+  #armRow button { padding:4px 6px; min-width:0; white-space:normal; overflow-wrap:anywhere; line-height:1.1; font-size:13px; }
+  #speedBox { margin-left:0; font-size:12px; display:flex; align-items:center; gap:4px; min-width:0; } #speedBox select { min-width:0; flex:1; padding:6px 2px; }
   main { grid-template-columns:minmax(0,1fr); } #controls { min-width:0; }
   #pads { grid-template-columns:minmax(0,1fr) minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; gap:4px 10px; min-height:0; align-items:stretch; }
   .padWrap { min-height:0; min-width:0; grid-template-rows:minmax(0,1fr) auto; }
@@ -97,3 +103,10 @@ button.linkish { background:none; border:0; border-radius:6px; padding:2px 4px; 
 .sheet dt { color:var(--dim); } .sheet dd { margin:0; font-variant-numeric:tabular-nums; }
 .sheet dd.ok { color:var(--ok); } .sheet dd.warn { color:var(--warn); } .sheet dd.bad { color:var(--bad); font-weight:700; }
 .sheet button { margin-top:6px; }
+
+@media (max-aspect-ratio: 4/5) and (max-height: 700px) {   /* smallest supported phones (360x640): keep every control >= 44 px with a notice and CLEAR visible */
+  #estopBtn { min-height:48px; font-size:20px; }
+  #viewport { width:min(100%, calc(20vh * 16 / 9)); }
+  #readout { display:none; }
+  .cap { font-size:9px; }
+}
