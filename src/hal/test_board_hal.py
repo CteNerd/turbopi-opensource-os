@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 
-from board.client import BoardClient, BoardLinkError, BoardRejected, load_grant_key
+from board.client import BoardClient, BoardLinkError, BoardPolicyMismatch, BoardRejected, check_hello, load_grant_key
 from board.core import BoardCore
 from board.server import BoardServer
 from config import validate
@@ -191,6 +191,77 @@ class TestClient(BoardRig):
         cfg = validate({'HAL_MOTOR_BACKEND': 'board'})
         with self.assertRaises(MotorSafetyError):
             create_motor_hal_from_env(cfg)
+
+
+class TestPolicyNegotiation(BoardRig):
+    """The API verifies the board's hello against its own configuration; a mismatch is refused."""
+
+    def client(self, **expected):
+        return BoardClient(self.sock, KEY, expected=expected)
+
+    def test_matching_expectations_connect(self):
+        c = self.client(mode='SIM', lease_ceiling_ms=500, evidence_ids=[])
+        c.connect()
+        self.assertTrue(c.connected)
+
+    def test_mode_mismatch_is_rejected_and_no_session_is_kept(self):
+        c = self.client(mode='NORMAL', lease_ceiling_ms=500, evidence_ids=['x'])
+        with self.assertRaises(BoardPolicyMismatch) as ctx:
+            c.connect()
+        self.assertEqual(ctx.exception.code, 'E_MODE')
+        self.assertIn('mode differs', str(ctx.exception))
+        self.assertFalse(c.connected)
+        self.assertIsNone(c.sid)
+        with self.assertRaises(BoardPolicyMismatch):
+            c.arm(300)  # the retry reconnects, is refused again, and never arms
+        self.assertFalse(self.core.armed)
+
+    def test_mismatch_is_rechecked_on_every_reconnect(self):
+        c = self.client(mode='SIM', lease_ceiling_ms=500)
+        c.connect()
+        c.close()
+        c.expected = {'mode': 'BENCH', 'lease_ceiling_ms': 500}
+        with self.assertRaises(BoardPolicyMismatch):
+            c.connect()
+
+    def test_factory_refuses_a_board_that_reports_another_mode(self):
+        real = self.core.hello_result
+
+        def tampered(sid, role):
+            out = real(sid, role)
+            out['result']['mode'] = 'BENCH'
+            return out
+        self.core.hello_result = tampered
+        with self.assertRaises(MotorSafetyError):
+            create_motor_hal_from_env(self.cfg)
+
+    def test_lease_ceiling_is_enforced(self):
+        real = self.core.hello_result
+
+        def tampered(sid, role):
+            out = real(sid, role)
+            out['result']['limits']['lease_max_ms'] = 5000
+            return out
+        self.core.hello_result = tampered
+        with self.assertRaises(MotorSafetyError):
+            create_motor_hal_from_env(self.cfg)
+
+    def test_check_hello_rules(self):
+        good = {'proto': 1, 'mode': 'SIM', 'backend': 'sim', 'limits': {'lease_max_ms': 200}, 'evidence_ids': []}
+        exp = {'mode': 'SIM', 'lease_ceiling_ms': 500, 'evidence_ids': []}
+        self.assertEqual(check_hello(good, exp), [])
+        self.assertEqual(check_hello(good, None), [])  # no expectation configured: legacy behaviour
+        for name, patch in [('proto', {'proto': 2}), ('backend', {'backend': 'native'}),
+                            ('lease type', {'limits': {'lease_max_ms': 1.5}}), ('lease zero', {'limits': {'lease_max_ms': 0}}),
+                            ('limits missing', {'limits': {}})]:
+            with self.subTest(name):
+                self.assertTrue(check_hello({**good, **patch}, exp))
+        self.assertTrue(check_hello('nope', exp))
+        # Outside SIM the evidence ids must match as sets.
+        bench = {**good, 'mode': 'NORMAL', 'backend': 'native', 'evidence_ids': ['a', 'b']}
+        self.assertEqual(check_hello(bench, {'mode': 'NORMAL', 'lease_ceiling_ms': 500, 'evidence_ids': ['b', 'a']}), [])
+        self.assertTrue(check_hello(bench, {'mode': 'NORMAL', 'lease_ceiling_ms': 500, 'evidence_ids': ['a']}))
+        self.assertTrue(check_hello({**bench, 'evidence_ids': None}, {'mode': 'NORMAL', 'lease_ceiling_ms': 500}))
 
 
 class TestVendorRemoved(unittest.TestCase):
