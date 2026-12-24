@@ -62,13 +62,19 @@ class SimOutput:
 
 
 LEASE_OPS = ('arm', 'drive', 'hold')
+#: Physical E-stop key (E4.9). The id is a SYMBOL: mapping it to a real board key or GPIO needs hardware evidence (E1.1/E4.6)
+#: and is deliberately not defined here. A press latches at once (no debounce); a release counts only after it has been
+#: stable for the debounce window, so contact bounce can never allow a clear.
+ESTOP_KEY_SIM_ID = 'estop_key'
+KEY_RELEASE_DEBOUNCE_MS = 50
 
 
 class BoardCore(ReferenceChecker):
     def __init__(self, *, clock: Callable[[], float], config=None, config_error: Optional[str] = None,
                  calibration: Optional[Dict[str, Any]] = None, state_dir: Optional[str] = None,
                  boot_id: Optional[str] = None, sid_source: Optional[Iterator[str]] = None,
-                 battery_profile: Optional[str] = None, grant_key: Optional[bytes] = None):
+                 battery_profile: Optional[str] = None, grant_key: Optional[bytes] = None,
+                 estop_key_id: str = ESTOP_KEY_SIM_ID, key_release_debounce_ms: int = KEY_RELEASE_DEBOUNCE_MS):
         self._clock = clock
         super().__init__(boot_id or secrets.token_hex(16),
                          sid_source or iter(lambda: secrets.token_hex(16), None), backend='sim', mode='SIM')
@@ -95,6 +101,9 @@ class BoardCore(ReferenceChecker):
         self.lease_deadline_ms: Optional[int] = None
         self.estop = False
         self.estop_key_pressed = False
+        self.estop_key_id = estop_key_id
+        self.key_release_debounce_ms = key_release_debounce_ms
+        self._key_release_at: Optional[int] = None
         self.faults: Dict[str, Optional[int]] = {}   # code -> time its condition has been absent since
         self.link_healthy = True
         self.crc_errors = 0
@@ -148,6 +157,8 @@ class BoardCore(ReferenceChecker):
             self._restore_latches()
             self.started = True
             self._state = 'BOOT'
+            if self.estop_key_pressed:                         # key already held at boot: ESTOP before anything is accepted
+                self._latch_key_estop()
             self._housekeeping(now)                            # step 5: first telemetry
             self._sync_state('boot_complete')
 
@@ -279,6 +290,7 @@ class BoardCore(ReferenceChecker):
                 self._slew_to_target(now)                          # re-sent only while the lease is valid
 
     def _housekeeping(self, now: int) -> None:
+        self._settle_key_release(now)
         self._poll_battery(now)
         self._expire_lease(now)
         self._track_fault_conditions(now)
@@ -494,16 +506,55 @@ class BoardCore(ReferenceChecker):
             self._zero('disarm')
 
     def _op_estop(self, req, now):
+        if req['source'] == 'key':
+            # The key is a physical input, never a claim a client can make: a spoofed 'key' would pin the E-stop latched.
+            raise ProtocolError('E_PROTO', "source 'key' is reserved for the physical E-stop input")
+        self._latch_estop(req['source'])
+
+    def _latch_estop(self, source: str) -> None:
         self._leave_armed('estop')
         newly = not self.estop
         self.estop = True
         self.estop_epoch += 1
-        if req['source'] == 'key':
-            self.estop_key_pressed = True
         if newly:
             self._persist()
-            self._emit('estop_latched', source=req['source'])
+            self._emit('estop_latched', source=source)
         self._sync_state('estop')
+
+    def _latch_key_estop(self) -> None:
+        self.estop_key_pressed = True
+        self._key_release_at = None
+        self._latch_estop('key')
+
+    # ------------------------------------------------------------------ physical E-stop key (E4.9)
+    def key_event(self, key_id: str, pressed: bool) -> None:
+        """Physical input path (hardware backend or sim injector); not reachable from the socket."""
+        with self.lock:
+            if key_id != self.estop_key_id:
+                return                                         # any other key can never latch or release the E-stop
+            if pressed:
+                if self.shutting_down:
+                    return
+                if not self.started:
+                    self.estop_key_pressed = True              # start() latches it before accepting anything
+                    return
+                self._latch_key_estop()
+                if self.on_void:
+                    self.on_void()                             # queued arm/clear/motion requests are voided, like any E-stop
+            elif self.estop_key_pressed and self._key_release_at is None:
+                self._key_release_at = self.now_ms() + self.key_release_debounce_ms
+
+    def _settle_key_release(self, now: int) -> None:
+        if self._key_release_at is not None and now >= self._key_release_at:
+            self._key_release_at = None
+            self.estop_key_pressed = False                     # released and stable: clear_estop may now be granted
+
+    def release_estop_key(self) -> None:
+        """Test helper: a stable release (sim)."""
+        self.key_event(self.estop_key_id, False)
+        with self.lock:
+            self._key_release_at = None
+            self.estop_key_pressed = False
 
     def _op_clear_estop(self, req, now):
         if not self.estop:
@@ -639,7 +690,3 @@ class BoardCore(ReferenceChecker):
     def inject_valid_frame(self) -> None:
         with self.lock:
             self._crc_streak = 0
-
-    def release_estop_key(self) -> None:
-        with self.lock:
-            self.estop_key_pressed = False

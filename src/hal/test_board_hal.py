@@ -209,5 +209,32 @@ class TestVendorRemoved(unittest.TestCase):
         self.assertNotIn('HiwonderSDK', src)
 
 
+class TestPhysicalKeyMirror(BoardRig):
+    def test_physical_key_press_becomes_an_api_estop_and_clear_needs_release(self):
+        arb = self.arbiter()
+        arb.arm()
+        arb.apply_drive(0.2, 0.0)
+        for _ in range(5):
+            time.sleep(0.03)
+            self.core.tick()
+        self.assertTrue(any(self.duty()))
+        self.core.key_event(self.core.estop_key_id, True)           # the physical key, on the board
+        self.assertEqual(self.duty(), (0.0,) * 4)
+        deadline = time.time() + 2
+        while not arb.estop_latched and time.time() < deadline:
+            arb.check_safety()
+            time.sleep(0.05)
+        self.assertTrue(arb.estop_latched)
+        self.assertEqual(arb.get_state().to_dict()['control_state'], 'ESTOP')
+        self.assertEqual(arb.apply_drive(0.2, 0.0)['status'], 'blocked')
+        self.assertEqual(arb.clear_estop()['status'], 'blocked')    # key still pressed: the board refuses, the latch stays
+        self.assertTrue(arb.estop_latched)
+        self.core.key_event(self.core.estop_key_id, False)
+        time.sleep(0.15)
+        self.core.tick()
+        self.assertEqual(arb.clear_estop()['status'], 'estop_cleared')
+        self.assertFalse(arb.get_state().armed)                      # never re-arms by itself
+
+
 if __name__ == '__main__':
     unittest.main()

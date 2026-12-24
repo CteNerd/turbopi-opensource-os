@@ -67,6 +67,8 @@ class BoardMotorHAL(BaseMotorHAL):
         self.last_stop_failed = False
         self._last_vec = (0.0, 0.0, 0.0)
         self._last_sent = 0.0
+        self._estop_polled_at = 0.0
+        self._board_estop = False
 
     def backend_name(self) -> str:
         return self.client.backend or 'board'
@@ -136,6 +138,18 @@ class BoardMotorHAL(BaseMotorHAL):
         except (BoardLinkError, BoardRejected) as exc:
             self._lost()
             logger.error('Lease renewal failed: %s', exc)
+
+    def board_estop_latched(self, max_age_s: float = 0.25) -> bool:
+        """True when the BOARD holds an E-stop (e.g. the physical key), whatever the API believes. Rate-limited."""
+        now = time.monotonic()
+        if now - self._estop_polled_at < max_age_s:
+            return self._board_estop
+        self._estop_polled_at = now
+        try:
+            self._board_estop = bool(self.client.get_state().get('estop'))
+        except (BoardLinkError, BoardRejected):
+            pass                                   # a dead link is handled by lease expiry and the link-loss paths
+        return self._board_estop
 
     def estop(self) -> None:
         self._lost()

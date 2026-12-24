@@ -3,10 +3,13 @@
 L1 simulation only: synthetic configuration, synthetic calibration, no hardware backend exists.
 """
 import argparse
+import os
+import pwd
 import signal
 import threading
 import time
 
+from board import exclusivity
 from board.client import load_grant_key
 from board.core import BoardCore
 from board.server import BoardServer
@@ -18,12 +21,25 @@ def main() -> None:
     parser.add_argument('--socket', required=True)
     parser.add_argument('--state-dir', required=True)
     parser.add_argument('--grant-key-file', help='shared HMAC key (hex, owner-only file); random per run if omitted')
+    parser.add_argument('--allow-user', action='append', default=[],
+                        help='additional OS user allowed to connect (E4.4); the daemon user is always allowed')
+    parser.add_argument('--socket-mode', default='0600', choices=['0600', '0660'])
     args = parser.parse_args()
     key = load_grant_key(args.grant_key_file) if args.grant_key_file else None
     core = BoardCore(clock=time.monotonic, config=validate({}), state_dir=args.state_dir, grant_key=key)
-    core.start()
-    server = BoardServer(core, args.socket)
-    server.start()
+    allowed = {os.geteuid()}
+    for name in args.allow_user:
+        try:
+            allowed.add(pwd.getpwnam(name).pw_uid)
+        except KeyError:
+            raise SystemExit(f'unknown user {name!r}')
+    server = BoardServer(core, args.socket, allowed_uids=allowed, socket_mode=int(args.socket_mode, 8))
+    try:
+        server.claim()                  # a second instance stops here, before it reads or writes any shared state
+        core.start()
+        server.start()
+    except exclusivity.ExclusivityError as exc:
+        raise SystemExit(f'jarvis-board refuses to start: {exc}')   # EX: a second instance or an unsafe directory
     done = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: done.set())
