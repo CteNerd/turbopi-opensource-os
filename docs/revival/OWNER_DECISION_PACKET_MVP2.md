@@ -1,0 +1,54 @@
+# Owner decision packet: #105, #106, #108 and the physical validation sequence (MVP 2)
+
+- Prepared 2026-12-24 for the owner. **Nothing here authorizes any physical activity or changes a guardrail.** Hardware level stays L0 and software work stays L1 until the owner records decisions in `DECISIONS_PENDING.md` (P32, P34) and changes the guardrails directly.
+- Recommendations are engineering advice. Each decision is independent; #108 is a prerequisite for ever running a powered session, #106 for any powered telemetry, #105 for any motion.
+
+## 1. Where the software stands (L1 simulation, all merged unless noted)
+| Capability | State |
+|---|---|
+| Board contract v1, simulated board, hardening | Merged (#112, #113, #119) |
+| Arbiter to board, fail-closed motion path (E4.3) | Merged (#121) |
+| Operator auth, roles, TLS, WS tickets (E5.2-E5.4) | Merged (#122); rest of E5 (pairing UX P14, release signing) open |
+| Unified teleop UI (touch drive, strafe, pan/tilt, E-stop, telemetry), real camera relay with live/simulated labelling | Merged (#124, #125) |
+| Real-browser touch validation, found and fixed 3 defects | Open (#126) |
+| E4.4 exclusivity (sim part), E4.9 physical key through board (sim part) | Open (#128) |
+| #100 legacy actuation scripts quarantined | Open (#127) |
+Not done and not doable at L1: floor-load stopping evidence, real polarity/mapping, battery thresholds, the physical key/GPIO mapping, OS-level device checks, iPad/iOS Safari check (iPhone accepted for MVP 1).
+
+## 2. Decisions
+
+### #108 Reconcile the battery-switch guardrail with ADR-0012 L3
+**Problem.** The guardrail says the battery switch stays OFF "until E1.1 and the E6 failsafe gate are satisfied". The E6 gate is produced by powered E6.3 testing, so the rule can never be satisfied. ADR-0012 already resolves this by levels (the gate is not an L3 entry condition).
+**Options.** (A) Keep the rule as is: no powered testing ever; MVP 2 stays simulation. (B) Keep the L0/L1 prohibition verbatim and add: "A powered session is permitted only as an explicitly approved ADR-0012 L2/L3 session with its entry conditions met, the physical battery-protection plan (R18) in place, and the owner at the cutoff; the switch is otherwise OFF." (C) Remove the rule (not recommended).
+**Recommendation: B.** Proposed wording for CLAUDE.md/AGENTS.md (owner to edit and commit; Claude does not change guardrails):
+> The physical battery switch is OFF at L0/L1. It may be ON only during an owner-approved, owner-attended ADR-0012 L2 or L3 session whose entry conditions are met and whose physical battery-protection plan (R18) is in place. Claude never asks for or assumes it is ON. Simulation never satisfies battery protection.
+**You decide.** Unblocks: the possibility of any powered session. Does not by itself authorize one.
+
+### #106 (P32) L2 telemetry-only start for battery-threshold evidence
+**Problem.** Thresholds are `null` and a null threshold refuses every hardware start, yet E1.1b needs powered telemetry to set them.
+**Options.** (A) No hardware start until thresholds exist: a deadlock, MVP 2 never leaves simulation. (B) Approve a specified L2 *telemetry-only* mode in which any non-zero output is rejected by the board and the arbiter, owner-attended, meter on the pack, cutoff in reach, time-limited.
+**Recommendation: B**, as a *specification first*: Claude implements and tests in L1 the refusal of all non-zero output in a telemetry-only mode, and documents the L2 session conditions; no hardware start happens until you approve that session separately.
+**Needed from you:** the E1.1a go decision (pack identification, physical and thermal inspection, per-cell readings, charger safety) and a recorded P32 decision. **Battery protection stays physical and procedural (R18, P24).**
+
+### #105 (P34) First-motion characterization procedure
+**Problem.** Wheel polarity, channel map, strafe directions and servo bounds exist nowhere yet; calibrated drive needs them; the only tools that produce them (legacy scripts) are now quarantined (#127).
+**Needed.** A written procedure that you approve: every actuation through the arbiter and HAL in BENCH mode with grants, compiled ceilings and the battery gate; wheels lifted; single-channel pulses at a protocol duty cap; servo sweeps in a bounded subrange; no assumed polarity or mapping; every value recorded as `bench-evidence:<id>`; abort criteria; you at the cutoff.
+**Recommendation.** Approve the *scope* now so Claude can build the BENCH calibration flow (simulation only, candidate calibration file validated by `config.check`, a test proving the cap and battery refusal) and a draft procedure for your review. Approving the scope is not approving any physical step.
+**Gates (ADR-0012 L3):** E1.1a/b, E6.2 cutoff verified, R18 plan, #100 quarantined (in review), owner-present session.
+
+## 3. Remaining physical sequence (each step needs its own approval; none starts from this packet)
+| Step | Level | What | Approvals/evidence needed first |
+|---|---|---|---|
+| 0 | L0 | Real camera + simulated drive on the Mac (`docs/revival/MVP2_LIVE_CAMERA_WITH_SIM_DRIVE.md`) | Robot access for the camera service, network path, CA/token mount (listed there). No actuation, battery OFF. |
+| 1 | L0 | E1.1a battery triage and go/no-go | Owner physical inspection; no software |
+| 2 | L2 | Powered, wheels lifted, cutoff in reach: E6.2 cutoff test, E1.1b telemetry vs meter, commanded-zero check | #108, #106 and E1.1a decided; vendor software contained or clean DEV card (P21 is on hold); security baseline or network isolation; R18 plan; your presence |
+| 3 | L3 | E6.1 protocol approved; E6.3 failsafe matrix F-1..F-13 (3 reps each); E6.5/E6.6 mapping, polarity, servo bounds | #105 approved; minimum calibration (duty cap, disabled-channel review, servo bounds, thresholds); E6.2 and E1.1b done; BENCH calibration flow merged; E4.6 interim backend decision (P11) or own protocol (P10) |
+| 4 | L3F | Floor contact, tethered or fenced, low cap: stopping time and distance, slip, strafe accuracy | C2 failsafe evidence passed |
+| 5 | L4 | Supervised reduced-speed teleop on the floor with the MVP 2 UI | ADR-0005 evidence bound to current versions; E5 complete (incl. pairing UX P14, release signing P13); E4.9 physical key mapped on hardware; E4.4 device checks on the robot; real iPhone Safari touch check |
+Software items I can do next without any of the above: BENCH calibration flow and telemetry-only mode in simulation (after #105/#106 scope), E5 remainder, E4.8 telemetry, a single-screen portrait layout for the UI.
+
+## 4. Smallest set of answers that unblocks the most
+1. #108: choose B (edit the guardrail text yourself).
+2. #106: approve the telemetry-only mode *specification* (L1 work only).
+3. #105: approve the *scope* of the arbiter-mediated BENCH calibration flow and a draft procedure.
+4. Decide whether to run Step 0 (real camera with simulated drive); it is the only step that touches the robot at L0.
