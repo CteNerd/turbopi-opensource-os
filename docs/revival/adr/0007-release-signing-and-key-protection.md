@@ -45,3 +45,7 @@ Release artifacts are verified only against a SHA-256 published alongside them, 
 
 ## Verification
 Updater tests cover a valid signature, a tampered artifact, a wrong key, a missing signature, a downgrade, and a rotated key.
+
+## Implementation status (E5.6 verifier, L1 library)
+`src/security/release_verify.py` implements the verification side only: minisign `ED` signatures (pure-Python Ed25519, RFC 8032 vectors tested), pinned and revoked key ids, manifest schema, streamed artifact hash and size checks, the `min_epoch` and downgrade policy including health-check rollback and signed rollback authorizations, and key-rotation announcements. `src/security/test_release_verify.py` covers every case in "Required tests" above except the on-DEV compromised-key drill.
+**Not done:** wiring into `src/updater` (a separate reviewed change), the signing procedure and tooling, generating or pinning any real key (owner action, kept offline), persisting `min_epoch` root-only, and evidence binding (`failsafe_evidence`). The module cannot sign. Until the updater calls it, releases are still verified only by SHA-256 and the docs must not claim signed releases.
