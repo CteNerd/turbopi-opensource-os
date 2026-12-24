@@ -40,6 +40,7 @@ except Exception as exc:
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from config import (ConfigError, active_config, arm_block_reason, config_file_mode, get_config, pending_restart,
                     reload_error, startup_config)
+from config import load_text as _load_config_text
 from control import ControlArbiter, ControlWebSocketBridge, FollowBehavior, TargetObservation
 from hal import CameraError, FakeCameraHAL, OpenCVCameraHAL
 from hal.camera import CameraCalibration
@@ -215,6 +216,20 @@ def _cached_service_states() -> Dict[str, str]:
         return dict(states)
 
 
+def _candidate_config_valid(updated_lines, config_path) -> bool:
+    """A persisted config must pass the strict validator before it replaces the file (#101).
+
+    Refusing here leaves the existing file untouched, so a bad edit can never
+    produce a file that the service's ExecStartPre check would then reject.
+    """
+    try:
+        _load_config_text(''.join(updated_lines), source=config_path)
+    except ConfigError as exc:
+        logging.warning('Refusing to persist: candidate configuration is invalid (%s)', exc)
+        return False
+    return True
+
+
 def persist_wake_word_config(wake_word: Optional[str], enabled: Optional[bool]) -> bool:
     """Persist wake-word settings to config.env while preserving unrelated keys."""
     config_path = _cfg('CONFIG_ENV_PATH')
@@ -254,6 +269,12 @@ def persist_wake_word_config(wake_word: Optional[str], enabled: Optional[bool]) 
     for key, value in replacements.items():
         if key not in seen:
             updated_lines.append(f'{key}={value}\n')
+
+    if config_file_mode():
+        # JARVIS_CONFIG_FILE is authoritative and read-only to the service (#101).
+        return False
+    if not _candidate_config_valid(updated_lines, config_path):
+        return False
 
     try:
         if os.path.exists(config_path):
@@ -350,6 +371,12 @@ def persist_update_config(
     for key, value in replacements.items():
         if key not in seen:
             updated_lines.append(f'{key}={value}\n')
+
+    if config_file_mode():
+        # JARVIS_CONFIG_FILE is authoritative and read-only to the service (#101).
+        return False
+    if not _candidate_config_valid(updated_lines, config_path):
+        return False
 
     try:
         if os.path.exists(config_path):

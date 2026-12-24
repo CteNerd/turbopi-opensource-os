@@ -12,6 +12,8 @@ import os
 import sys
 import logging
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from config import setting as _setting  # validated source in file mode (#101)
 
 
 # HTML template for the UI
@@ -1739,10 +1741,10 @@ class UIHandler(SimpleHTTPRequestHandler):
             self.send_header('Content-Type', 'text/html')
             self.end_headers()
             
-            robot_name = os.environ.get('ROBOT_NAME', 'TurboPi')
-            api_port = os.environ.get('API_PORT', '8080')
-            ws_port = os.environ.get('API_WS_PORT', '8765')
-            drive_invert = os.environ.get('UI_DRIVE_INVERT_STEERING', 'false').strip().lower()
+            robot_name = _setting('ROBOT_NAME', 'TurboPi')
+            api_port = _setting('API_PORT', '8080')
+            ws_port = _setting('API_WS_PORT', '8765')
+            drive_invert = _setting('UI_DRIVE_INVERT_STEERING', 'false').strip().lower()
             drive_angular_sign = -1 if drive_invert in ('1', 'true', 'yes', 'on') else 1
             
             html = HTML_TEMPLATE.format(
@@ -1759,7 +1761,7 @@ class UIHandler(SimpleHTTPRequestHandler):
 def main():
     """Main entry point for the UI service"""
     # Configure logging
-    log_level = os.environ.get('LOG_LEVEL', 'INFO')
+    log_level = _setting('LOG_LEVEL', 'INFO')
     logging.basicConfig(
         level=getattr(logging, log_level.upper(), logging.INFO),
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -1767,18 +1769,18 @@ def main():
     )
     
     # Load configuration from environment
-    host = os.environ.get('UI_HOST', '0.0.0.0')
+    host = _setting('UI_HOST', '0.0.0.0')
     
     # Validate and parse port
     try:
-        port = int(os.environ.get('UI_PORT', '8081'))
+        port = int(_setting('UI_PORT', '8081'))
         if not (1 <= port <= 65535):
             raise ValueError(f"Port must be between 1 and 65535, got {port}")
     except ValueError as e:
         logging.error(f"Invalid UI_PORT configuration: {e}")
         sys.exit(1)
     
-    robot_name = os.environ.get('ROBOT_NAME', 'TurboPi')
+    robot_name = _setting('ROBOT_NAME', 'TurboPi')
 
     logging.info(f"TurboPi Web UI starting...")
     logging.info(f"Robot Name: {robot_name}")
@@ -1788,7 +1790,7 @@ def main():
     # Create and start HTTP server
     from security.tls import require_transport
     try:
-        tls_context = require_transport(host, os.environ.get('API_TLS_CERT', ''), os.environ.get('API_TLS_KEY', ''))
+        tls_context = require_transport(host, _setting('API_TLS_CERT', ''), _setting('API_TLS_KEY', ''))
     except (PermissionError, OSError) as exc:    # E5.2: no plaintext listener off loopback
         logging.critical('%s', exc)
         sys.exit(78)

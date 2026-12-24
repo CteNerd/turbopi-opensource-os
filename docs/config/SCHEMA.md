@@ -1,6 +1,6 @@
 # Configuration Schema
 
-All configuration is stored in `/etc/turbopi/config.env`.
+All configuration is stored in `/etc/jarvis/jarvis.env` (strictly validated; see `src/config/README.md`).
 
 ## Required Fields
 

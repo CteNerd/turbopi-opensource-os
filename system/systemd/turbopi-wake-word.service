@@ -9,7 +9,9 @@ Type=simple
 User=turbopi
 Group=turbopi
 WorkingDirectory=/opt/turbopi/current
-EnvironmentFile=/etc/turbopi/config.env
+Environment=JARVIS_CONFIG_FILE=/etc/jarvis/jarvis.env
+# Fail closed: a rejected config (duplicates, unknown keys, unsafe values) stops the start (#101).
+ExecStartPre=/usr/bin/env PYTHONPATH=/opt/turbopi/current/src /usr/bin/python3 -m config.check ${JARVIS_CONFIG_FILE}
 ExecStart=/opt/turbopi/current/bin/wake-word
 Restart=on-failure
 RestartSec=5
