@@ -133,6 +133,19 @@ async function main() {
   }
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 
+  // 2d. E-STOP invariant while the sheet is open: a long notice, a status wrap and rotation never leave it covered
+  const estopHit = `(()=>{const e=document.getElementById('estopBtn').getBoundingClientRect();const h=document.elementFromPoint(e.left+e.width/2,e.top+e.height/2);return !!h&&h.id==='estopBtn';})()`;
+  const sheetClear = `(()=>{const s=document.getElementById('telemetry');if(s.hidden)return true;return s.getBoundingClientRect().bottom<=document.getElementById('estopBtn').getBoundingClientRect().top+1;})()`;
+  for (const [w, h] of [[360, 640], [390, 844], [844, 390], [667, 375]]) {
+    await viewport(w, h);
+    await ev(`document.getElementById('battery').click()`); await sleep(300);
+    await ev(`(()=>{const n=document.getElementById('notice');n.textContent='Disarmed by the safety system (lease, link or fault). Re-arm to continue. '.repeat(2);n.hidden=false;n.className='notice bad';})()`); await sleep(700);
+    check(`sheet open + long notice ${w}x${h}: E-STOP hit-testable and not under the sheet`, (await ev(estopHit)) && (await ev(sheetClear)), 'sheet hidden=' + (await ev(`document.getElementById('telemetry').hidden`)));
+    await ev(`document.getElementById('notice').hidden=true`);
+    if (!(await ev(`document.getElementById('telemetry').hidden`))) { await ev(`document.getElementById('telClose').click()`); }
+  }
+  await viewport(390, 844);
+
   // 3. provenance labelling (camera and simulation are labelled separately)
   const cam = await text('#camBadge'), prov = await text('#provenance'), tag = await text('#rTag');
   check('camera badge present and explicit', /CAMERA|NO PICTURE/.test(cam), cam);
@@ -184,9 +197,22 @@ async function main() {
   check('blur while driving -> stop', parseFloat(await text('#rLin')) === 0);
   await touch('touchEnd', []);
 
-  // 10. E-stop by touch while driving
+  // 10. E-stop by touch while driving (layout may have changed since step 5: measure again)
+  c = await center('#movePad');
   await touch('touchStart', [{ x: c.x, y: c.y - c.h * 0.4, id: 1 }]); await sleep(500);
-  await tap("#estopBtn"); await sleep(800);
+  await sleep(500);
+  check('driving before opening the sheet', parseFloat(await text('#rLin')) > 0, await text('#rLin'));
+  await ev(`document.getElementById('battery').click()`); await sleep(900);            // the sheet opens while the finger still holds the pad
+  check('opening the telemetry sheet while driving releases the motion', parseFloat(await text('#rLin')) === 0, await text('#rLin'));
+  check('sheet is open', !(await ev(`document.getElementById('telemetry').hidden`)));
+  await touch('touchEnd', []);
+  await touch('touchStart', [{ x: c.x, y: c.y - c.h * 0.4, id: 1 }]); await sleep(1100);   // a touch outside the sheet closes it and still drives
+  check('touching a pad closes the sheet and drives', (await ev(`document.getElementById('telemetry').hidden`)) && parseFloat(await text('#rLin')) > 0, await text('#rLin'));
+  await touch('touchEnd', []); await sleep(300);
+  await ev(`document.getElementById('battery').click()`); await sleep(400);
+  await touch('touchStart', [{ x: c.x, y: c.y - c.h * 0.4, id: 1 }]); await sleep(600);
+  await tap("#estopBtn", [{ x: c.x, y: c.y - c.h * 0.4, id: 1 }]); await sleep(900);
+  check('E-STOP by touch (sheet was open): latched, stopped, sheet closed', /E-STOP/i.test(await text('#stateBadge')) && parseFloat(await text('#rLin')) === 0 && (await ev(`document.getElementById('telemetry').hidden`)), await text('#stateBadge'));
   check('E-stop by touch: latched and stopped', /E-STOP/i.test(await text('#stateBadge')) && parseFloat(await text('#rLin')) === 0, await text('#stateBadge'));
   await touch('touchEnd', []);
   await shot('03-estop');

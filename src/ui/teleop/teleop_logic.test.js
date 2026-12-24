@@ -164,6 +164,30 @@ test('telemetryRows reports only what the API said and never presents simulation
   assert.match(hw.find((r) => r.label === 'Control state').value, /E-STOP latched/);
   assert.match(hw.find((r) => r.label === 'Motor').value, /DEGRADED: x/);
   assert.strictEqual(hw.find((r) => r.label === 'Link').cls, 'warn');
-  const unverifiedClaim = L.telemetryRows(Object.assign({}, st, { battery: Object.assign({}, st.battery, { physical_protection_verified: true }) }), true, true, 1);
-  assert.strictEqual(unverifiedClaim.find((r) => r.label === 'Physical protection').value, 'verified');
+  const G = (rows, l) => rows.find((r) => r.label === l);
+  const withProt = (over) => Object.assign({}, st, over, { battery: Object.assign({}, st.battery, { physical_protection_verified: true }, over.battery || {}) });
+  // contradictory inputs: the API claims verified protection, but the source is simulated, mixed or unknown, or the data is stale
+  for (const over of [{}, { motor_backend: 'board' }, { head_backend: 'board' }, { head_backend: undefined }, { motor_backend: undefined, head_backend: undefined }]) {
+    const r = L.telemetryRows(withProt(over), true, true, 100);
+    assert.match(G(r, 'Physical protection').value, /NOT verified \(claim ignored/, JSON.stringify(over));
+    assert.strictEqual(G(r, 'Physical protection').cls, 'warn');
+  }
+  assert.match(G(L.telemetryRows(withProt({ motor_backend: 'board', head_backend: 'sim' }), true, true, 100), 'Source').value, /MIXED OR UNKNOWN/);
+  assert.match(G(L.telemetryRows(withProt({ head_backend: undefined }), true, true, 100), 'Source').value, /MIXED OR UNKNOWN/);
+  assert.match(G(L.telemetryRows(withProt({}), true, true, 100), 'Source').value, /SIMULATED/);
+  // only a fresh snapshot from verified hardware earns the credit
+  const hwp = withProt({ motor_backend: 'board', head_backend: 'board' });
+  assert.strictEqual(G(L.telemetryRows(hwp, true, true, 100), 'Physical protection').cls, 'ok');
+  for (const [link, age] of [[true, 5000], [false, 100], [true, null]]) {
+    const r = L.telemetryRows(hwp, link, true, age);
+    assert.match(G(r, 'Physical protection').value, /NOT verified \(claim ignored: data stale/);
+    assert.match(G(r, 'DATA').value, /STALE/);
+  }
+  assert.match(G(L.telemetryRows(Object.assign({}, st, { battery: { state: 'OK' } }), true, true, 100), 'Physical protection').value, /n\/a \(not reported\); not verified/);
+  // stale: no positive indications anywhere, arming is unknown, and the battery is marked last known
+  const stale = L.telemetryRows(Object.assign({}, st, { battery: Object.assign({}, st.battery, { state: 'OK', mv: 7600, arm_permitted: true }) }), true, true, 9000);
+  assert.ok(!stale.some((r) => r.cls === 'ok'), JSON.stringify(stale.filter((r) => r.cls === 'ok')));
+  assert.match(G(stale, 'Arming').value, /unknown \(data stale\)/);
+  assert.match(G(stale, 'Battery').value, /last known/);
+  assert.match(G(L.telemetryRows(st, true, true, null), 'Telemetry age').value, /n\/a/);
 });

@@ -38,7 +38,7 @@ main { flex:1; min-height:0; display:grid; grid-template-columns:1fr; grid-templ
 #readout b { color:var(--text); }
 
 #controls { display:grid; gap:8px; align-content:start; min-height:0; }
-#estopBtn { background:var(--bad); border:3px solid #ff8a8f; color:#fff; font-size:26px; font-weight:900; letter-spacing:.12em; min-height:68px; border-radius:14px; box-shadow:0 0 0 3px rgba(229,72,77,.25); }
+#estopBtn { position:relative; z-index:10; background:var(--bad); border:3px solid #ff8a8f; color:#fff; font-size:26px; font-weight:900; letter-spacing:.12em; min-height:68px; border-radius:14px; box-shadow:0 0 0 3px rgba(229,72,77,.25); }
 #estopBtn:active { background:#b3262b; }
 #armRow { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 #armBtn { background:#3a2a05; border-color:var(--armed); color:var(--armed); font-weight:700; }
@@ -60,7 +60,7 @@ main { flex:1; min-height:0; display:grid; grid-template-columns:1fr; grid-templ
 
 @media (min-aspect-ratio: 5/4) and (min-width: 640px) {
   main { grid-template-columns:minmax(0,1.5fr) minmax(280px,1fr); grid-template-rows:1fr; }
-  #controls { overflow:auto; } #estopBtn { position:sticky; top:0; z-index:5; }
+  #controls { overflow:auto; } #estopBtn { position:sticky; top:0; z-index:10; }
 }
 @media (max-height: 520px) and (orientation: landscape) { .pad.round { max-width:120px; } #estopBtn { min-height:56px; font-size:22px; } }
 
@@ -97,7 +97,7 @@ main { flex:1; min-height:0; display:grid; grid-template-columns:1fr; grid-templ
 
 /* E4.8 telemetry sheet: opens from the battery chip, scrolls inside itself, never reaches the E-STOP (max-height). */
 button.linkish { background:none; border:0; border-radius:6px; padding:2px 4px; min-height:32px; text-align:left; text-decoration:underline dotted; }
-.sheet { position:fixed; left:8px; right:8px; top:calc(env(safe-area-inset-top) + 52px); max-height:min(42vh, 22em); overflow:auto; z-index:4; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:8px 12px; box-shadow:0 8px 24px rgba(0,0,0,.6); -webkit-user-select:text; user-select:text; }
+.sheet { position:fixed; left:8px; right:8px; top:calc(env(safe-area-inset-top) + 52px); max-height:min(42vh, 22em); overflow:auto; z-index:3; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:8px 12px; box-shadow:0 8px 24px rgba(0,0,0,.6); -webkit-user-select:text; user-select:text; }
 .sheet h2 { margin:0 0 4px; font-size:13px; letter-spacing:.08em; color:var(--dim); }
 .sheet dl { margin:0; display:grid; grid-template-columns:auto 1fr; gap:2px 12px; font-size:13px; }
 .sheet dt { color:var(--dim); } .sheet dd { margin:0; font-variant-numeric:tabular-nums; }

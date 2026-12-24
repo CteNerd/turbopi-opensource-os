@@ -32,8 +32,9 @@
   /* ---------------- login ---------------- */
   function showLogin(msg) {
     closeWs(); S.csrf = null; S.role = null; S.pollId++; S.inflightAt = 0;
+    S.st = null; S.lastStateAt = 0; S.httpOk = false; toggleTelemetry(false);   // a new session never shows the previous session's snapshot
     teardownCamera();                                          // sign-out/session end: picture, stream, retries and late replies all die
-    $('telemetry').hidden = true; $('app').hidden = true; $('login').hidden = false; $('loginMsg').textContent = msg || '';
+    $('app').hidden = true; $('login').hidden = false; $('loginMsg').textContent = msg || '';
   }
   function enter(info) {
     S.csrf = info.csrf; S.role = info.role; S.who = info.name || info.role;
@@ -123,16 +124,31 @@
       dt.textContent = r.label; dd.textContent = r.value; dd.className = r.cls; dl.appendChild(dt); dl.appendChild(dd);
     });
   }
-  function fitTelemetry() {                                    // the sheet may never reach the E-STOP: cap it at the E-STOP's top edge
+  /* The E-STOP can never be hidden by the sheet: it has a higher z-index (CSS), and the sheet is re-fitted on every layout change.
+     If there is not enough room above the E-STOP the sheet closes instead of shrinking to a sliver. */
+  var TEL_MIN_ROOM = 120;
+  function fitTelemetry() {
     var sh = $('telemetry'); if (sh.hidden) { return; }
     sh.style.maxHeight = '';
-    var room = $('estopBtn').getBoundingClientRect().top - sh.getBoundingClientRect().top - 8;
-    sh.style.maxHeight = Math.max(80, Math.floor(room)) + 'px';
+    var room = Math.floor($('estopBtn').getBoundingClientRect().top - sh.getBoundingClientRect().top - 8);
+    if (room < TEL_MIN_ROOM) { toggleTelemetry(false); return; }
+    sh.style.maxHeight = room + 'px';
   }
-  function toggleTelemetry(open) { $('telemetry').hidden = !open; $('battery').setAttribute('aria-expanded', open ? 'true' : 'false'); renderTelemetry(); fitTelemetry(); }
+  function toggleTelemetry(open) {
+    if (open) { releaseAll(); }                                // opening the sheet never leaves a finger-driven motion running
+    $('telemetry').hidden = !open; $('battery').setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) { renderTelemetry(); fitTelemetry(); }
+  }
   window.addEventListener('resize', fitTelemetry);
+  window.addEventListener('orientationchange', function () { setTimeout(fitTelemetry, 150); });
+  if (window.ResizeObserver) { try { new ResizeObserver(fitTelemetry).observe($('app')); } catch (e) { /* the 500 ms refresh below still re-fits */ } }
+  setInterval(function () { renderTelemetry(); fitTelemetry(); }, 500);       // ages keep advancing while the sheet is open
   $('battery').addEventListener('click', function () { toggleTelemetry($('telemetry').hidden); });
   $('telClose').addEventListener('click', function () { toggleTelemetry(false); });
+  document.addEventListener('pointerdown', function (e) {      // any touch outside the sheet (a pad, the E-STOP) closes it and is not consumed
+    var sh = $('telemetry'); if (sh.hidden || !e || !e.target || typeof sh.contains !== 'function') { return; }
+    if (!sh.contains(e.target) && !$('battery').contains(e.target)) { toggleTelemetry(false); }
+  }, true);
 
   function render() {
     var st = S.st, link = S.httpOk, caps = L.capabilities(st, link, S.wsOpen, S.role);
@@ -269,7 +285,7 @@
   // detail >= 1; keyboard/assistive activation has detail 0 and always fires).
   var pointerGestureAt = 0;
   function estop() {
-    releaseAll(); S.userDisarm = true;                       // zero on the control channel first, then latch over HTTP
+    toggleTelemetry(false); releaseAll(); S.userDisarm = true;   // zero on the control channel first, then latch over HTTP
     api('POST', '/control/estop').then(function (r) { notice(r.status === 200 ? 'E-STOP engaged.' : 'E-STOP request failed: ' + r.status, true); poll_now(); })
       .catch(function () { notice('E-STOP request could not reach the robot. Motion stops by lease expiry.', true); });
   }

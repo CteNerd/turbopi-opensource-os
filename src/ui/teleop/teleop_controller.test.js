@@ -18,10 +18,10 @@ function makeRig(opts) {
   function el(id) {
     if (els[id]) { return els[id]; }
     const cls = new Set(), h = {};
-    els[id] = { id, style: {}, textContent: '', hidden: id === 'telemetry', children: [], appendChild(c) { this.children.push(c); }, setAttribute(n, v) { this['attr_' + n] = v; }, disabled: false, className: '', value: '', _h: h,
+    els[id] = { id, style: {}, _t: '', get textContent() { return this._t; }, set textContent(v) { this._t = v; if (v === '') { this.children.length = 0; } }, hidden: id === 'telemetry', children: [], appendChild(c) { this.children.push(c); }, setAttribute(n, v) { this['attr_' + n] = v; }, disabled: false, className: '', value: '', _h: h,
       removeAttribute(n) { delete this[n]; },
       classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c), toggle: (c, on) => (on === undefined ? !cls.has(c) : on) ? cls.add(c) : cls.delete(c) },
-      addEventListener: (t, f) => { (h[t] = h[t] || []).push(f); }, setPointerCapture() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 }),
+      addEventListener: (t, f) => { (h[t] = h[t] || []).push(f); }, setPointerCapture() {}, getBoundingClientRect: () => ({ left: 0, top: id === 'estopBtn' ? 400 : 0, width: 200, height: 200 }),
       fire(t, ev) { (h[t] || []).forEach((f) => f(Object.assign({ pointerId: 1, preventDefault() {} }, ev))); } };
     return els[id];
   }
@@ -294,17 +294,70 @@ test('E-STOP: an abandoned pointer gesture (no click) does not swallow a later k
   assert.strictEqual(estopPosts(r), 3);                                              // pointer+click is still exactly one
 });
 
+const rowsText = (r) => r.el('telRows').children.map((c) => c.textContent).join('|');
+const rowClasses = (r) => r.el('telRows').children.filter((c, i) => i % 2 === 1).map((c) => c.className);
+const openSheet = (r) => { r.el('battery').fire('click', {}); };
+
 test('telemetry sheet: opens from the battery chip, shows API values only, sends no motion, closes', async () => {
-  const r = makeRig({ state: { battery: { state: 'UNKNOWN', mv: null, age_ms: null, latched: false, arm_permitted: false, thresholds: null, physical_protection_verified: false } } });
+  const r = makeRig({ state: { battery: { state: 'UNKNOWN', mv: null, age_ms: null, latched: false, arm_permitted: false, thresholds: null, physical_protection_verified: true } } });
   await r.boot();
-  const sheet = r.el('telemetry'), rows = r.el('telRows');
+  const sheet = r.el('telemetry');
   assert.strictEqual(sheet.hidden, true, 'closed by default');
-  r.el('battery').fire('click', {});
+  openSheet(r);
   assert.strictEqual(sheet.hidden, false);
   assert.strictEqual(r.el('battery')['attr_aria-expanded'], 'true');
-  const text = rows.children.map((c) => c.textContent).join('|');
-  assert.match(text, /SIMULATED board/); assert.match(text, /NOT SET/); assert.match(text, /NOT verified/);
+  const text = rowsText(r);
+  assert.match(text, /SIMULATED board/); assert.match(text, /NOT SET/);
+  assert.match(text, /NOT verified \(claim ignored: source is simulated\)/, 'a protection claim from a simulator is never credited');
   assert.ok(!r.sent.some((m) => m.type === 'drive' && !(m.linear === 0 && m.lateral === 0 && m.angular === 0)), 'opening the sheet sends no motion');
   r.el('telClose').fire('click', {});
   assert.strictEqual(sheet.hidden, true);
+});
+
+test('telemetry sheet: opening it while a pad is held releases the motion (a stop goes out)', async () => {
+  const r = makeRig(); await r.boot();
+  r.el('movePad').fire('pointerdown', { clientX: 100, clientY: 10 }); await r.advance(300);
+  assert.ok(r.motion().some((m) => m.type === 'drive' && m.linear !== 0));
+  const n = r.sent.length; openSheet(r); await r.advance(500);
+  assert.ok(r.sent.slice(n).some((m) => m.type === 'stop'), 'stop sent on open');
+  assert.deepStrictEqual(r.motion(n).filter((m) => m.type === 'drive' && m.linear !== 0), [], 'no further motion from the released pad');
+});
+
+test('telemetry sheet: age keeps advancing while open; a hung poll turns it STALE with no positive indications; recovery restores it', async () => {
+  const r = makeRig({ state: { battery: { state: 'OK', mv: 7600, age_ms: 10, latched: false, arm_permitted: true, thresholds: { warn_mv: 1 }, physical_protection_verified: false } } });
+  await r.boot(); openSheet(r); await r.advance(600);
+  assert.ok(!/STALE/.test(rowsText(r)) && rowClasses(r).includes('ok'), 'fresh data shows positives');
+  r.hang = true; await r.advance(4000);                                         // poll never settles, sheet stays open
+  const t = rowsText(r);
+  assert.match(t, /STALE: last known values, [0-9.]+ s old/);
+  assert.ok(!rowClasses(r).includes('ok'), 'no positive indication from stale data: ' + rowClasses(r));
+  assert.match(t, /Arming\|?unknown \(data stale\)|unknown \(data stale\)/);
+  const age1 = /STALE: last known values, ([0-9.]+) s/.exec(t)[1]; await r.advance(2000);
+  assert.ok(parseFloat(/STALE: last known values, ([0-9.]+) s/.exec(rowsText(r))[1]) > parseFloat(age1), 'age advances without any new state');
+  r.hang = false; await r.advance(1500);
+  assert.ok(!/STALE/.test(rowsText(r)), 'recovers when telemetry returns');
+});
+
+test('telemetry sheet: sign-out closes it and discards the snapshot; re-login does not show old data before the first new state', async () => {
+  const r = makeRig(); await r.boot(); openSheet(r);
+  r.el('logoutBtn').fire('click', {}); await r.advance(100);
+  assert.strictEqual(r.el('telemetry').hidden, true);
+  assert.strictEqual(r.el('battery')['attr_aria-expanded'], 'false');
+  r.hang = true; r.el('loginForm').fire('submit', {}); await r.advance(300);      // new session, first state never arrives
+  openSheet(r);
+  assert.match(rowsText(r), /no telemetry/, 'nothing from the previous session is shown');
+  assert.ok(!/SIMULATED board/.test(rowsText(r)));
+});
+
+test('telemetry sheet: closes when the layout leaves no room above the E-STOP, and when E-STOP is pressed', async () => {
+  const r = makeRig(); await r.boot();
+  openSheet(r); assert.strictEqual(r.el('telemetry').hidden, false, 'room above E-STOP: stays open');
+  r.el('estopBtn').getBoundingClientRect = () => ({ left: 0, top: 60, width: 200, height: 60 });   // a notice or wrap pushed it up
+  await r.advance(700);
+  assert.strictEqual(r.el('telemetry').hidden, true, 'closed instead of shrinking over the E-STOP');
+  r.el('estopBtn').getBoundingClientRect = () => ({ left: 0, top: 400, width: 200, height: 60 });
+  openSheet(r); assert.strictEqual(r.el('telemetry').hidden, false);
+  r.el('estopBtn').fire('pointerdown', {}); await r.advance(100);
+  assert.strictEqual(r.el('telemetry').hidden, true, 'E-STOP closes the sheet');
+  assert.ok(r.sent.some((m) => m.type === 'stop'));
 });
