@@ -4,14 +4,14 @@ Three product milestones. Engineering issues are reused, not duplicated. All gua
 
 | Milestone | Goal | Tracker | Authorization |
 |---|---|---|---|
-| **MVP 1 — Vision** | Real live camera on an iPad or browser. Read-only, authenticated, local. No movement. | https://github.com/CteNerd/turbopi-opensource-os/issues/115 | L0, actuator power OFF |
+| **MVP 1 — Vision** | Real live camera on an iPhone or browser. Read-only, authenticated, local. No movement. | https://github.com/CteNerd/turbopi-opensource-os/issues/115 | L0, actuator power OFF |
 | **MVP 2 — Control** | Supervised teleop: mecanum drive, pan/tilt, telemetry, battery, E-stop. Simulation first. | https://github.com/CteNerd/turbopi-opensource-os/issues/116 | Simulation (L1) now. Powered work is on hold (#108). L2 is non-motion checks only, L3 is approved bench characterization, and **operational supervised teleoperation needs L4** (ADR-0012) |
 | **MVP 3 — Intelligence** | .NET 10 Core on the M1, device gateway, voice, AI providers, vision, MCP, authorized autonomy. | https://github.com/CteNerd/turbopi-opensource-os/issues/117 | Simulation-only work (e.g. #96, L1) is not gated by MVP 2. Physical autonomy needs the MVP 2 gates, L4 evidence and **L5** (ADR-0012) |
 
-## MVP 1 — Vision: delivered, pending PR #120 and iPad check
+## MVP 1 — Vision: accepted complete (2026-12-23; #115 closed)
 - Delivered: `src/camera/` read-only HTTPS camera service with token auth; the owner verified the live feed on **iPhone Safari** (real camera, RECOVERY, battery OFF); interruption and recovery tested. Runbook and helper: `docs/revival/MVP1_VISION_RUNBOOK.md`, `tools/camera/vision.sh`.
-- Still open: **iPad Safari** has not been tested; merge of #120; the service is temporary (tmpfs, started by hand) until E5 and a service design exist.
-- Acceptance (all required): real frames; `/status` reports `source: camera`; unauthenticated requests refused; **the real feed verified on an iPad** (the iPhone check alone does not complete MVP 1). Simulated video never counts.
+- Owner accepted the **iPhone Safari** verification as sufficient; iPad was not tested and is not recorded as verified. #120 is merged. The service is temporary (tmpfs, started by hand) until E5 and a service design exist.
+- Acceptance (all required): real frames; `/status` reports `source: camera`; unauthenticated requests refused; the real feed verified visually on an iPhone (accepted by the owner). Simulated video never counts.
 - Known limits: the camera offers only 640x480 (4:3) at about 12.7 fps, shown letterboxed in a 16:9 viewport; one process can hold the camera at a time (vendor stack conflicts); shared token, no per-user roles yet (#85, E5.3).
 
 ## MVP 2 — Control: critical path to supervised browser teleoperation

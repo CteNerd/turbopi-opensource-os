@@ -10,7 +10,8 @@
   var S = { csrf: null, role: null, who: '', st: null, httpOk: false, failures: 0, ws: null, wsOpen: false, seq: 0,
             speed: 0.5, move: { x: 0, y: 0, on: false }, turn: { v: 0, on: false }, head: { x: 0, y: 0, on: false },
             lastSent: 0, lastHeadSent: 0, wasMoving: false, userDisarm: false, pending: null, videoAt: 0,
-            lastStateAt: 0, inflightAt: 0, pollId: 0 };
+            lastStateAt: 0, inflightAt: 0, pollId: 0, cam: null, camAt: 0, camGen: 0, camPollId: 0, camInflightAt: 0, camCtl: null,
+            vctl: null, retryTimer: 0, streamAt: 0, frameAt: 0, frameUrl: null, camShown: '' };
 
   /* ---------------- HTTP ---------------- */
   function api(method, path, body, headers, signal) {
@@ -30,14 +31,15 @@
 
   /* ---------------- login ---------------- */
   function showLogin(msg) {
-    closeWs(); S.csrf = null; S.role = null;
+    closeWs(); S.csrf = null; S.role = null; S.pollId++; S.inflightAt = 0;
+    teardownCamera();                                          // sign-out/session end: picture, stream, retries and late replies all die
     $('app').hidden = true; $('login').hidden = false; $('loginMsg').textContent = msg || '';
   }
   function enter(info) {
     S.csrf = info.csrf; S.role = info.role; S.who = info.name || info.role;
     $('login').hidden = true; $('app').hidden = false;
     $('who').textContent = S.who + ' (' + S.role + ')';
-    setVideo(); S.lastStateAt = 0; poll(); connectWs();
+    S.lastStateAt = 0; startCamera(); poll(); connectWs();
   }
   $('loginForm').addEventListener('submit', function (e) {
     e.preventDefault();
@@ -49,7 +51,7 @@
     }).catch(function () { $('loginMsg').textContent = 'Cannot reach the robot.'; });
   });
   $('logoutBtn').addEventListener('click', function () {
-    sendStop(); api('POST', '/auth/logout').then(function () { showLogin('Signed out.'); });
+    sendStop(); teardownCamera(); api('POST', '/auth/logout').then(function () { showLogin('Signed out.'); });
   });
 
   /* ---------------- telemetry ---------------- */
@@ -77,19 +79,49 @@
       .then(function () { clearTimeout(timer); if (id === S.pollId) { S.inflightAt = 0; } });
   }
   setInterval(poll, POLL_MS);
+  // Camera provenance is polled separately: pictures can be live while telemetry is simulated, and vice versa.
+  var CAM_POLL_MS = 2000, CAM_REQ_TIMEOUT_MS = 2000, CAM_MAX_AGE_MS = 6000;
+  function pollCam() {
+    if (!S.role) { return; }
+    var now = Date.now();
+    if (S.camInflightAt && now - S.camInflightAt < CAM_REQ_TIMEOUT_MS * 2) { return; }     // serialised
+    var gen = S.camGen, id = ++S.camPollId, ctl = window.AbortController ? new AbortController() : null;
+    S.camInflightAt = now; S.camCtl = ctl;
+    var timer = setTimeout(function () { if (ctl) { ctl.abort(); } }, CAM_REQ_TIMEOUT_MS);
+    api('GET', '/video/source', undefined, undefined, ctl ? ctl.signal : undefined).then(function (r) {
+      if (gen !== S.camGen || id !== S.camPollId) { return; }                             // superseded or other session: ignored
+      if (r.status === 200) { S.cam = r.body; S.camAt = Date.now(); renderCam(); }
+    }).catch(function () { /* the camera watchdog expires the status */ })
+      .then(function () { clearTimeout(timer); if (gen === S.camGen && id === S.camPollId) { S.camInflightAt = 0; } });
+  }
+  setInterval(pollCam, CAM_POLL_MS);
   setInterval(function () {
     if (S.role && S.httpOk && !L.isFresh(S.lastStateAt, Date.now(), L.STATE_MAX_AGE_MS)) {
       S.httpOk = false; releaseAll(); render();               // stale: stop, invalidate held input, show NO LINK
     }
+    if (S.role) { watchStream(); renderCam(); }               // camera freshness has its own deadline, independent of telemetry
   }, 100);
+
+  function feed() { return L.feedState(S.streamAt, S.frameAt, Date.now()); }
+  function renderCam() {
+    var now = Date.now(), f = feed(), fresh = L.isFresh(S.camAt, now, CAM_MAX_AGE_MS);
+    var cb = L.cameraBadge(S.cam, fresh, f), pv = L.provenance(S.st, S.cam, fresh, f);
+    $('camBadge').textContent = cb.text; $('camBadge').className = 'cam ' + cb.cls;
+    $('provenance').textContent = pv.text; $('provenance').className = 'prov ' + pv.cls;
+    var tag = $('videoState');
+    tag.textContent = f === 'live' ? 'live' : f === 'connecting' ? 'connecting' : 'no picture';
+    tag.className = f === 'live' ? '' : 'bad';
+  }
 
   function render() {
     var st = S.st, link = S.httpOk, caps = L.capabilities(st, link, S.wsOpen, S.role);
     var b = L.stateBadge(st, link); var el = $('stateBadge'); el.textContent = b.text; el.className = 'badge ' + b.cls;
-    var sim = L.isSimulated(st); $('simBadge').hidden = !sim; $('simLabel').hidden = !sim;
+    var sim = L.isSimulated(st); $('simBadge').hidden = !sim;
+    renderCam();
+    $('rTag').textContent = sim ? 'SIMULATED' : '';
     if (st && !sim) { var h = $('simBadge'); h.hidden = false; h.textContent = 'HARDWARE: ' + st.motor_backend; h.className = 'badge bad'; }
     else { $('simBadge').textContent = 'SIMULATION'; $('simBadge').className = 'badge sim'; }
-    var bi = L.batteryInfo(st && st.battery); $('battery').textContent = bi.text; $('battery').className = 'chip ' + bi.cls;
+    var bi = L.batteryInfo(st && st.battery); $('battery').textContent = bi.text + (sim ? ' (simulated)' : ''); $('battery').className = 'chip ' + bi.cls;
     var lk = $('link'); lk.textContent = !link ? 'Link: LOST' : (S.wsOpen ? 'Link: live' : 'Link: control channel down');
     lk.className = 'chip ' + (!link ? 'bad' : (S.wsOpen ? 'ok' : 'warn'));
     $('armBtn').disabled = !caps.canArm; $('disarmBtn').disabled = !caps.canDisarm;
@@ -216,13 +248,59 @@
   });
 
   /* ---------------- video ---------------- */
-  function setVideo() {
-    var v = $('video'), tag = $('videoState');
-    v.onload = function () { tag.textContent = 'live'; tag.className = ''; };
-    v.onerror = function () { tag.textContent = 'camera unavailable'; tag.className = 'bad'; setTimeout(setVideo, 2000); };
-    tag.textContent = 'connecting'; v.src = '/video/stream?seconds=600&t=' + Date.now(); S.videoAt = Date.now();
+  // The picture is fetched as a stream and parsed here, so liveness is what this browser actually received, not what the
+  // server says it is serving. Read-only; nothing here touches the motion path. Every callback is tied to S.camGen.
+  function stopStream() {
+    if (S.vctl) { try { S.vctl.abort(); } catch (e) { /* already closed */ } S.vctl = null; }
+    if (S.retryTimer) { clearTimeout(S.retryTimer); S.retryTimer = 0; }
+    S.streamAt = 0; S.frameAt = 0;
   }
-  setInterval(function () { if (S.role && Date.now() - S.videoAt > 590000) { setVideo(); } }, 5000);
+  function clearPicture() {
+    var v = $('video'); v.removeAttribute('src');
+    if (S.frameUrl) { URL.revokeObjectURL(S.frameUrl); S.frameUrl = null; }
+  }
+  function teardownCamera() {
+    S.camGen++; S.camPollId++; S.camInflightAt = 0;
+    if (S.camCtl) { try { S.camCtl.abort(); } catch (e) { /* already closed */ } S.camCtl = null; }
+    stopStream(); clearPicture();
+    S.cam = null; S.camAt = 0; renderCam();
+  }
+  function scheduleRetry(gen) {
+    if (gen !== S.camGen || S.retryTimer) { return; }
+    S.retryTimer = setTimeout(function () { S.retryTimer = 0; if (gen === S.camGen && S.role) { startStream(); } }, 2000);
+  }
+  function startStream() {
+    stopStream();
+    var gen = S.camGen, ctl = window.AbortController ? new AbortController() : null;
+    S.vctl = ctl; S.streamAt = Date.now(); S.frameAt = 0;
+    var parser = L.createMjpegParser(function (bytes) {
+      if (gen !== S.camGen) { return; }
+      var url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' })), old = S.frameUrl;
+      S.frameUrl = url; $('video').src = url; S.frameAt = Date.now();
+      if (old) { URL.revokeObjectURL(old); }
+    });
+    fetch('/video/stream?seconds=600', { credentials: 'same-origin', signal: ctl ? ctl.signal : undefined }).then(function (res) {
+      if (gen !== S.camGen) { return; }
+      if (res.status === 401) { showLogin('Session ended. Sign in again.'); return; }
+      if (res.status !== 200 || !res.body) { throw new Error('stream ' + res.status); }
+      var reader = res.body.getReader();
+      function pump() {
+        return reader.read().then(function (r) {
+          if (gen !== S.camGen) { try { reader.cancel(); } catch (e) { /* closed */ } return; }
+          if (r.done) { throw new Error('stream ended'); }
+          parser.push(r.value); return pump();
+        });
+      }
+      return pump();
+    }).catch(function () { if (gen === S.camGen) { stopStream(); scheduleRetry(gen); } });
+  }
+  // A stream that is open but delivers nothing (or stops) is torn down and retried; the badge has already left LIVE.
+  function watchStream() {
+    if (S.streamAt && feed() === 'stalled') { stopStream(); scheduleRetry(S.camGen); }
+  }
+  function startCamera() { teardownCamera(); pollCam(); startStream(); }
+  window.addEventListener('pagehide', function () { teardownCamera(); });
+  window.addEventListener('pageshow', function () { if (S.role) { startCamera(); } });
 
   /* ---------------- boot ---------------- */
   api('GET', '/auth/me').then(function (r) { if (r.status === 200) { enter(r.body); } else { showLogin(''); } })

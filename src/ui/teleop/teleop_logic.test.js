@@ -94,3 +94,52 @@ test('telemetry freshness has a hard deadline', () => {
   assert.strictEqual(L.isFresh(1000, 1001 + L.STATE_MAX_AGE_MS), false);
   assert.ok(L.STATE_MAX_AGE_MS < 2000);
 });
+
+test('camera badge states what the pictures are, never what the robot does', () => {
+  assert.deepStrictEqual(L.cameraBadge({ source: 'camera', available: true, fps: 12.7 }, true, 'live'), { text: 'LIVE CAMERA 12.7 fps', cls: 'live' });
+  assert.strictEqual(L.cameraBadge({ source: 'sim', available: true }, true, 'live').text, 'SIMULATED CAMERA');
+  assert.strictEqual(L.cameraBadge({ source: 'camera', available: false }, true, 'live').text, 'CAMERA UNAVAILABLE');
+  assert.strictEqual(L.cameraBadge({ source: 'camera', available: true }, false, 'live').text, 'CAMERA STATUS UNKNOWN');   // stale poll
+  assert.strictEqual(L.cameraBadge({ source: 'unknown', available: true }, true, 'live').cls, 'bad');
+  assert.strictEqual(L.cameraBadge(null, true, 'live').cls, 'bad');
+  // healthy source but this browser is not receiving pictures: never LIVE
+  for (const f of ['none', 'connecting', 'stalled', undefined]) { assert.strictEqual(L.cameraBadge({ source: 'camera', available: true }, true, f).cls, 'bad', String(f)); }
+  assert.strictEqual(L.cameraBadge({ source: 'camera', available: true }, true, 'connecting').text, 'CAMERA CONNECTING');
+  assert.strictEqual(L.cameraBadge({ source: 'camera', available: true }, true, 'stalled').text, 'NO PICTURE');
+});
+
+test('provenance separates live video from simulated motion and telemetry', () => {
+  const sim = { motor_backend: 'sim' }, live = { source: 'camera', available: true }, fake = { source: 'sim', available: true };
+  assert.strictEqual(L.provenance(sim, live, true, 'live').cls, 'mixed');
+  assert.match(L.provenance(sim, live, true, 'live').text, /LIVE VIDEO, SIMULATED MOTION AND TELEMETRY/);
+  assert.match(L.provenance(sim, live, true, 'live').text, /will not move/);
+  assert.strictEqual(L.provenance(sim, fake, true, 'live').cls, 'simall');
+  assert.match(L.provenance(sim, { source: 'camera', available: false }, true, 'live').text, /Camera is not live/);
+  assert.match(L.provenance(sim, live, false, 'live').text, /Camera is not live/);
+  for (const f of ['none', 'connecting', 'stalled']) { assert.match(L.provenance(sim, live, true, f).text, /Camera is not live/, f); }
+  assert.strictEqual(L.provenance({ motor_backend: 'vendor-private' }, live, true, 'live').cls, 'hw');
+  assert.strictEqual(L.provenance(null, live, true, 'live').cls, 'none');
+  assert.strictEqual(L.isLive(live, true, 'live'), true);
+  assert.strictEqual(L.isLive(live, true, 'stalled'), false);
+  assert.strictEqual(L.isLive(fake, true, 'live'), false);
+});
+
+test('feed state tracks delivery of the current stream only', () => {
+  assert.strictEqual(L.feedState(0, 0, 9e9), 'none');
+  assert.strictEqual(L.feedState(1000, 0, 1000 + L.FRAME_MAX_AGE_MS), 'connecting');
+  assert.strictEqual(L.feedState(1000, 0, 1001 + L.FRAME_MAX_AGE_MS), 'stalled');       // no first frame
+  assert.strictEqual(L.feedState(1000, 1500, 1500 + L.FRAME_MAX_AGE_MS), 'live');
+  assert.strictEqual(L.feedState(1000, 1500, 1501 + L.FRAME_MAX_AGE_MS), 'stalled');    // frames stopped
+  assert.strictEqual(L.feedState(5000, 1500, 5100), 'connecting');                       // a frame from an older stream does not count
+});
+
+function part(n, fill) { const body = new Uint8Array(n).fill(fill); const h = Buffer.from('--b\r\nContent-Type: image/jpeg\r\nContent-Length: ' + n + '\r\n\r\n'); return Buffer.concat([h, body, Buffer.from('\r\n')]); }
+test('MJPEG parser reassembles frames across arbitrary chunking and rejects garbage', () => {
+  const got = []; const p = L.createMjpegParser((f) => got.push(Array.from(f)));
+  const wire = Buffer.concat([part(5, 1), part(3, 2), part(7, 3)]);
+  for (let i = 0; i < wire.length; i += 4) { p.push(new Uint8Array(wire.subarray(i, i + 4))); }
+  assert.deepStrictEqual(got.map((f) => [f.length, f[0]]), [[5, 1], [3, 2], [7, 3]]);
+  assert.throws(() => L.createMjpegParser(() => {}).push(new Uint8Array(Buffer.from('--b\r\nContent-Type: x\r\n\r\n'))), /bad stream/);
+  assert.throws(() => L.createMjpegParser(() => {}, 10).push(new Uint8Array(part(11, 0))), /bad stream/);
+  assert.throws(() => L.createMjpegParser(() => {}).push(new Uint8Array(9000).fill(65)), /bad stream/);
+});

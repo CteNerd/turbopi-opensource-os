@@ -1,6 +1,6 @@
 # MVP 1 — JARVIS Vision: runbook and L0 authorization packet
 
-Goal: live onboard camera video on an iPad or browser. Read-only, authenticated, local network only, no movement.
+Goal: live onboard camera video on an iPhone or browser. Read-only, authenticated, local network only, no movement.
 
 ## What exists
 - `src/camera/server.py`: standalone read-only service. Reuses `hal.camera` (OpenCV backend) and the MJPEG framing of closed issue #19. It has no actuator, board or control route.
@@ -17,7 +17,7 @@ Level **L0** (non-actuating). Actuator power stays OFF (battery switch OFF, ADR-
 | A2 | Read-only inspection: camera nodes, OpenCV, running services, listeners, boot-time actuation paths | Robot access |
 | A3 | Copy `src/camera/`, `src/hal/`, `src/config/`, the server certificate, its key and the token into a **RAM-backed tmpfs directory** (`/dev/shm/<dir>`, mode 700). **Nothing is written to the RECOVERY card** (no files, credentials, bytecode or logs); the directory vanishes on reboot or on removal | Write to robot RAM only |
 | A4 | Run in the foreground as an unprivileged user with `PYTHONDONTWRITEBYTECODE=1`, no `sudo`, no unit, bound to the Wi-Fi interface address only (see below) | Camera device access and **network exposure** |
-| A5 | Open `https://<robot-name>:<port>/` in Safari on the iPad | |
+| A5 | Open `https://<robot-name>:<port>/` in Safari on the iPhone | |
 
 **Preconditions for A4 (stop if any fails):** no other process holds the camera device; no process started by the service or sharing its user can reach the board, I2C or serial paths; the motion API, UI and updater are neither started nor modified. If a vendor or project service already uses the camera, the owner decides how to free it (stopping a service is itself an approval item).
 
@@ -53,7 +53,7 @@ Set `JARVIS_CAMERA_PKI` to the private directory (outside the repo) that holds `
 - Interruption and recovery: stream ended cleanly when the service stopped, the service refused connections while down, and a restart restored `source: camera` and streaming.
 
 ## Acceptance (MVP 1)
-Real frames from the robot camera visible on the iPad; `/status` says `source: camera`; unauthenticated requests get 401; no actuator process or service was started. Simulated video is not acceptance.
+Real frames from the robot camera visible on the iPhone (owner-accepted 2026-12-23; iPad not tested); `/status` says `source: camera`; unauthenticated requests get 401; no actuator process or service was started. Simulated video is not acceptance.
 
 ## Rollback
 Ctrl-C the process, then `rm -rf /dev/shm/<dir>` (or reboot: tmpfs is cleared). The RECOVERY card is never written, so its verified state is unchanged. Any alternative that needs on-card files requires separate owner-approved working media, not RECOVERY.
