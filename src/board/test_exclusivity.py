@@ -1,9 +1,11 @@
 """E4.4: OS-enforced exclusivity of the (simulated) board daemon. L1: temp dirs, a pty and regular files only;
 no device, network or hardware path. Not evidence of physical safety (ADR-0004/0005)."""
+import fcntl
 import os
 import pty
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -266,6 +268,53 @@ class TestDeviceContract(unittest.TestCase):
         with patch.object(ex.fcntl, 'ioctl', side_effect=OSError(25, 'not a tty')):
             with self.assertRaises(ex.ExclusivityError):
                 ex.acquire_device(name)
+
+    def test_failed_claim_leaves_the_existing_owners_two_exclusions_intact(self):
+        from unittest.mock import patch
+        master, name = pty_node()
+        self.addCleanup(os.close, master)
+        pre = os.open(name, os.O_RDWR | os.O_NOCTTY)                        # a second open file description, opened before exclusivity
+        self.addCleanup(os.close, pre)
+        owner = ex.acquire_device(name)                                     # the existing owner: flock + TIOCEXCL
+        self.addCleanup(os.close, owner)
+        TIOCGEXCL = 0x80045440                                              # Linux: query the tty-exclusive flag
+
+        def exclusive():
+            try:
+                return bool(fcntl.ioctl(owner, TIOCGEXCL, struct.pack('i', 0)) and struct.unpack('i', fcntl.ioctl(owner, TIOCGEXCL, struct.pack('i', 0)))[0])
+            except OSError:
+                return None
+
+        before = exclusive()
+        if before is None:
+            self.skipTest('TIOCGEXCL not available on this platform')
+        self.assertTrue(before)
+        # a claimant that gets past open (as root would, or a racing process) must lose on the lock WITHOUT touching TIOCEXCL
+        with patch.object(ex.os, 'open', return_value=os.dup(pre)):
+            with self.assertRaises(ex.DeviceBusy):
+                ex.acquire_device(name)
+        self.assertTrue(exclusive(), "a failed claim cleared the owner's TIOCEXCL")
+        other = os.open(name + '', os.O_RDWR | os.O_NOCTTY) if os.geteuid() == 0 else None
+        if other is not None:
+            os.close(other)
+        else:
+            with self.assertRaises(OSError):                                # non-root opens still get EBUSY
+                os.close(os.open(name, os.O_RDWR | os.O_NOCTTY))
+        probe = os.dup(pre)                                                  # and the advisory lock is still the owner's
+        self.addCleanup(os.close, probe)
+        with self.assertRaises(OSError):
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_claimant_never_sets_exclusivity_before_it_owns_the_lock(self):
+        from unittest.mock import patch
+        master, name = pty_node()
+        self.addCleanup(os.close, master)
+        calls = []
+        real_ioctl, real_flock = ex.fcntl.ioctl, ex.fcntl.flock
+        with patch.object(ex.fcntl, 'ioctl', side_effect=lambda *a, **k: (calls.append('ioctl'), real_ioctl(*a, **k))[1]), \
+                patch.object(ex.fcntl, 'flock', side_effect=lambda *a, **k: (calls.append('flock'), real_flock(*a, **k))[1]):
+            os.close(ex.acquire_device(name))
+        self.assertEqual(calls[:2], ['flock', 'ioctl'])
 
     def test_flock_failure_other_than_contention_fails_closed_and_fd_is_closed(self):
         from unittest.mock import patch

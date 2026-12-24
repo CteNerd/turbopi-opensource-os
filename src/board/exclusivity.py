@@ -162,18 +162,20 @@ def acquire_device(path: str, *, _test_double: bool = False) -> int:
             raise ExclusivityError(f'{path} is not owned by the daemon user')
         if stat.S_IMODE(st.st_mode) != 0o600:
             raise ExclusivityError(f'{path} must be mode 0600 (is {stat.S_IMODE(st.st_mode):04o}); the udev rule sets it')
-        if not _test_double:
-            try:
-                fcntl.ioctl(fd, termios.TIOCEXCL)          # later non-root opens fail with EBUSY
-                excl = True
-            except OSError as exc:
-                raise ExclusivityError(f'TIOCEXCL failed: {exc}') from exc
+        # ORDER MATTERS. TIOCEXCL is per-tty state, not per-fd: a claimant that lost the race must never touch it, or it would
+        # clear the current owner's exclusion. So the advisory lock is taken FIRST; only the winner changes tty exclusivity.
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            if exc.errno in (11, 35):                      # EAGAIN / EWOULDBLOCK: another holder
+            if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):   # another holder: leave everything of theirs intact
                 raise DeviceBusy(f'{path} is held by another process') from None
             raise ExclusivityError(f'flock failed on {path}: {exc}') from exc
+        if not _test_double:
+            try:
+                fcntl.ioctl(fd, termios.TIOCEXCL)          # later non-root opens fail with EBUSY
+                excl = True                                # set by us, so only we may clear it on a later failure
+            except OSError as exc:
+                raise ExclusivityError(f'TIOCEXCL failed: {exc}') from exc
         return fd
     except BaseException:
         if excl:
