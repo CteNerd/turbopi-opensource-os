@@ -21,7 +21,7 @@ This directory contains system-level configuration files for TurboPi OpenSource 
 - `install-services.sh` - Runtime service installation script
 - `test-dual-networking.sh` - Integration test suite for dual networking
 - `test-services.sh` - Runtime service test suite
-- ~~`motor_channel_probe.py`, `motor_channel_tune.py`~~ - moved to `tools/legacy/` and quarantined (issue #100): they bypass the safety arbiter and refuse to run at L0/L1. Do not use.
+- ~~`motor_channel_probe.py`, `motor_channel_tune.py`~~ - moved to `tools/legacy/` and quarantined (issue #100): they bypass the safety arbiter and refuse to run at L0/L1. Reference only.
 
 ## Runtime Services
 
@@ -82,7 +82,7 @@ The emergency access point provides always-on network access for setup and recov
 
 ## Motor channel probe and tuning scripts (quarantined)
 
-`motor_channel_probe.py` and `motor_channel_tune.py` now live in `tools/legacy/` and refuse to run at L0/L1 (issue #100): they drive the vendor SDK directly, bypassing the safety arbiter, compiled ceilings, battery gate and board grants. See `tools/legacy/README.md`. The replacement is an arbiter-mediated BENCH calibration flow (E6); none exists yet.
+`motor_channel_probe.py` and `motor_channel_tune.py` now live in `tools/legacy/` and always refuse (issue #100): they drive the vendor SDK directly, bypassing the safety arbiter, compiled ceilings, battery gate and board grants. See `tools/legacy/README.md`. The replacement is an arbiter-mediated BENCH calibration flow (E6); none exists yet.
 
 ### Security
 

@@ -28,41 +28,71 @@ def _run(script, tmp_path, env_extra=None, args=()):
     return r, sentinel
 
 
-@pytest.mark.parametrize('script', SCRIPTS)
-def test_refuses_without_authorization_and_never_touches_the_vendor_sdk(script, tmp_path):
-    r, sentinel = _run(script, tmp_path)
-    assert r.returncode == q.EX_NOPERM
-    assert 'REFUSED' in r.stderr and 'arbiter' in r.stderr
-    assert not sentinel.exists(), 'vendor SDK was imported before the gate'
-
-
-@pytest.mark.parametrize('script', SCRIPTS)
-def test_acknowledgement_alone_is_not_authorization(script, tmp_path):
-    r, sentinel = _run(script, tmp_path, {'JARVIS_LEGACY_ACTUATION_ACK': q.ACK})
-    assert r.returncode == q.EX_NOPERM and not sentinel.exists()
-    assert 'authorization' in r.stderr.lower()
-
-
-@pytest.mark.parametrize('script', SCRIPTS)
-def test_write_config_path_is_also_gated(script, tmp_path):
-    r, sentinel = _run(script, tmp_path, args=('--write-config', '--config-path', str(tmp_path / 'config.env')))
-    assert r.returncode == q.EX_NOPERM and not sentinel.exists() and not (tmp_path / 'config.env').exists()
-
-
-def test_authorization_requires_exact_phrase_private_owned_regular_file(tmp_path):
+def _auth_file(tmp_path, line, mode=0o600):
     f = tmp_path / 'auth'
-    f.write_text(q.AUTH_LINE + '\n')
-    env = {'JARVIS_LEGACY_ACTUATION_ACK': q.ACK, 'JARVIS_L3_AUTHORIZATION_FILE': str(f)}
-    os.chmod(f, 0o644)
-    assert 'mode 0600' in q.authorization_problem(env)                        # group/world readable: refused
-    os.chmod(f, 0o600)
-    assert q.authorization_problem(env) is None                                # the only passing combination
-    f.write_text('approved\n')
-    assert 'approval line' in q.authorization_problem(env)
-    assert q.authorization_problem(dict(env, JARVIS_LEGACY_ACTUATION_ACK='yes')) is not None
-    assert q.authorization_problem(dict(env, JARVIS_L3_AUTHORIZATION_FILE=str(tmp_path / 'missing'))) is not None
-    assert q.authorization_problem(dict(env, JARVIS_L3_AUTHORIZATION_FILE=str(tmp_path))) is not None   # not a regular file
-    assert q.authorization_problem({}) is not None
+    f.write_text(line + '\n')
+    os.chmod(f, mode)
+    return str(f)
+
+
+# Every combination of inputs that an earlier design treated as "authorization", plus stale/forged artifacts. All must refuse.
+MATRIX = {
+    'nothing': {},
+    'old_ack_phrase': {'JARVIS_LEGACY_ACTUATION_ACK': 'I-UNDERSTAND-THIS-BYPASSES-THE-ARBITER'},
+    'ack_and_valid_looking_auth_file': 'auth_ok',
+    'ack_and_auth_file_wrong_mode': 'auth_loose',
+    'ack_and_auth_file_stale_content': 'auth_stale',
+    'auth_file_only': 'auth_only',
+    'auth_dir_instead_of_file': 'auth_dir',
+    'dangerous_flags': {'JARVIS_MODE': 'BENCH', 'JARVIS_HARDWARE_LEVEL': 'L3', 'HAL_MOTOR_BACKEND': 'vendor'},
+}
+
+
+def _env_for(case, tmp_path):
+    spec = MATRIX[case]
+    ack = {'JARVIS_LEGACY_ACTUATION_ACK': 'I-UNDERSTAND-THIS-BYPASSES-THE-ARBITER'}
+    if spec == 'auth_ok':
+        return dict(ack, JARVIS_L3_AUTHORIZATION_FILE=_auth_file(tmp_path, 'ADR-0012 L3 APPROVED BY OWNER'))
+    if spec == 'auth_loose':
+        return dict(ack, JARVIS_L3_AUTHORIZATION_FILE=_auth_file(tmp_path, 'ADR-0012 L3 APPROVED BY OWNER', 0o644))
+    if spec == 'auth_stale':
+        return dict(ack, JARVIS_L3_AUTHORIZATION_FILE=_auth_file(tmp_path, 'approved 2026-12-01'))
+    if spec == 'auth_only':
+        return {'JARVIS_L3_AUTHORIZATION_FILE': _auth_file(tmp_path, 'ADR-0012 L3 APPROVED BY OWNER')}
+    if spec == 'auth_dir':
+        return dict(ack, JARVIS_L3_AUTHORIZATION_FILE=str(tmp_path))
+    return spec
+
+
+@pytest.mark.parametrize('case', sorted(MATRIX))
+@pytest.mark.parametrize('script', SCRIPTS)
+def test_always_refuses_before_any_vendor_import_device_or_config_write(script, case, tmp_path):
+    cfg = tmp_path / 'config.env'
+    r, sentinel = _run(script, tmp_path, _env_for(case, tmp_path), args=('--write-config', '--config-path', str(cfg)))
+    assert r.returncode == q.EX_NOPERM, (case, r.stderr)
+    assert 'REFUSED' in r.stderr and 'cannot be run' in r.stderr
+    assert not sentinel.exists(), 'vendor SDK was imported'
+    assert not cfg.exists(), 'config was written'
+
+
+@pytest.mark.parametrize('script', SCRIPTS)
+def test_refusal_happens_without_any_arguments_too(script, tmp_path):
+    sdk = tmp_path / 'sdk' / 'HiwonderSDK'
+    sdk.mkdir(parents=True)
+    sentinel = tmp_path / 'IMPORTED'
+    (sdk / '__init__.py').write_text(f"open({str(sentinel)!r}, 'w')\n")
+    env = dict(os.environ, PYTHONPATH=str(tmp_path / 'sdk'), PYTHONDONTWRITEBYTECODE='1')
+    r = subprocess.run([sys.executable, os.path.join(LEGACY, script)], env=env, capture_output=True, text=True, timeout=20)
+    assert r.returncode == q.EX_NOPERM and not sentinel.exists()
+
+
+def test_no_authorization_path_exists_in_the_module():
+    assert not hasattr(q, 'authorization_problem') and not hasattr(q, 'require_authorization')
+    for script in SCRIPTS:
+        with open(os.path.join(LEGACY, script), encoding='utf-8') as fh:
+            text = fh.read()
+        assert '_quarantine.refuse(' in text
+        assert text.index('_quarantine.refuse(') < min(i for i in (text.find('import importlib'), text.find('import_module')) if i >= 0)
 
 
 def test_legacy_scripts_are_not_in_system_and_not_shipped():

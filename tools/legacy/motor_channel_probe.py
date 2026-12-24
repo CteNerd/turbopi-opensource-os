@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """QUARANTINED (issue #100). Manual-step motor channel probe for TurboPi bring-up.
 
-Bypasses the safety arbiter, compiled ceilings, battery gate and board grants. Refuses to run at L0/L1
+Bypasses the safety arbiter, compiled ceilings, battery gate and board grants. Always refuses
 (see tools/legacy/README.md); the replacement is an arbiter-mediated BENCH calibration flow.
 
 Safety:
@@ -16,7 +16,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _quarantine  # noqa: E402
 
-_quarantine.require_authorization(os.path.basename(__file__))   # refuses at L0/L1, before any vendor import
+_quarantine.refuse(os.path.basename(__file__))   # unconditional: before any vendor import, device or config access
 
 import argparse
 import importlib
