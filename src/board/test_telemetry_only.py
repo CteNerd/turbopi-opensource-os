@@ -13,7 +13,7 @@ from board.test_sim_board import Cli, FakeClock
 from config import ConfigError, validate
 from config.schema import restart_required
 from control import ControlArbiter
-from control.battery import BatteryMonitor
+from control.telemetry_only import UncalibratedTelemetryMonitor
 from control.behavior import BehaviorCommand
 from hal.head import SimulatedHeadHAL
 from hal.motor import SimulatedMotorHAL
@@ -57,14 +57,44 @@ class TestTelemetryOnlyBoard(unittest.TestCase):
 
     def test_unknown_thresholds_never_allow_arm_and_telemetry_still_readable(self):
         board, clock = self.make_board()
-        board.battery_source = None
-        board.battery = BatteryMonitor(None, clock=clock)
         client = Cli(board)
         snap = client.send('get_state')['result']['snapshot']
         self.assertEqual(snap['battery']['state'], 'UNKNOWN')
         self.assertEqual(snap['battery']['thresholds_provenance'], 'null')
+        self.assertIsNotNone(snap['battery']['mv'])
+        self.assertIsNotNone(snap['battery']['age_ms'])
+        self.assertFalse(board.battery.arm_permitted()[0])
         self.assertEqual(client.arm()['error'], 'E_MODE')
         self.assertFalse(board.armed)
+        # A stopped stream reports its last observation, but its age grows and
+        # it never becomes a classified or calibrated battery reading.
+        board.battery_source = None
+        clock.t += 2
+        board.tick()
+        later = client.send('get_state')['result']['snapshot']['battery']
+        self.assertEqual(later['state'], 'UNKNOWN')
+        self.assertEqual(later['mv'], snap['battery']['mv'])
+        self.assertGreaterEqual(later['age_ms'], snap['battery']['age_ms'] + 2000)
+
+    def test_raw_monitor_rejects_invalid_and_replayed_samples_without_refresh(self):
+        clock = FakeClock()
+        monitor = UncalibratedTelemetryMonitor(clock=clock)
+        stamp = monitor.now_ms()
+        # Synthetic arbitrary wire value; not a real pack reading.
+        monitor.on_sample(123, stamp)
+        for value, when in ((999, stamp), (999, stamp-1), (999, stamp+1), (True, stamp)):
+            monitor.on_sample(value, when)
+        clock.t += 1
+        monitor.on_sample('invalid', monitor.now_ms())
+        monitor.on_sample(999, stamp + 10)  # older than malformed latest observation
+        snap = monitor.snapshot()
+        self.assertEqual(snap['mv'], 123)
+        self.assertEqual(snap['age_ms'], 1000)
+        self.assertEqual(snap['rejected_samples'], 6)
+        self.assertEqual(snap['state'], 'UNKNOWN')
+        self.assertIsNone(snap['thresholds'])
+        self.assertFalse(snap['arm_permitted'])
+        self.assertFalse(snap['physical_protection_verified'])
 
     def test_socket_client_cannot_bypass_board_policy(self):
         with tempfile.TemporaryDirectory(prefix='p32') as directory:
@@ -124,6 +154,10 @@ class TestTelemetryOnlyArbiter(unittest.TestCase):
         motor = SimulatedMotorHAL()
         head = SimulatedHeadHAL()
         arbiter = ControlArbiter(motor_hal=motor, head_hal=head, config=cfg)
+        snap = arbiter.get_state().to_dict()
+        self.assertTrue(snap['arbiter_telemetry_only'])
+        self.assertEqual(snap['battery']['state'], 'UNKNOWN')
+        self.assertFalse(snap['battery']['arm_permitted'])
         motor.arm = Mock(side_effect=AssertionError('arm reached'))
         motor.set_velocity = Mock(side_effect=AssertionError('drive reached'))
         motor.renew_lease = Mock(side_effect=AssertionError('renew reached'))
@@ -141,6 +175,17 @@ class TestTelemetryOnlyArbiter(unittest.TestCase):
         for method in (motor.arm, motor.set_velocity, motor.renew_lease, head.set_position, head.center):
             method.assert_not_called()
         self.assertFalse(motor.get_state().armed)
+
+    def test_board_backed_api_does_not_invent_a_local_sample(self):
+        cfg = validate({**FLAG, 'HAL_MOTOR_BACKEND': 'board', 'HAL_HEAD_BACKEND': 'board',
+                        'BOARD_SOCKET': 'synthetic-board.sock', 'BOARD_GRANT_KEY_FILE': 'synthetic-key'})
+        # Inject simulators, never open the configured (dummy) socket or key file.
+        arbiter = ControlArbiter(motor_hal=SimulatedMotorHAL(), head_hal=SimulatedHeadHAL(), config=cfg)
+        snap = arbiter.get_state().to_dict()
+        self.assertTrue(snap['arbiter_telemetry_only'])
+        self.assertIsNone(snap['battery']['mv'])
+        self.assertIsNone(snap['battery']['age_ms'])
+        self.assertFalse(snap['battery']['arm_permitted'])
 
     def test_flag_is_restart_required_and_refused_for_hardware(self):
         self.assertTrue(restart_required('JARVIS_SIM_TELEMETRY_ONLY'))

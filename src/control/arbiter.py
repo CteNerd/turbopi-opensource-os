@@ -21,6 +21,7 @@ from typing import Dict, List, Optional
 from config import get_config
 from control.battery import BatteryAction, BatteryMonitor, BatteryThresholds, SimulatedBatterySource
 from control.behavior import BehaviorCommand
+from control.telemetry_only import UncalibratedTelemetryMonitor
 from hal.head import HeadPosition, HeadSafetyError, create_head_hal_from_env
 from hal.motor import MotorSafetyError, VelocityCommand, create_motor_hal_from_env
 
@@ -73,6 +74,7 @@ class ControlState:
     control_state: str = 'DISARMED'
     arm_epoch: int = 0
     lateral_mps: float = 0.0
+    arbiter_telemetry_only: bool = False
 
     def to_dict(self) -> Dict[str, object]:
         """Serialize to JSON-friendly dictionary."""
@@ -102,6 +104,7 @@ class ControlState:
             'battery_alarm': self.battery_alarm,
             'control_state': self.control_state,
             'arm_epoch': self.arm_epoch,
+            'arbiter_telemetry_only': self.arbiter_telemetry_only,
         }
 
 
@@ -145,8 +148,12 @@ class ControlArbiter:
         # backend has no telemetry source yet (E4), so the monitor stays UNKNOWN
         # and arming is refused. NOT verified physical protection (R18).
         thresholds = BatteryThresholds.from_config(self.config)
-        self.battery = battery_monitor or BatteryMonitor(thresholds)
-        if battery_source is None and thresholds is not None and self.motor_hal.backend_name() == 'sim':
+        self.battery = battery_monitor or (UncalibratedTelemetryMonitor() if self._telemetry_only
+                                          else BatteryMonitor(thresholds))
+        # A board-backed P32 API must not fabricate a second battery source.
+        # Its actual board samples will be forwarded by the E4.8 telemetry integration.
+        local_sim_source = not self._telemetry_only or self.config['HAL_MOTOR_BACKEND'] == 'sim'
+        if battery_source is None and thresholds is not None and self.motor_hal.backend_name() == 'sim' and local_sim_source:
             try:
                 battery_source = SimulatedBatterySource(thresholds, profile=self.config['BATTERY_SIM_PROFILE'])
             except ValueError as exc:
@@ -304,6 +311,7 @@ class ControlArbiter:
             battery_alarm=self.battery_alarm,
             control_state=self._control_state(),
             arm_epoch=self.arm_epoch,
+            arbiter_telemetry_only=self._telemetry_only,
         )
 
     @_locked

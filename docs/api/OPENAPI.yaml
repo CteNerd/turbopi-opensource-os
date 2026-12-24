@@ -573,6 +573,9 @@ paths:
                 type: object
                 properties:
                   armed: { type: boolean }
+                  arbiter_telemetry_only:
+                    type: boolean
+                    description: P32 local SIM restriction; never proof of board policy or physical protection. When true, the arbiter refuses actuation and arming.
                   estop_latched: { type: boolean }
                   control_state:
                     type: string
@@ -1125,7 +1128,7 @@ components:
         arm_permitted: { type: boolean }
         rejected_samples:
           type: integer
-          description: Samples rejected for duplicate, out-of-order or future timestamps (CR-06).
+          description: Samples rejected for duplicate, out-of-order or future timestamps (CR-06); P32 also rejects malformed raw observations.
         thresholds:
           type: object
           nullable: true

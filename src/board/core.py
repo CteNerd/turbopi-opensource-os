@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from board.calibration import (SYNTHETIC_CALIBRATION, calibration_hash, open_fault_channels, validate_calibration)
 from board.contract import ProtocolError, ReferenceChecker, grant_mac
 from control.battery import BatteryAction, BatteryMonitor, BatteryState, BatteryThresholds, SimulatedBatterySource
+from control.telemetry_only import UncalibratedTelemetryMonitor
 
 ESTOP_VOIDED_OPS = ('drive', 'hold', 'head', 'stop', 'arm', 'clear_estop', 'clear_fault')
 _FAULT_CODE = re.compile(r'^[A-Z0-9_]{1,32}$')
@@ -150,7 +151,8 @@ class BoardCore(ReferenceChecker):
             self.output.zero(now, 'boot')                      # step 3: all-zero output; step 4: no servo output
             if self.config is not None:
                 thresholds = BatteryThresholds.from_config(self.config)
-                self.battery = BatteryMonitor(thresholds, clock=self._clock)
+                self.battery = (UncalibratedTelemetryMonitor(clock=self._clock) if self._telemetry_only
+                                else BatteryMonitor(thresholds, clock=self._clock))
                 if thresholds is not None and not problems:
                     self.battery_source = SimulatedBatterySource(
                         thresholds, profile=self.battery_profile or self.config['BATTERY_SIM_PROFILE'], clock=self._clock)

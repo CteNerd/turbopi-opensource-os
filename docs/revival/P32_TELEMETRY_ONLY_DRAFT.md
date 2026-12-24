@@ -25,10 +25,18 @@ and [the owner packet](OWNER_DECISION_PACKET_MVP2.md).
 - [ ] Independent Claude review and owner acceptance.
 
 The test is a logical zero-output guarantee, not electrical output removal. In normal
-SIM, synthetic threshold values remain synthetic; tests also inject a null monitor to
-prove unknown thresholds cannot authorize output. Raw uncalibrated battery sample
-collection and its freshness/provenance representation require coordination with
-E4.8 (#84); no change to BatteryMonitor or board telemetry contract here.
+SIM, synthetic thresholds remain synthetic. P32 uses an isolated uncalibrated reader:
+the existing simulated source produces synthetic observations, but the reader publishes
+UNKNOWN, null threshold provenance and increasing sample age, with arm always refused.
+Raw malformed/replayed observations cannot refresh age. Existing BatteryMonitor and
+board wire shape remain unchanged.
+
+The HTTP control state adds `arbiter_telemetry_only` (local policy only, not board
+attestation). E4.8 UI should label this SIM-only, inhibit arming and head/drive controls,
+and distinguish raw UNKNOWN samples from calibrated battery status. The board-backed
+API intentionally reports no sample until Claude's E4.8 board snapshot forwarding is
+integrated; it does not create a separate fake battery observation. That forwarding
+and explicit board capability/mismatch negotiation remain open before any real mode.
 
 ## Proposed L2 session prerequisites — not a runnable procedure
 
