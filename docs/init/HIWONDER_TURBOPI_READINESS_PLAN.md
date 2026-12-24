@@ -125,7 +125,7 @@ This section supersedes the conflicting statements later in this document. Evide
 - Added control observability fields exposed via `/control/state`:
   - `motor_backend`, `motor_disabled_channels`, `motor_degraded`, `motor_degraded_reason`
 - Added bench-validation utility:
-  - `system/motor_channel_probe.py` for manual-step low-duty channel tests
+  - `motor_channel_probe.py` (now quarantined in `tools/legacy/`, issue #100; refuses to run at L0/L1)
 
 ## Blocking Information Still Needed
 

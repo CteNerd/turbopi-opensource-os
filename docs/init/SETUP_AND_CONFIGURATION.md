@@ -103,8 +103,7 @@ Field-hardening controls:
 - `HAL_MOTOR_CHANNEL_SCALE_1..4` provides optional per-wheel tuning multipliers
    for minor variance after bench validation
 
-Use `system/motor_channel_tune.py` on the robot for interactive breakaway-duty
-tuning and optional config write-back to `/etc/turbopi/config.env`.
+Interactive breakaway-duty tuning is **not available**: the old `motor_channel_tune.py` is quarantined in `tools/legacy/` (issue #100) because it bypasses the safety arbiter. A BENCH-mode calibration flow through the arbiter will replace it (E6, owner-approved L3 only).
 
 Control diagnostics now expose motor runtime status at `/control/state`:
 
