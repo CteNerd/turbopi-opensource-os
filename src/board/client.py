@@ -37,6 +37,49 @@ class BoardRejected(Exception):
         self.message = message
 
 
+class BoardPolicyMismatch(BoardRejected):
+    """The board's ``hello`` disagrees with the API's own configuration (E4.3 negotiation).
+
+    The session is dropped before any arm or drive; the HAL factory refuses to start.
+    """
+
+    def __init__(self, problems):
+        super().__init__('E_MODE', 'board policy mismatch: ' + '; '.join(problems))
+        self.problems = list(problems)
+
+
+def check_hello(result: Any, expected: Optional[Dict[str, Any]]) -> list:
+    """Return mismatches between a ``hello`` result and what this client was configured to expect.
+
+    ``expected`` keys: ``mode`` (the API's JARVIS_MODE), ``evidence_ids`` (the API's configured
+    ids; compared as sets and only outside SIM), ``lease_ceiling_ms`` (the compiled lease ceiling).
+    Mismatch messages name keys and rule names, never configuration values.
+    """
+    if not expected:
+        return []
+    if not isinstance(result, dict):
+        return ['hello result is not an object']
+    problems = []
+    if type(result.get('proto')) is not int or result.get('proto') != 1:
+        problems.append('proto is not 1')
+    mode, backend = result.get('mode'), result.get('backend')
+    if mode != expected.get('mode'):
+        problems.append('mode differs from the API configuration')
+    if (mode == 'SIM') != (backend == 'sim'):
+        problems.append('mode and backend violate the capability rule (SIM iff sim)')
+    limits = result.get('limits')
+    lease = limits.get('lease_max_ms') if isinstance(limits, dict) else None
+    ceiling = expected.get('lease_ceiling_ms')
+    if type(lease) is not int or lease < 1 or (ceiling is not None and lease > ceiling):
+        problems.append('lease_max_ms is missing or outside 1..compiled ceiling')
+    if expected.get('mode') != 'SIM':
+        board_ids = result.get('evidence_ids')
+        if (not isinstance(board_ids, list) or not all(isinstance(i, str) for i in board_ids)
+                or set(board_ids) != set(expected.get('evidence_ids') or ())):
+            problems.append('evidence_ids differ from the API configuration')
+    return problems
+
+
 def load_grant_key(path: str) -> bytes:
     """Read the shared grant key (hex, >= 32 bytes) from an owner-only file."""
     st = os.stat(path)
@@ -51,7 +94,8 @@ def load_grant_key(path: str) -> bytes:
 class BoardClient:
     def __init__(self, socket_path: str, grant_key: bytes, *, operator: str = 'operator',
                  client_name: str = 'jarvis-api', timeout_s: float = 1.0, grant_ttl_ms: int = 2000,
-                 clock=time.monotonic):
+                 clock=time.monotonic, expected: Optional[Dict[str, Any]] = None):
+        self.expected = expected
         self.socket_path = socket_path
         self._key = grant_key
         self.operator = operator
@@ -112,8 +156,18 @@ class BoardClient:
             self._drop_locked()
             err = resp.get('error', {})
             raise BoardRejected(err.get('code', 'E_PROTO'), err.get('message', 'hello refused'))
-        result = resp['result']
-        self.sid, self.backend, self.limits = result['sid'], result['backend'], result.get('limits', {})
+        result = resp.get('result')
+        try:
+            problems = check_hello(result, self.expected)
+        except Exception:                      # a hostile hello is a mismatch, never a half-open session
+            problems = ['hello result is malformed']
+        if not problems and (not isinstance(result, dict) or not isinstance(result.get('sid'), str)
+                             or not isinstance(result.get('backend'), str)):
+            problems = ['hello result lacks a string sid and backend']
+        if problems:
+            self._drop_locked()
+            raise BoardPolicyMismatch(problems)
+        self.sid, self.backend, self.limits = result['sid'], result['backend'], result.get('limits') or {}
 
     # ------------------------------------------------------------------ framing
     def _roundtrip_locked(self, msg: Dict[str, Any]) -> Dict[str, Any]:
