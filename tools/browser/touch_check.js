@@ -87,6 +87,23 @@ async function main() {
     const c = await center(sel); check('touch target >= 44 px: ' + sel, c.w >= 44 && c.h >= 44, `${Math.round(c.w)}x${Math.round(c.h)}`);
   }
 
+  // 2b. single-screen portrait: every control is fully on screen with no scrolling, and none overlap the E-STOP
+  const fits = async (w, h) => {
+    await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 3, mobile: true });
+    await sleep(300);
+    const r = await ev(`(()=>{const ids=['estopBtn','armBtn','disarmBtn','speed','movePad','turnPad','headPad','centerBtn','logoutBtn'];const out={};
+      for(const i of ids){const e=document.getElementById(i);if(!e||e.hidden)continue;const b=e.getBoundingClientRect();out[i]=[b.left,b.top,b.right,b.bottom].map(Math.round);}
+      const es=out.estopBtn;const ov=Object.keys(out).filter(k=>k!=='estopBtn'&&es&&!(out[k][2]<=es[0]||out[k][0]>=es[2]||out[k][3]<=es[1]||out[k][1]>=es[3]));
+      return {out,iw:innerWidth,ih:innerHeight,sh:document.documentElement.scrollHeight,ov};})()`);
+    const off = Object.keys(r.out).filter((k) => r.out[k][0] < 0 || r.out[k][1] < 0 || r.out[k][2] > r.iw || r.out[k][3] > r.ih);
+    check(`portrait ${w}x${h}: all controls on screen, no scroll`, off.length === 0 && r.sh <= r.ih, off.map((k) => k + JSON.stringify(r.out[k])).join(',') + ' sh=' + r.sh + ' ih=' + r.ih + ' iw=' + r.iw);
+    check(`portrait ${w}x${h}: nothing overlaps E-STOP`, r.ov.length === 0, r.ov.join(','));
+    const small = ['estopBtn', 'armBtn', 'movePad', 'turnPad', 'headPad'].filter((k) => r.out[k] && (r.out[k][2] - r.out[k][0] < 44 || r.out[k][3] - r.out[k][1] < 44));
+    check(`portrait ${w}x${h}: touch targets >= 44 px`, small.length === 0, small.join(','));
+  };
+  await fits(360, 640); await fits(375, 667); await fits(390, 844); await fits(430, 932);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+
   // 3. provenance labelling (camera and simulation are labelled separately)
   const cam = await text('#camBadge'), prov = await text('#provenance'), tag = await text('#rTag');
   check('camera badge present and explicit', /CAMERA|NO PICTURE/.test(cam), cam);
