@@ -20,6 +20,8 @@ import urllib.request
 import urllib.error
 from datetime import datetime as _datetime, timezone as _timezone
 from typing import Optional
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from config import setting as _setting  # validated source in file mode (#101)
 
 # Import download and verification functionality
 try:
@@ -40,20 +42,20 @@ class UpdaterService:
 
     def __init__(self):
         self.running = True
-        self.robot_name = os.environ.get('ROBOT_NAME', 'TurboPi')
-        self.auto_update = os.environ.get('AUTO_UPDATE', 'false').lower() == 'true'
+        self.robot_name = _setting('ROBOT_NAME', 'TurboPi')
+        self.auto_update = _setting('AUTO_UPDATE', 'false').lower() == 'true'
         self.auto_update_channel = self._validate_auto_update_channel(
-            os.environ.get('AUTO_UPDATE_CHANNEL', 'stable')
+            _setting('AUTO_UPDATE_CHANNEL', 'stable')
         )
         self.auto_update_schedule_utc = self._validate_schedule_utc(
-            os.environ.get('AUTO_UPDATE_SCHEDULE_UTC', '03:00')
+            _setting('AUTO_UPDATE_SCHEDULE_UTC', '03:00')
         )
-        self.download_dir = os.environ.get('DOWNLOAD_DIR', '/opt/turbopi/downloads')
-        self.trigger_dir = os.environ.get('TRIGGER_DIR', '/var/lib/turbopi')
+        self.download_dir = _setting('DOWNLOAD_DIR', '/opt/turbopi/downloads')
+        self.trigger_dir = _setting('TRIGGER_DIR', '/var/lib/turbopi')
         self.trigger_file = os.path.join(self.trigger_dir, 'update-trigger.json')
         
         # Configurable polling interval with validation
-        poll_interval_raw = os.environ.get('UPDATER_POLL_INTERVAL', '10')
+        poll_interval_raw = _setting('UPDATER_POLL_INTERVAL', '10')
         try:
             self.poll_interval = int(poll_interval_raw)
             if self.poll_interval < 1:
@@ -71,7 +73,7 @@ class UpdaterService:
 
         # Auto-update scheduler state
         self._last_auto_update_date = None  # UTC date of last auto-update check
-        self.github_api_url = os.environ.get(
+        self.github_api_url = _setting(
             'GITHUB_RELEASES_URL',
             'https://api.github.com/repos/CteNerd/turbopi-opensource-os/releases/latest',
         )
@@ -352,7 +354,7 @@ class UpdaterService:
             logging.warning('Auto-update scheduler: could not fetch release metadata')
             return
 
-        current = os.environ.get('VERSION', '0.1.17')
+        current = _setting('VERSION', '0.1.17')
         latest = release.get('version', '')
         if not self._is_newer_version(current, latest):
             logging.info(
@@ -484,7 +486,7 @@ class UpdaterService:
 def main():
     """Main entry point for the updater service"""
     # Configure logging
-    log_level = os.environ.get('LOG_LEVEL', 'INFO')
+    log_level = _setting('LOG_LEVEL', 'INFO')
     logging.basicConfig(
         level=getattr(logging, log_level.upper(), logging.INFO),
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',

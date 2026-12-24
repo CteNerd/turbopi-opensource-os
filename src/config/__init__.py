@@ -2,7 +2,7 @@
 
 from config.envfile import Violation, parse_env_text
 from config.runtime import (active_config, arm_block_reason, config_file_mode, get_config, load_environ, load_file,
-                            load_text, pending_restart, reload_error, startup_config)
+                            load_text, pending_restart, reload_error, setting, startup_config)
 from config.validate import ConfigError, RuntimeConfig, validate
 
 __all__ = [
@@ -12,6 +12,7 @@ __all__ = [
     "config_file_mode",
     "reload_error",
     "startup_config",
+    "setting",
     "ConfigError",
     "RuntimeConfig",
     "Violation",

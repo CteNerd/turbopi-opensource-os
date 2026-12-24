@@ -43,11 +43,14 @@ See [docs/init/RUNTIME_SERVICE_SKELETON.md](../docs/init/RUNTIME_SERVICE_SKELETO
 
 ### Configuration
 
-All services load configuration from `/etc/turbopi/config.env`:
+All services load configuration from `/etc/jarvis/jarvis.env` through the strict validated parser
+(`JARVIS_CONFIG_FILE`, #101). Each unit runs `python -m config.check` in `ExecStartPre`, so a rejected file
+(duplicate, unknown or unsafe key) stops the start instead of being silently accepted. Validate an edit before
+restarting with `cd src && python -m config.check /etc/jarvis/jarvis.env`.
 
 ```bash
 # Edit configuration
-sudo nano /etc/turbopi/config.env
+sudo nano /etc/jarvis/jarvis.env
 
 # Restart services to apply changes
 sudo systemctl restart turbopi-api.service

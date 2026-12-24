@@ -18,7 +18,7 @@ import signal
 # Import wake word engine from current directory
 sys.path.insert(0, os.path.dirname(__file__))
 
-from wake_word import WakeWordEngine
+from wake_word import WakeWordEngine, _setting
 
 
 class WakeWordService:
@@ -68,7 +68,7 @@ class WakeWordService:
 def main():
     """Main entry point for wake word service"""
     # Configure logging
-    log_level = os.environ.get('LOG_LEVEL', 'INFO')
+    log_level = _setting('LOG_LEVEL', 'INFO')
     logging.basicConfig(
         level=getattr(logging, log_level.upper(), logging.INFO),
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
