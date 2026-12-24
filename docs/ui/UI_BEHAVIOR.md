@@ -55,3 +55,6 @@
 - UI refreshes system status automatically while page is open
 - "Download Diagnostics Bundle" triggers GET /diagnostics/bundle
 - Diagnostics bundles must contain redacted logs/configuration data
+
+## Telemetry sheet (E4.8, MVP 2)
+Tapping the battery chip opens a read-only sheet listing what `/control/state` reported: source (SIMULATED or HARDWARE), telemetry age, link, control state and E-stop, battery state, voltage, sample age, latch reason, whether the battery permits arming, whether thresholds are set (null thresholds read "NOT SET: every hardware start is refused"), rejected samples, motor degradation, disabled channels and arm epoch. Missing values read `n/a`; nothing is inferred. "Physical protection" always reads NOT verified unless the API says otherwise: simulation is never battery protection (R18, P24). The sheet is capped to end above the E-STOP, so it never covers it. IMU and physical key state are not in the board contract v1 snapshot and are not shown; the physical E-stop key appears as an E-stop latch (E4.9).

@@ -143,3 +143,27 @@ test('MJPEG parser reassembles frames across arbitrary chunking and rejects garb
   assert.throws(() => L.createMjpegParser(() => {}, 10).push(new Uint8Array(part(11, 0))), /bad stream/);
   assert.throws(() => L.createMjpegParser(() => {}).push(new Uint8Array(9000).fill(65)), /bad stream/);
 });
+
+test('telemetryRows reports only what the API said and never presents simulation as physical protection', () => {
+  const none = L.telemetryRows(null, false, false, null);
+  assert.strictEqual(none[0].cls, 'bad');
+  const st = { motor_backend: 'sim', head_backend: 'sim', control_state: 'DISARMED', estop_latched: false, arm_epoch: 3, battery_alarm: false,
+    battery: { state: 'UNKNOWN', mv: null, age_ms: null, latched: false, reason: null, arm_permitted: false, rejected_samples: 0,
+               thresholds: null, threshold_provenance: null, physical_protection_verified: false } };
+  const rows = L.telemetryRows(st, true, true, 200);
+  const get = (l) => rows.find((r) => r.label === l);
+  assert.match(get('Source').value, /SIMULATED/);
+  assert.match(get('Thresholds').value, /NOT SET/);
+  assert.strictEqual(get('Arming').cls, 'warn');
+  assert.match(get('Physical protection').value, /NOT verified/);
+  assert.strictEqual(get('Battery sample age').value, 'n/a');
+  assert.strictEqual(get('Telemetry age').cls, 'ok');
+  assert.strictEqual(L.telemetryRows(st, true, true, 5000).find((r) => r.label === 'Telemetry age').cls, 'bad');
+  const hw = L.telemetryRows(Object.assign({}, st, { motor_backend: 'board', estop_latched: true, control_state: 'ESTOP', motor_degraded: true, motor_degraded_reason: 'x' }), true, false, 100);
+  assert.strictEqual(hw.find((r) => r.label === 'Source').cls, 'bad');
+  assert.match(hw.find((r) => r.label === 'Control state').value, /E-STOP latched/);
+  assert.match(hw.find((r) => r.label === 'Motor').value, /DEGRADED: x/);
+  assert.strictEqual(hw.find((r) => r.label === 'Link').cls, 'warn');
+  const unverifiedClaim = L.telemetryRows(Object.assign({}, st, { battery: Object.assign({}, st.battery, { physical_protection_verified: true }) }), true, true, 1);
+  assert.strictEqual(unverifiedClaim.find((r) => r.label === 'Physical protection').value, 'verified');
+});

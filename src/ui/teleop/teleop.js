@@ -33,7 +33,7 @@
   function showLogin(msg) {
     closeWs(); S.csrf = null; S.role = null; S.pollId++; S.inflightAt = 0;
     teardownCamera();                                          // sign-out/session end: picture, stream, retries and late replies all die
-    $('app').hidden = true; $('login').hidden = false; $('loginMsg').textContent = msg || '';
+    $('telemetry').hidden = true; $('app').hidden = true; $('login').hidden = false; $('loginMsg').textContent = msg || '';
   }
   function enter(info) {
     S.csrf = info.csrf; S.role = info.role; S.who = info.name || info.role;
@@ -113,6 +113,27 @@
     tag.className = f === 'live' ? '' : 'bad';
   }
 
+  /* E4.8: telemetry sheet (opened from the battery chip). Re-rendered with every state so ages and faults stay current. */
+  function renderTelemetry() {
+    var sheet = $('telemetry'); if (sheet.hidden) { return; }
+    var age = S.lastStateAt ? Date.now() - S.lastStateAt : null;
+    var dl = $('telRows'); dl.textContent = '';
+    L.telemetryRows(S.st, S.httpOk, S.wsOpen, age).forEach(function (r) {
+      var dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = r.label; dd.textContent = r.value; dd.className = r.cls; dl.appendChild(dt); dl.appendChild(dd);
+    });
+  }
+  function fitTelemetry() {                                    // the sheet may never reach the E-STOP: cap it at the E-STOP's top edge
+    var sh = $('telemetry'); if (sh.hidden) { return; }
+    sh.style.maxHeight = '';
+    var room = $('estopBtn').getBoundingClientRect().top - sh.getBoundingClientRect().top - 8;
+    sh.style.maxHeight = Math.max(80, Math.floor(room)) + 'px';
+  }
+  function toggleTelemetry(open) { $('telemetry').hidden = !open; $('battery').setAttribute('aria-expanded', open ? 'true' : 'false'); renderTelemetry(); fitTelemetry(); }
+  window.addEventListener('resize', fitTelemetry);
+  $('battery').addEventListener('click', function () { toggleTelemetry($('telemetry').hidden); });
+  $('telClose').addEventListener('click', function () { toggleTelemetry(false); });
+
   function render() {
     var st = S.st, link = S.httpOk, caps = L.capabilities(st, link, S.wsOpen, S.role);
     var b = L.stateBadge(st, link); var el = $('stateBadge'); el.textContent = b.text; el.className = 'badge ' + b.cls;
@@ -122,6 +143,7 @@
     if (st && !sim) { var h = $('simBadge'); h.hidden = false; h.textContent = 'HARDWARE: ' + st.motor_backend; h.className = 'badge bad'; }
     else { $('simBadge').textContent = 'SIMULATION'; $('simBadge').className = 'badge sim'; }
     var bi = L.batteryInfo(st && st.battery); $('battery').textContent = bi.text + (sim ? ' (simulated)' : ''); $('battery').className = 'chip ' + bi.cls;
+    renderTelemetry();
     var lk = $('link'); lk.textContent = !link ? 'Link: LOST' : (S.wsOpen ? 'Link: live' : 'Link: control channel down');
     lk.className = 'chip ' + (!link ? 'bad' : (S.wsOpen ? 'ok' : 'warn'));
     $('armBtn').disabled = !caps.canArm; $('disarmBtn').disabled = !caps.canDisarm;

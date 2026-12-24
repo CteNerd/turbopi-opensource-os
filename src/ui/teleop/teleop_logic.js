@@ -131,6 +131,35 @@
     return { text: 'Battery ' + b.state + mv + (b.latched ? ' (latched)' : ''), cls: cls };
   }
 
+  /* E4.8 telemetry sheet rows. Pure: renders only what the API reported, never invents a value. A missing value reads "n/a",
+     null battery thresholds are stated plainly, and physical battery protection is never presented as verified here. */
+  function telemetryRows(st, link, wsOpen, stAgeMs) {
+    var rows = [];
+    function add(label, value, cls) { rows.push({ label: label, value: String(value), cls: cls || '' }); }
+    if (!st) { add('State', 'no telemetry', 'bad'); add('Link', link ? 'HTTP up, no state yet' : 'LOST', 'bad'); return rows; }
+    var sim = isSimulated(st);
+    add('Source', sim ? 'SIMULATED board (no robot)' : 'HARDWARE: ' + st.motor_backend, sim ? '' : 'bad');
+    add('Telemetry age', stAgeMs === null || stAgeMs === undefined ? 'n/a' : (stAgeMs / 1000).toFixed(1) + ' s', stAgeMs > STATE_MAX_AGE_MS ? 'bad' : 'ok');
+    add('Link', !link ? 'LOST' : (wsOpen ? 'live (HTTP + control channel)' : 'HTTP up, control channel down'), !link ? 'bad' : (wsOpen ? 'ok' : 'warn'));
+    add('Control state', st.control_state + (st.estop_latched ? ' (E-STOP latched)' : ''), st.estop_latched || st.control_state === 'FAULT' ? 'bad' : '');
+    var b = st.battery;
+    if (!b) { add('Battery', 'n/a (no telemetry source)', 'warn'); }
+    else {
+      var bi = batteryInfo(b); add('Battery', bi.text.replace(/^Battery /, '') + (sim ? ' (simulated)' : ''), bi.cls);
+      add('Battery sample age', b.age_ms === null || b.age_ms === undefined ? 'n/a' : (b.age_ms / 1000).toFixed(1) + ' s', '');
+      if (b.reason) { add('Battery reason', b.reason, b.latched ? 'bad' : ''); }
+      add('Arming', b.arm_permitted ? 'battery permits arming' : 'battery REFUSES arming', b.arm_permitted ? 'ok' : 'warn');
+      add('Thresholds', b.thresholds ? 'set, provenance: ' + (b.threshold_provenance || 'unknown') : 'NOT SET: every hardware start is refused', b.thresholds ? '' : 'warn');
+      if (b.rejected_samples) { add('Rejected samples', b.rejected_samples, 'warn'); }
+      add('Physical protection', b.physical_protection_verified ? 'verified' : 'NOT verified (simulation is never protection)', b.physical_protection_verified ? 'ok' : 'warn');
+    }
+    if (st.battery_alarm) { add('Battery alarm', 'ACTIVE', 'bad'); }
+    if (st.motor_degraded) { add('Motor', 'DEGRADED: ' + (st.motor_degraded_reason || 'unknown'), 'bad'); }
+    if (st.motor_disabled_channels && st.motor_disabled_channels.length) { add('Disabled channels', st.motor_disabled_channels.join(', '), 'warn'); }
+    add('Arm epoch', st.arm_epoch, '');
+    return rows;
+  }
+
   /* Detect an armed -> disarmed transition the operator did not ask for (lease, link, fault, deadman). */
   function unexpectedDisarm(prev, cur, userRequested) {
     return !!prev && !!cur && prev.armed && !cur.armed && !cur.estop_latched && !userRequested;
@@ -139,5 +168,5 @@
   return { DEADZONE: DEADZONE, SEND_MS: SEND_MS, HEARTBEAT_MS: HEARTBEAT_MS, HEAD_SEND_MS: HEAD_SEND_MS, STATE_MAX_AGE_MS: STATE_MAX_AGE_MS, isFresh: isFresh,
            clamp: clamp, applyDeadzone: applyDeadzone, padVector: padVector, driveCommand: driveCommand,
            isZero: isZero, headCommand: headCommand, isSimulated: isSimulated, capabilities: capabilities,
-           stateBadge: stateBadge, cameraBadge: cameraBadge, feedState: feedState, createMjpegParser: createMjpegParser, FRAME_MAX_AGE_MS: FRAME_MAX_AGE_MS, isLive: isLive, provenance: provenance, batteryInfo: batteryInfo, unexpectedDisarm: unexpectedDisarm };
+           stateBadge: stateBadge, cameraBadge: cameraBadge, feedState: feedState, createMjpegParser: createMjpegParser, FRAME_MAX_AGE_MS: FRAME_MAX_AGE_MS, isLive: isLive, provenance: provenance, batteryInfo: batteryInfo, telemetryRows: telemetryRows, unexpectedDisarm: unexpectedDisarm };
 });

@@ -104,6 +104,19 @@ async function main() {
   await fits(360, 640); await fits(375, 667); await fits(390, 844); await fits(430, 932);
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 
+  // 2c. E4.8 telemetry sheet: opens from the battery chip, says SIMULATED and unset thresholds, never covers the E-STOP, closes
+  for (const [w, h] of [[360, 640], [390, 844]]) {
+    await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 3, mobile: true }); await sleep(250);
+    await ev(`document.getElementById('battery').click()`); await sleep(300);
+    const t = await ev(`(()=>{const s=document.getElementById('telemetry');const r=s.getBoundingClientRect();const e=document.getElementById('estopBtn').getBoundingClientRect();
+      const top=document.elementFromPoint(e.left+e.width/2,e.top+e.height/2);return {open:!s.hidden,txt:s.textContent,bottom:r.bottom,estopTop:e.top,ih:innerHeight,estopHit:top&&top.id,exp:document.getElementById('battery').getAttribute('aria-expanded')};})()`);
+    check(`telemetry sheet ${w}x${h}: open, labelled simulated, thresholds and protection stated`, t.open && t.exp === 'true' && /SIMULATED/.test(t.txt) && /Thresholds/.test(t.txt) && /NOT verified/.test(t.txt), t.txt.slice(0, 160));
+    check(`telemetry sheet ${w}x${h}: E-STOP stays visible and tappable`, t.estopHit === 'estopBtn' && t.bottom <= t.estopTop, `bottom=${Math.round(t.bottom)} estopTop=${Math.round(t.estopTop)} hit=${t.estopHit}`);
+    await ev(`document.getElementById('telClose').click()`); await sleep(100);
+    check(`telemetry sheet ${w}x${h}: closes`, await ev(`document.getElementById('telemetry').hidden`));
+  }
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+
   // 3. provenance labelling (camera and simulation are labelled separately)
   const cam = await text('#camBadge'), prov = await text('#provenance'), tag = await text('#rTag');
   check('camera badge present and explicit', /CAMERA|NO PICTURE/.test(cam), cam);

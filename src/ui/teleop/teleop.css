@@ -88,3 +88,12 @@ main { flex:1; min-height:0; display:grid; grid-template-columns:1fr; grid-templ
   .pad.bar { height:44px; aspect-ratio:auto; }
   .cap { font-size:10px; }
 }
+
+/* E4.8 telemetry sheet: opens from the battery chip, scrolls inside itself, never reaches the E-STOP (max-height). */
+button.linkish { background:none; border:0; border-radius:6px; padding:2px 4px; min-height:32px; text-align:left; text-decoration:underline dotted; }
+.sheet { position:fixed; left:8px; right:8px; top:calc(env(safe-area-inset-top) + 52px); max-height:min(42vh, 22em); overflow:auto; z-index:4; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:8px 12px; box-shadow:0 8px 24px rgba(0,0,0,.6); -webkit-user-select:text; user-select:text; }
+.sheet h2 { margin:0 0 4px; font-size:13px; letter-spacing:.08em; color:var(--dim); }
+.sheet dl { margin:0; display:grid; grid-template-columns:auto 1fr; gap:2px 12px; font-size:13px; }
+.sheet dt { color:var(--dim); } .sheet dd { margin:0; font-variant-numeric:tabular-nums; }
+.sheet dd.ok { color:var(--ok); } .sheet dd.warn { color:var(--warn); } .sheet dd.bad { color:var(--bad); font-weight:700; }
+.sheet button { margin-top:6px; }

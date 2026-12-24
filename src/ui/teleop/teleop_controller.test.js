@@ -18,7 +18,7 @@ function makeRig(opts) {
   function el(id) {
     if (els[id]) { return els[id]; }
     const cls = new Set(), h = {};
-    els[id] = { id, style: {}, textContent: '', hidden: false, disabled: false, className: '', value: '', _h: h,
+    els[id] = { id, style: {}, textContent: '', hidden: id === 'telemetry', children: [], appendChild(c) { this.children.push(c); }, setAttribute(n, v) { this['attr_' + n] = v; }, disabled: false, className: '', value: '', _h: h,
       removeAttribute(n) { delete this[n]; },
       classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c), toggle: (c, on) => (on === undefined ? !cls.has(c) : on) ? cls.add(c) : cls.delete(c) },
       addEventListener: (t, f) => { (h[t] = h[t] || []).push(f); }, setPointerCapture() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 }),
@@ -60,7 +60,7 @@ function makeRig(opts) {
   };
   ctx.window = ctx; ctx.self = ctx;
   ctx.window.addEventListener = (t, f) => { (winH[t] = winH[t] || []).push(f); };
-  ctx.document = { getElementById: el, hidden: false, addEventListener: (t, f) => { (docH[t] = docH[t] || []).push(f); } };
+  ctx.document = { getElementById: el, createElement: (tag) => ({ tag, textContent: '', className: '' }), hidden: false, addEventListener: (t, f) => { (docH[t] = docH[t] || []).push(f); } };
   vm.createContext(ctx);
   for (const f of ['teleop_logic.js', 'teleop.js']) { vm.runInContext(fs.readFileSync(path.join(__dirname, f), 'utf8'), ctx, { filename: f }); }
   rig.el = el; rig.revoked = revoked;
@@ -292,4 +292,19 @@ test('E-STOP: an abandoned pointer gesture (no click) does not swallow a later k
   await r.advance(2000);
   r.el('estopBtn').fire('pointerdown', { pointerId: 4 }); r.el('estopBtn').fire('click', { detail: 1 }); await r.advance(30);
   assert.strictEqual(estopPosts(r), 3);                                              // pointer+click is still exactly one
+});
+
+test('telemetry sheet: opens from the battery chip, shows API values only, sends no motion, closes', async () => {
+  const r = makeRig({ state: { battery: { state: 'UNKNOWN', mv: null, age_ms: null, latched: false, arm_permitted: false, thresholds: null, physical_protection_verified: false } } });
+  await r.boot();
+  const sheet = r.el('telemetry'), rows = r.el('telRows');
+  assert.strictEqual(sheet.hidden, true, 'closed by default');
+  r.el('battery').fire('click', {});
+  assert.strictEqual(sheet.hidden, false);
+  assert.strictEqual(r.el('battery')['attr_aria-expanded'], 'true');
+  const text = rows.children.map((c) => c.textContent).join('|');
+  assert.match(text, /SIMULATED board/); assert.match(text, /NOT SET/); assert.match(text, /NOT verified/);
+  assert.ok(!r.sent.some((m) => m.type === 'drive' && !(m.linear === 0 && m.lateral === 0 && m.angular === 0)), 'opening the sheet sends no motion');
+  r.el('telClose').fire('click', {});
+  assert.strictEqual(sheet.hidden, true);
 });
