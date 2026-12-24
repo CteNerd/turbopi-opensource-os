@@ -31,6 +31,26 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     if not a.dir:
         p.error('--dir (or JARVIS_AUTH_DIR) is required')
+    if a.cmd.startswith('identity-'):                 # identity recovery must not depend on the token store's health
+        try:
+            if a.cmd == 'identity-init':
+                out = identity.provision(a.dir, a.name, a.days)
+            elif a.cmd == 'identity-rotate':
+                out = identity.rotate(a.dir, a.name, a.days)
+            elif a.cmd == 'identity-rollback':
+                out = identity.rollback(a.dir)
+            else:
+                out = identity.status(a.dir)
+        except identity.IdentityError as e:
+            print(f'error: {e}', file=sys.stderr)
+            return 1
+        except OSError:
+            print('error: filesystem error', file=sys.stderr)
+            return 1
+        for k in ('state', 'reason', 'days_left', 'cert_sha256', 'identity_pub_sha256', 'has_previous', 'expires'):
+            if k in out:
+                print(f'{k}: {out[k]}')
+        return 1 if out.get('state') in ('INVALID', 'EXPIRED', 'MISSING') else 0
     store = ClientStore(os.path.join(a.dir, 'clients.json'))
     if a.cmd == 'issue':
         client_id, token = store.issue(a.name, a.role, a.days * 86400)
@@ -44,23 +64,6 @@ def main(argv=None) -> int:
             print(c)
     elif a.cmd == 'pair-open':
         print(f'pairing code (valid {pairing.WINDOW_S} s, single use): {pairing.open_window(a.dir)}')
-    elif a.cmd.startswith('identity-'):
-        try:
-            if a.cmd == 'identity-init':
-                out = identity.provision(a.dir, a.name, a.days)
-            elif a.cmd == 'identity-rotate':
-                out = identity.rotate(a.dir, a.name, a.days)
-            elif a.cmd == 'identity-rollback':
-                out = identity.rollback(a.dir)
-            else:
-                out = identity.status(a.dir)
-        except identity.IdentityError as e:
-            print(f'error: {e}', file=sys.stderr)
-            return 1
-        for k in ('state', 'reason', 'days_left', 'cert_sha256', 'identity_pub_sha256', 'has_previous', 'expires'):
-            if k in out:
-                print(f'{k}: {out[k]}')
-        return 1 if out.get('state') in ('INVALID', 'EXPIRED', 'MISSING') else 0
     return 0
 
 
