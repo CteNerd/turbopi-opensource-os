@@ -3,7 +3,7 @@ import argparse
 import os
 import sys
 
-from security import pairing
+from security import identity, pairing
 from security.auth import ClientStore
 
 
@@ -20,9 +20,37 @@ def main(argv=None) -> int:
     sub.add_parser('revoke-all')
     sub.add_parser('list')
     sub.add_parser('pair-open', help='open a 120 s physical-presence pairing window and print the one-time code')
+    ini = sub.add_parser('identity-init', help='generate the device keys and TLS certificate on this device (first time only)')
+    ini.add_argument('--name', action='append', required=True, help='DNS name or IPv4 address for the certificate (repeatable, 1 to 8)')
+    ini.add_argument('--days', type=int, default=identity.DEFAULT_DAYS)
+    rot = sub.add_parser('identity-rotate', help='generate a new identity, keep the old one as previous')
+    rot.add_argument('--name', action='append', help='replace the certificate names (default: keep)')
+    rot.add_argument('--days', type=int, default=identity.DEFAULT_DAYS)
+    sub.add_parser('identity-rollback', help='restore the previous identity')
+    sub.add_parser('identity-status', help='state, days left and fingerprints (never key material)')
     a = p.parse_args(argv)
     if not a.dir:
         p.error('--dir (or JARVIS_AUTH_DIR) is required')
+    if a.cmd.startswith('identity-'):                 # identity recovery must not depend on the token store's health
+        try:
+            if a.cmd == 'identity-init':
+                out = identity.provision(a.dir, a.name, a.days)
+            elif a.cmd == 'identity-rotate':
+                out = identity.rotate(a.dir, a.name, a.days)
+            elif a.cmd == 'identity-rollback':
+                out = identity.rollback(a.dir)
+            else:
+                out = identity.status(a.dir)
+        except identity.IdentityError as e:
+            print(f'error: {e}', file=sys.stderr)
+            return 1
+        except OSError:
+            print('error: filesystem error', file=sys.stderr)
+            return 1
+        for k in ('state', 'reason', 'days_left', 'cert_sha256', 'identity_pub_sha256', 'has_previous', 'expires'):
+            if k in out:
+                print(f'{k}: {out[k]}')
+        return 1 if out.get('state') in ('INVALID', 'EXPIRED', 'MISSING') else 0
     store = ClientStore(os.path.join(a.dir, 'clients.json'))
     if a.cmd == 'issue':
         client_id, token = store.issue(a.name, a.role, a.days * 86400)
