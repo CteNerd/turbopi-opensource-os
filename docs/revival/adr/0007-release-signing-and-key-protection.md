@@ -45,3 +45,13 @@ Release artifacts are verified only against a SHA-256 published alongside them, 
 
 ## Verification
 Updater tests cover a valid signature, a tampered artifact, a wrong key, a missing signature, a downgrade, and a rotated key.
+
+## Implementation status (E5.6 verifier, L1 library)
+`src/security/release_verify.py` implements the verification side only and contains **no cryptographic primitives of its own**: every signature check is done by the vetted `minisign` binary (owner-approved dependency, 2026-12-24; Debian package `minisign`, installed in `tools/test-env`). If `minisign` is missing or errors, verification fails closed. Dependency provisioning on a device (Ansible, pinned package version) is not done and needs its own approval.
+Implemented and tested (`src/security/test_release_verify.py`, plus known-answer fixtures made by the real tool in `src/security/testdata/minisign/`, cross-checked across minisign 2.0.1 and 0.12):
+- prehashed `ED` signatures only (legacy `Ed` refused), pinned and revoked key ids, trusted comment covered, malformed and corrupted signature files refused;
+- manifest schema with strict whole-string syntax: version, `epoch`, `min_epoch`, **`min_os_version` and `min_provisioning_version` (required)**, artifacts with safe basenames and lowercase SHA-256, `failsafe_evidence`;
+- release identity is the SHA-256 of the verified manifest bytes, carried by the `VerifiedManifest` object; install decisions accept only verified objects, never a supplied identity;
+- `min_epoch` only rises; a downgrade or epoch below `min_epoch` needs a signed, device-scoped, unexpired authorization naming the exact manifest digest and a valid clock (no default clock); every automatic health rollback must be to exactly the previous verified release (version, epoch, digest) and never moves the epoch;
+- key rotation: unique key-id/public-key bindings, possession proof by the new key checked by minisign, strict retirement into a revoked set, at least one usable key afterwards, replay-safe.
+**Not enforced here (deferred to the updater integration, which has not started):** actual OS and provisioning compatibility against the running device, `failsafe_evidence` binding (ADR-0005), root-only persistence of `min_epoch` and of the previous-release record, the signing procedure and tooling, any real key (owner, offline), the on-DEV compromised-key drill, and compromise recovery. Until the updater calls this module, releases are still verified only by SHA-256 and the docs must not claim signed releases.
