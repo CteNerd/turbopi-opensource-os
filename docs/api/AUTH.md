@@ -26,3 +26,10 @@
 
 ## TLS (E5.2)
 `API_TLS_CERT` and `API_TLS_KEY` enable TLS on the API HTTP and WS listeners (and the UI server via the same variables). Plaintext is allowed on loopback only; any other bind without TLS refuses to start (exit 78), as does a missing `AUTH_STATE_DIR`. The handshake runs in the worker thread with a timeout. Existing UI pages do not yet send credentials: the unified interface (MVP 2) is served same-origin by the API.
+
+## Device identity (E5.1)
+`python -m security identity-init --dir <state> --name <dns-or-ipv4> [--name ...]` generates, on the device, an Ed25519 identity key and an ECDSA P-256 TLS key with a self-signed server certificate (SAN from the names, 365 days by default, 825 at most). Keys are created owner-only (0600 in a 0700 directory) and never printed or logged; commands show only SHA-256 fingerprints. `identity-status` reports MISSING / INVALID / EXPIRED / EXPIRING (under 30 days) / OK and exits non-zero unless healthy. `identity-init` refuses to replace an existing identity.
+
+Rotation: `identity-rotate` builds and validates a complete new identity in a staging directory and swaps it in by rename, so a failure leaves the current one untouched; the old identity is kept once as `previous`. `identity-rollback` restores it. After rotating, clients that pinned the old certificate must be re-paired or told the new fingerprint, and the listeners must be restarted to load the new files (not automated here). `security.identity.tls_paths()` hands the listeners the certificate and key only when the identity is healthy (fail closed).
+
+Not done (L1 library only): wiring the listeners to the identity directory, running it on a device, the rotation drill (E5.9), key storage on hardware, and a local CA for clients. Nothing here has run on the robot.
