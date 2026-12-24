@@ -244,3 +244,17 @@ test('pagehide stops the stream; pageshow and rapid logout/login leave exactly o
   await feedFrames(r, 2500);
   assert.strictEqual(r.el('camBadge').textContent, 'LIVE CAMERA 12.7 fps');
 });
+
+test('E-STOP fires on pointerdown (works while other fingers hold pads) and de-duplicates the click', async () => {
+  const r = makeRig(); await r.boot();
+  r.el('movePad').fire('pointerdown', { clientX: 100, clientY: 20 }); await r.advance(300);
+  const posts = () => r.fetches.filter((f) => f.url === '/control/estop' && f.method === 'POST').length;
+  r.el('estopBtn').fire('pointerdown', { pointerId: 2 });
+  r.el('estopBtn').fire('click', {});                                              // the click that follows is not a second E-stop
+  await r.advance(100);
+  assert.strictEqual(posts(), 1);
+  const n = r.sent.length; await r.advance(600);
+  assert.deepStrictEqual(r.motion(n).filter((m) => m.type === 'drive'), [], 'held finger no longer drives');
+  await r.advance(500); r.el('estopBtn').fire('click', {}); await r.advance(50);   // keyboard activation still works
+  assert.strictEqual(posts(), 2);
+});

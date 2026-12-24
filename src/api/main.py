@@ -2346,7 +2346,7 @@ TELEOP_ASSETS = {
     '/teleop.css': ('teleop.css', 'text/css; charset=utf-8'),
 }
 # Static, secret-free assets; every data call the page makes is authenticated (E5.4).
-TELEOP_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+TELEOP_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
               "connect-src 'self' ws: wss:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 REVOCATION_POLL_S = 0.5
 
