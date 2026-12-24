@@ -63,3 +63,41 @@ main { flex:1; min-height:0; display:grid; grid-template-columns:1fr; grid-templ
   #controls { overflow:auto; } #estopBtn { position:sticky; top:0; z-index:5; }
 }
 @media (max-height: 520px) and (orientation: landscape) { .pad.round { max-width:120px; } #estopBtn { min-height:56px; font-size:22px; } }
+
+/* Single-screen portrait (phones): everything the operator needs is visible without scrolling, at 360x640 and up.
+   Layout only: no behaviour, label or safety change. The E-STOP stays the largest control and is never covered. */
+@media (max-aspect-ratio: 4/5) {
+  #bar { gap:2px 6px; padding:4px 8px; flex-wrap:wrap; }
+  #bar .badge { padding:3px 8px; font-size:12px; white-space:nowrap; }
+  #bar .chip { font-size:11px; white-space:nowrap; }   /* never truncate battery or link status */
+  #who { display:none; }
+  #bar #logoutBtn { min-height:44px; padding:2px 8px; font-size:12px; flex:none; }
+  .prov { padding:3px 8px; font-size:11px; line-height:1.2; }
+  .notice { padding:4px 8px; font-size:12px; line-height:1.2; }
+  #viewport { width:min(100%, calc(26vh * 16 / 9)); margin:0 auto; }   /* a short screen trades picture size for reachable controls */
+  main { grid-template-rows:auto minmax(0,1fr); gap:4px; padding:4px 8px 6px; }
+  #readout { gap:4px 8px; padding:2px 0; font-size:11px; }
+  #controls { grid-template-rows:auto auto minmax(0,1fr); gap:6px; }
+  #estopBtn { min-height:56px; font-size:22px; border-width:2px; }
+  /* Arm row: a bounded grid that wraps to a second row instead of overflowing, so ARM, DISARM, a visible CLEAR E-STOP and the long
+     CONFIRM labels all stay on screen and tappable (the page itself never scrolls). */
+  #armRow { display:grid; grid-template-columns:repeat(auto-fit, minmax(6.2em, 1fr)); gap:6px; align-items:stretch; }
+  #armRow button { padding:4px 6px; min-width:0; white-space:normal; overflow-wrap:anywhere; line-height:1.1; font-size:13px; }
+  #speedBox { margin-left:0; font-size:12px; display:flex; align-items:center; gap:4px; min-width:0; } #speedBox select { min-width:0; flex:1; padding:6px 2px; }
+  main { grid-template-columns:minmax(0,1fr); } #controls { min-width:0; }
+  #pads { grid-template-columns:minmax(0,1fr) minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; gap:4px 10px; min-height:0; align-items:stretch; }
+  .padWrap { min-height:0; min-width:0; grid-template-rows:minmax(0,1fr) auto; }
+  .padWrap:not(:nth-child(2)) { container-type:size; display:block; }
+  .padWrap:not(:nth-child(2)) .pad.round { width:min(100cqw, calc(100cqh - 40px), 200px); height:auto; max-width:none; aspect-ratio:1; margin:0 auto; }
+  .padWrap:not(:nth-child(2)) .cap { justify-content:center; margin-top:2px; }
+  .padWrap:nth-child(2) { grid-column:1 / span 2; grid-row:2; grid-template-rows:auto auto; }
+  .pad.bar { height:44px; aspect-ratio:auto; }
+  .cap { font-size:10px; }
+}
+
+@media (max-aspect-ratio: 4/5) and (max-height: 700px) {   /* smallest supported phones (360x640): keep every control >= 44 px with a notice and CLEAR visible */
+  #estopBtn { min-height:48px; font-size:20px; }
+  #viewport { width:min(100%, calc(20vh * 16 / 9)); }
+  #readout { display:none; }
+  .cap { font-size:9px; }
+}

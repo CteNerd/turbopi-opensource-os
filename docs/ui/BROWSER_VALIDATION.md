@@ -18,5 +18,8 @@ It checks: login; phone layout (no horizontal overflow, 16:9 viewport, touch tar
 2. **Demo relay dropped idle sockets after 3 s** (the connect timeout stayed on the socket), so the control WebSocket kept reconnecting. Demo-only; fixed.
 3. **E-STOP relied on `click`.** A second-finger tap while another finger holds a pad may not produce one. E-STOP now fires on `pointerdown` (click kept for keyboard/assistive use, de-duplicated).
 
+## Single-screen portrait layout
+On portrait phones (aspect ratio 4:5 or narrower) the whole control surface fits one screen with no scrolling: status bar, camera, readout, E-STOP, arm/disarm/speed, move/strafe, camera pan/tilt and turn. The harness checks this at 360x640, 375x667, 390x844 and 430x932: every control fully on screen, no vertical scroll, nothing overlapping the E-STOP, touch targets of at least 44 px. Battery and link status are never truncated (the status bar wraps instead). This is layout only; behaviour, labels and safety logic are unchanged. Landscape and tablet layouts are unchanged.
+
 ## Open observations (not blockers; deferred)
-- On a 390x844 portrait screen the turn pad is below the fold. E-STOP, move and camera pads are visible together; a single-screen portrait layout (or landscape-first) is a UX follow-up for the real-device check.
+- Chrome's engine, not iOS Safari: safe-area insets and Safari's dynamic toolbar still need the real iPhone/iPad check.

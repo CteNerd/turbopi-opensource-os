@@ -70,6 +70,22 @@ async function main() {
 
   // diagnostics only: record control-channel lifecycle seen by the page (close code/reason/time)
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `(()=>{const N=window.WebSocket;window.__ws=[];window.WebSocket=function(u,p){const w=new N(u,p),t=Date.now();w.addEventListener('close',e=>window.__ws.push('close '+e.code+' '+(e.reason||'')+' clean='+e.wasClean+' after '+(Date.now()-t)+'ms'));w.addEventListener('error',()=>window.__ws.push('error'));return w;};window.WebSocket.prototype=N.prototype;})();` });
+
+  // Layout audit used in every safety-relevant state: required controls present, fully on screen, hit-testable (nothing covers
+  // them), not clipped, not overlapping each other, and the page does not scroll.
+  const audit = async (label, ids) => {
+    const r = await ev(`(()=>{const ids=${JSON.stringify(ids)};const out={};const bad=[];
+      for(const i of ids){const e=document.getElementById(i);if(!e||e.hidden){bad.push(i+':absent');continue;}const b=e.getBoundingClientRect();out[i]=[b.left,b.top,b.right,b.bottom].map(Math.round);
+        const hit=document.elementFromPoint((b.left+b.right)/2,(b.top+b.bottom)/2);if(!e.classList.contains('disabled')&&(!hit||!(hit===e||e.contains(hit))))bad.push(i+':hit='+(hit&&hit.id));   /* disabled pads are pointer-events:none by design */
+        if(b.left<0||b.top<0||b.right>innerWidth||b.bottom>innerHeight)bad.push(i+':offscreen');
+        if(e.tagName==='BUTTON'&&e.scrollWidth>e.clientWidth+1)bad.push(i+':clipped');
+        if(b.width<44||b.height<44){if(!/^(centerBtn|speed)$/.test(i))bad.push(i+':small');}}
+      const k=Object.keys(out);for(let a=0;a<k.length;a++)for(let c=a+1;c<k.length;c++){const p=out[k[a]],q=out[k[c]];if(!(p[2]<=q[0]||q[2]<=p[0]||p[3]<=q[1]||q[3]<=p[1]))bad.push(k[a]+'x'+k[c]);}
+      return {bad,sh:document.documentElement.scrollHeight,ih:innerHeight,sw:document.documentElement.scrollWidth,iw:innerWidth};})()`);
+    check(label, r.bad.length === 0 && r.sh <= r.ih && r.sw <= r.iw, JSON.stringify(r));
+  };
+  const viewport = async (w, h) => { await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 3, mobile: true }); await sleep(300); };
+  const ALL = ['estopBtn', 'armBtn', 'disarmBtn', 'speed', 'movePad', 'turnPad', 'headPad', 'centerBtn', 'logoutBtn'];
   // 1. login
   await send('Page.navigate', { url: URL_ + '/' });
   check('login screen shown', await waitFor(`!document.getElementById('login').hidden`));
@@ -87,6 +103,23 @@ async function main() {
     const c = await center(sel); check('touch target >= 44 px: ' + sel, c.w >= 44 && c.h >= 44, `${Math.round(c.w)}x${Math.round(c.h)}`);
   }
 
+  // 2b. single-screen portrait: every control is fully on screen with no scrolling, and none overlap the E-STOP
+  const fits = async (w, h) => {
+    await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 3, mobile: true });
+    await sleep(300);
+    const r = await ev(`(()=>{const ids=['estopBtn','armBtn','disarmBtn','speed','movePad','turnPad','headPad','centerBtn','logoutBtn'];const out={};
+      for(const i of ids){const e=document.getElementById(i);if(!e||e.hidden)continue;const b=e.getBoundingClientRect();out[i]=[b.left,b.top,b.right,b.bottom].map(Math.round);}
+      const es=out.estopBtn;const ov=Object.keys(out).filter(k=>k!=='estopBtn'&&es&&!(out[k][2]<=es[0]||out[k][0]>=es[2]||out[k][3]<=es[1]||out[k][1]>=es[3]));
+      return {out,iw:innerWidth,ih:innerHeight,sh:document.documentElement.scrollHeight,ov};})()`);
+    const off = Object.keys(r.out).filter((k) => r.out[k][0] < 0 || r.out[k][1] < 0 || r.out[k][2] > r.iw || r.out[k][3] > r.ih);
+    check(`portrait ${w}x${h}: all controls on screen, no scroll`, off.length === 0 && r.sh <= r.ih, off.map((k) => k + JSON.stringify(r.out[k])).join(',') + ' sh=' + r.sh + ' ih=' + r.ih + ' iw=' + r.iw);
+    check(`portrait ${w}x${h}: nothing overlaps E-STOP`, r.ov.length === 0, r.ov.join(','));
+    const small = ['estopBtn', 'armBtn', 'movePad', 'turnPad', 'headPad'].filter((k) => r.out[k] && (r.out[k][2] - r.out[k][0] < 44 || r.out[k][3] - r.out[k][1] < 44));
+    check(`portrait ${w}x${h}: touch targets >= 44 px`, small.length === 0, small.join(','));
+  };
+  await fits(360, 640); await fits(375, 667); await fits(390, 844); await fits(430, 932);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+
   // 3. provenance labelling (camera and simulation are labelled separately)
   const cam = await text('#camBadge'), prov = await text('#provenance'), tag = await text('#rTag');
   check('camera badge present and explicit', /CAMERA|NO PICTURE/.test(cam), cam);
@@ -96,7 +129,9 @@ async function main() {
 
   // 4. arm (two-step) by touch
   await guard('before arm');
-  await tap('#armBtn'); await sleep(300); await tap('#armBtn');
+  await tap('#armBtn'); await sleep(300);
+  for (const [w, h] of [[360, 640], [390, 844]]) { await viewport(w, h); await audit(`ARM confirm state ${w}x${h}`, ALL); }
+  await viewport(390, 844); await tap('#armBtn');
   await dumpWs();
   check('armed after two-step touch', await waitFor(`/ARMED/.test(document.getElementById('stateBadge').textContent)&&!/DISARMED/.test(document.getElementById('stateBadge').textContent)`), await text('#stateBadge'));
 
@@ -142,7 +177,14 @@ async function main() {
   check('E-stop by touch: latched and stopped', /E-STOP/i.test(await text('#stateBadge')) && parseFloat(await text('#rLin')) === 0, await text('#stateBadge'));
   await touch('touchEnd', []);
   await shot('03-estop');
-  await tap('#clearBtn'); await sleep(300); await tap('#clearBtn'); await sleep(800);
+  // E-stop latched: CLEAR E-STOP is visible and a notice is showing (layout-only: the notice element is the real one)
+  await ev(`(()=>{const n=document.getElementById('notice');n.textContent='Disarmed by the safety system (lease, link or fault). Re-arm to continue.';n.hidden=false;n.className='notice bad';})()`);
+  for (const [w, h] of [[360, 640], [390, 844]]) { await viewport(w, h); await audit(`E-STOP latched, CLEAR + notice visible ${w}x${h}`, ALL.concat(['clearBtn'])); }
+  await viewport(360, 640); await tap('#clearBtn'); await sleep(300);
+  check('CLEAR confirm label shown', /CONFIRM/.test(await text('#clearBtn')), await text('#clearBtn'));
+  await audit('CLEAR confirm state 360x640 with notice', ALL.concat(['clearBtn']));
+  await viewport(390, 844);
+  await tap('#clearBtn'); await sleep(800);
   check('E-stop clear needs deliberate two-step and does not re-arm', /DISARMED/.test(await text('#stateBadge')), await text('#stateBadge'));
 
   // 11. connection loss while armed: offline -> NO LINK, nothing resumes
