@@ -14,6 +14,9 @@ Everything the software can do is already merged (#125): the API relays the came
 
 Preconditions (MVP 1 runbook, section A4): no other process holds the camera (if one does, this procedure stops: see row 4 and the runbook's "Camera conflicts" rule); the service shares no user with anything that can reach the board, I2C or serial; motion API, UI and updater not started.
 
+## Local preflight (optional, no approval needed: it only inspects this Mac)
+`tools/demo/camera_preflight.sh` checks, with the same environment variables as below, that the URL is https without credentials, the private directory is outside the repository with `ca.pem` and `token` at mode 600, the approved test image is present, and loopback ports 8088/8766 are free. It contacts nothing, starts nothing, pulls nothing and prints no secret, token, path or address. Passing it is **not** an approval to start step 1.
+
 ## Commands (the owner runs these; values stay in the owner's shell, never in the repo or issues)
 ```
 export JARVIS_CAMERA_PKI=<private dir with ca.pem, server.pem, server.key, token>   # outside the repo
