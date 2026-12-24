@@ -264,6 +264,37 @@ class TestPolicyNegotiation(BoardRig):
         self.assertTrue(check_hello({**bench, 'evidence_ids': None}, {'mode': 'NORMAL', 'lease_ceiling_ms': 500}))
 
 
+    def test_malformed_hello_is_a_mismatch_and_leaves_no_session(self):
+        real = self.core.hello_result
+        cases = {
+            'no sid': lambda r: r.pop('sid'),
+            'no backend': lambda r: r.pop('backend'),
+            'limits not a dict': lambda r: r.__setitem__('limits', []),
+            'bool proto': lambda r: r.__setitem__('proto', True),
+            'float proto': lambda r: r.__setitem__('proto', 1.0),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name):
+                def tampered(sid, role, mutate=mutate):
+                    out = real(sid, role)
+                    mutate(out['result'])
+                    return out
+                self.core.hello_result = tampered
+                c = self.client(mode='SIM', lease_ceiling_ms=500)
+                with self.assertRaises(BoardPolicyMismatch):
+                    c.connect()
+                self.assertFalse(c.connected)
+                self.assertIsNone(c.sid)
+        self.core.hello_result = real
+
+    def test_unhashable_or_non_string_evidence_ids_are_a_mismatch(self):
+        base = {'proto': 1, 'mode': 'NORMAL', 'backend': 'native', 'limits': {'lease_max_ms': 200}}
+        exp = {'mode': 'NORMAL', 'lease_ceiling_ms': 500, 'evidence_ids': ['a']}
+        for bad in ([['a']], [1], 'a', None):
+            with self.subTest(bad=bad):
+                self.assertTrue(check_hello({**base, 'evidence_ids': bad}, exp))
+
+
 class TestVendorRemoved(unittest.TestCase):
     def test_api_factories_refuse_the_vendor_backend_and_never_load_the_sdk(self):
         from hal.head import HeadSafetyError

@@ -60,20 +60,22 @@ def check_hello(result: Any, expected: Optional[Dict[str, Any]]) -> list:
     if not isinstance(result, dict):
         return ['hello result is not an object']
     problems = []
-    if result.get('proto') != 1:
+    if type(result.get('proto')) is not int or result.get('proto') != 1:
         problems.append('proto is not 1')
     mode, backend = result.get('mode'), result.get('backend')
     if mode != expected.get('mode'):
         problems.append('mode differs from the API configuration')
     if (mode == 'SIM') != (backend == 'sim'):
         problems.append('mode and backend violate the capability rule (SIM iff sim)')
-    lease = (result.get('limits') or {}).get('lease_max_ms')
+    limits = result.get('limits')
+    lease = limits.get('lease_max_ms') if isinstance(limits, dict) else None
     ceiling = expected.get('lease_ceiling_ms')
     if type(lease) is not int or lease < 1 or (ceiling is not None and lease > ceiling):
         problems.append('lease_max_ms is missing or outside 1..compiled ceiling')
     if expected.get('mode') != 'SIM':
         board_ids = result.get('evidence_ids')
-        if not isinstance(board_ids, list) or set(board_ids) != set(expected.get('evidence_ids') or ()):
+        if (not isinstance(board_ids, list) or not all(isinstance(i, str) for i in board_ids)
+                or set(board_ids) != set(expected.get('evidence_ids') or ())):
             problems.append('evidence_ids differ from the API configuration')
     return problems
 
@@ -155,11 +157,17 @@ class BoardClient:
             err = resp.get('error', {})
             raise BoardRejected(err.get('code', 'E_PROTO'), err.get('message', 'hello refused'))
         result = resp.get('result')
-        problems = check_hello(result, self.expected)
+        try:
+            problems = check_hello(result, self.expected)
+        except Exception:                      # a hostile hello is a mismatch, never a half-open session
+            problems = ['hello result is malformed']
+        if not problems and (not isinstance(result, dict) or not isinstance(result.get('sid'), str)
+                             or not isinstance(result.get('backend'), str)):
+            problems = ['hello result lacks a string sid and backend']
         if problems:
             self._drop_locked()
             raise BoardPolicyMismatch(problems)
-        self.sid, self.backend, self.limits = result['sid'], result['backend'], result.get('limits', {})
+        self.sid, self.backend, self.limits = result['sid'], result['backend'], result.get('limits') or {}
 
     # ------------------------------------------------------------------ framing
     def _roundtrip_locked(self, msg: Dict[str, Any]) -> Dict[str, Any]:
