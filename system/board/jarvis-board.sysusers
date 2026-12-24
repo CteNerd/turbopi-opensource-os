@@ -1,0 +1,7 @@
+# systemd-sysusers: dedicated owners for motion hardware (ADR-0004). Template; not installed by this repository.
+g jarvis-board-ipc -
+u jarvis-board - "JARVIS board hardware owner" /var/lib/jarvis-board /usr/sbin/nologin
+u jarvis-api - "JARVIS API (no hardware access)" /var/lib/jarvis-api /usr/sbin/nologin
+# Only the API may use the board socket. Nobody else joins this group.
+m jarvis-board jarvis-board-ipc
+m jarvis-api jarvis-board-ipc

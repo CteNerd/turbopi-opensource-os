@@ -1,0 +1,3 @@
+# Template: the board's device node belongs to jarvis-board alone (ADR-0004). @BOARD_UDEV_MATCH@ comes from private
+# hardware evidence (not in this repository), e.g. subsystem and ID match expressions.
+SUBSYSTEM=="tty", @BOARD_UDEV_MATCH@, OWNER="jarvis-board", GROUP="jarvis-board", MODE="0600", TAG+="systemd", ENV{SYSTEMD_ALIAS}="/dev/jarvis-board"

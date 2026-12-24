@@ -209,5 +209,68 @@ class TestVendorRemoved(unittest.TestCase):
         self.assertNotIn('HiwonderSDK', src)
 
 
+class TestPhysicalKeyMirror(BoardRig):
+    def test_physical_key_press_becomes_an_api_estop_and_clear_needs_release(self):
+        arb = self.arbiter()
+        arb.arm()
+        arb.apply_drive(0.2, 0.0)
+        for _ in range(5):
+            time.sleep(0.03)
+            self.core.tick()
+        self.assertTrue(any(self.duty()))
+        self.core.key_event(self.core.estop_key_id, True)           # the physical key, on the board
+        self.assertEqual(self.duty(), (0.0,) * 4)
+        deadline = time.time() + 2
+        while not arb.estop_latched and time.time() < deadline:
+            arb.check_safety()
+            time.sleep(0.05)
+        self.assertTrue(arb.estop_latched)
+        self.assertEqual(arb.get_state().to_dict()['control_state'], 'ESTOP')
+        self.assertEqual(arb.apply_drive(0.2, 0.0)['status'], 'blocked')
+        self.assertEqual(arb.clear_estop()['status'], 'blocked')    # key still pressed: the board refuses, the latch stays
+        self.assertTrue(arb.estop_latched)
+        self.core.key_event(self.core.estop_key_id, False)
+        time.sleep(0.15)
+        self.core.tick()
+        self.assertEqual(arb.clear_estop()['status'], 'estop_cleared')
+        self.assertFalse(arb.get_state().armed)                      # never re-arms by itself
+
+
+class TestMirrorCacheAfterClear(BoardRig):
+    """A cleared E-stop must not be re-latched from a stale cached 'still latched' read (deterministic clock)."""
+
+    def test_clear_is_not_relatched_by_the_cache_and_a_fresh_press_latches_again(self):
+        arb = self.arbiter()
+        clock = [1000.0]
+        arb.motor_hal._clock = lambda: clock[0]
+        arb.arm()
+        self.core.key_event(self.core.estop_key_id, True)
+        arb.check_safety()                                           # t=1000: positive read cached, mirrored
+        self.assertTrue(arb.estop_latched)
+        self.core.release_estop_key()
+        clock[0] += 0.05                                             # still inside the cache age
+        self.assertEqual(arb.clear_estop()['status'], 'estop_cleared')
+        clock[0] += 0.05                                             # poll again WITHIN the old cache window
+        arb.check_safety()
+        self.assertFalse(arb.estop_latched, 'a stale positive read re-latched a cleared E-stop')
+        self.assertFalse(self.core.estop)                            # and the board was not re-latched either
+        self.assertEqual(arb.get_state().to_dict()['control_state'], 'DISARMED')
+        self.core.key_event(self.core.estop_key_id, True)            # a NEW physical press
+        clock[0] += 0.30                                             # past the cache age: fresh read
+        arb.check_safety()
+        self.assertTrue(arb.estop_latched and self.core.estop)
+
+    def test_unreachable_board_keeps_the_last_known_state_and_motion_stays_refused(self):
+        arb = self.arbiter()
+        arb.arm()
+        self.core.key_event(self.core.estop_key_id, True)
+        arb.check_safety()
+        self.assertTrue(arb.estop_latched)
+        self.server.stop()                                           # board gone: link errors during the poll
+        arb.check_safety()
+        self.assertTrue(arb.estop_latched)                           # never silently drops the latch
+        self.assertEqual(arb.apply_drive(0.2, 0.0)['status'], 'blocked')
+
+
 if __name__ == '__main__':
     unittest.main()

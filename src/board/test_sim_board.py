@@ -301,7 +301,7 @@ class TestEstopAndLatches(unittest.TestCase):
         self.assertEqual(self.cli.arm()['error'], 'E_FAULT')
 
     def test_estop_key_must_be_released_before_clear(self):
-        self.cli.send('estop', source='key')
+        self.core.key_event(self.core.estop_key_id, True)
         self.assertEqual(self.cli.clear_estop()['error'], 'E_ESTOP')
         self.core.release_estop_key()
         self.assertTrue(self.cli.clear_estop()['ok'])

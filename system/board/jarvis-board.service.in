@@ -1,0 +1,38 @@
+# Template (ADR-0004, E4.4). Not installed by this repository. @BOARD_DEVICE_NODE@ is filled in by provisioning.
+[Unit]
+Description=JARVIS board (exclusive hardware owner)
+After=local-fs.target
+
+[Service]
+Type=simple
+User=jarvis-board
+# Primary group = the IPC group, so the runtime directory and the socket are group-owned by the group the API belongs to.
+# The device node stays jarvis-board:jarvis-board 0600 (owner-only), so this group never grants device access.
+Group=jarvis-board-ipc
+SupplementaryGroups=
+# The grant key is a per-user 0600 copy of ONE shared secret, written together with the API's copy by provisioning (never logged).
+ExecStart=/opt/jarvis/current/bin/jarvis-board --socket /run/jarvis-board/control.sock --state-dir /var/lib/jarvis-board --grant-key-file /var/lib/jarvis-board/grant.key --allow-user jarvis-api --socket-mode 0660
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=jarvis-board
+RuntimeDirectoryMode=0750
+StateDirectory=jarvis-board
+StateDirectoryMode=0700
+UMask=0077
+# Hardware exclusivity: only the board node is reachable; nothing else, no network.
+DevicePolicy=closed
+DeviceAllow=@BOARD_DEVICE_NODE@ rw
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

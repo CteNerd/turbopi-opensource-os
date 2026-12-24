@@ -126,12 +126,12 @@ See [REGRESSION_TEST_PLAN.md](./REGRESSION_TEST_PLAN.md).
 | E4.1 | Interface spec and socket protocol ([JARVIS_BOARD_INTERFACE.md](./JARVIS_BOARD_INTERFACE.md)); versioned schema |
 | E4.2 | `jarvis-board` daemon with a **sim backend**: leases, limits, modes (SIM/BENCH/NORMAL/AUTONOMY), no auto-resume, telemetry model |
 | E4.3 | Arbiter → board client; remove the in-process vendor SDK from the API |
-| E4.4 | OS-enforced exclusivity: user, udev rule, device lock, socket permissions; tests |
+| E4.4 | OS-enforced exclusivity: user, udev rule, device lock, socket permissions; tests. **Sim part done** (instance lock, socket perms, peer-uid allow-list, `acquire_device`, `system/board/` templates); installation and the device-level checks need hardware and owner approval |
 | E4.5 | Protocol provenance: `PROVENANCE.md`, vendor contact, documented sources, model choice (ADR-0008) |
 | E4.6 | **HW**: interim `vendor-private` backend (BENCH only), loaded from private on-device storage |
 | E4.7 | **HW**: our own protocol backend per the ADR-0008 model, plus a recorded-frame simulator |
 | E4.8 | Telemetry: battery, IMU, keys → API/UI. **E4.8s (sim, first sprint):** battery monitor per interface §8 (states, stale and sensor-fault detection, configurable null-by-default thresholds, arming restrictions, latched faults) |
-| E4.9 | Physical E-stop key mapped through `jarvis-board` |
+| E4.9 | Physical E-stop key mapped through `jarvis-board`. **Sim part done** (input path, spoof refusal, debounce, boot, API mirror); the physical key/GPIO mapping, polarity and liveness are hardware evidence items |
 | E4.10 | Session, ordering and replay protection; grants bound to op, session, mode, boot and expiry; epoch fencing; monotonic leases (interface §3.1, §4; R16) |
 | E4.11 | Latched ESTOP/FAULT persistence and precedence, `clear_fault` protocol op (interface §3.2a; R15) |
 

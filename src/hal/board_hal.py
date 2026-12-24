@@ -67,6 +67,9 @@ class BoardMotorHAL(BaseMotorHAL):
         self.last_stop_failed = False
         self._last_vec = (0.0, 0.0, 0.0)
         self._last_sent = 0.0
+        self._estop_polled_at = 0.0
+        self._board_estop = False
+        self._clock = time.monotonic             # injectable for deterministic tests
 
     def backend_name(self) -> str:
         return self.client.backend or 'board'
@@ -137,6 +140,18 @@ class BoardMotorHAL(BaseMotorHAL):
             self._lost()
             logger.error('Lease renewal failed: %s', exc)
 
+    def board_estop_latched(self, max_age_s: float = 0.25) -> bool:
+        """True when the BOARD holds an E-stop (e.g. the physical key), whatever the API believes. Rate-limited."""
+        now = self._clock()
+        if now - self._estop_polled_at < max_age_s:
+            return self._board_estop
+        self._estop_polled_at = now
+        try:
+            self._board_estop = bool(self.client.get_state().get('estop'))
+        except (BoardLinkError, BoardRejected):
+            pass                                   # a dead link is handled by lease expiry and the link-loss paths
+        return self._board_estop
+
     def estop(self) -> None:
         self._lost()
         try:
@@ -147,9 +162,11 @@ class BoardMotorHAL(BaseMotorHAL):
     def clear_estop(self) -> None:
         try:
             self.client.clear_estop()
+            self._board_estop, self._estop_polled_at = False, 0.0   # a cleared latch must never be re-read from a stale cache
         except BoardRejected as exc:
             if exc.code != 'E_STATE':          # the board holds no E-stop latch: nothing to clear there
                 raise MotorSafetyError(str(exc)) from exc
+            self._board_estop, self._estop_polled_at = False, 0.0
         except BoardLinkError as exc:
             raise MotorSafetyError(str(exc)) from exc
 

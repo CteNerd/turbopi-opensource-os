@@ -554,9 +554,20 @@ class ControlArbiter:
         result['disarmed'] = True
         return result
 
+    def _mirror_board_estop(self) -> None:
+        """An E-stop the board latched on its own (physical key, E4.9) becomes the API's E-stop too, so the UI says
+        E-STOP instead of a confusing refusal. Clearing still needs the board's grant and the key released."""
+        poll = getattr(self.motor_hal, 'board_estop_latched', None)
+        if poll is None or self.estop_latched or self._shutdown:
+            return
+        if poll():
+            logger.warning('Board reports an E-stop (physical key or board source): mirroring it')
+            self.engage_estop()
+
     @_locked
     def check_safety(self) -> None:
-        """Public hook for timers/loops: battery policy, then deadman timeout."""
+        """Public hook for timers/loops: board E-stop (physical key), battery policy, then deadman timeout."""
+        self._mirror_board_estop()
         self._poll_battery()
         self._enforce_deadman()
 
