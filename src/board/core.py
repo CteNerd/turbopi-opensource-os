@@ -84,6 +84,8 @@ class BoardCore(ReferenceChecker):
         self.shutting_down = False
         self.estop_epoch = 0                      # fence epoch: advances on every E-stop and lease loss; stamps queued requests
         self.config = config
+        # P32 is independent of the socket-controlled P33 profiles, fixed for this boot.
+        self._telemetry_only = bool(config and config.get("JARVIS_SIM_TELEMETRY_ONLY"))
         self.config_error = config_error
         self.calibration = SYNTHETIC_CALIBRATION if calibration is None else calibration
         self.state_dir = state_dir
@@ -438,6 +440,14 @@ class BoardCore(ReferenceChecker):
     # ------------------------------------------------------------------ op semantics
     def apply(self, req: Dict[str, Any], now_ms: int) -> Dict[str, Any]:
         op = req['op']
+        # Positive allowlist: future actuator operations default to refusal too.
+        # Protocol/session/grant checks have already run. No lease can be minted.
+        if self._telemetry_only:
+            if op == 'stop':
+                self._leave_armed('telemetry_only_stop')
+                return {'ok': True}
+            if op not in ('get_state', 'subscribe', 'disarm', 'estop'):
+                raise ProtocolError('E_MODE', 'SIM telemetry-only policy refuses this operation')
         handler = getattr(self, '_op_' + op)
         received = self._received_ms
         lease = req.get('lease_ms') if op in LEASE_OPS else None

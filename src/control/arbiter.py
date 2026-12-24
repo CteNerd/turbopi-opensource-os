@@ -126,6 +126,7 @@ class ControlArbiter:
         # All limits come from the validated runtime config (S1-2); no literals.
         # An invalid configuration raises ConfigError (E_CONFIG) before any HAL exists.
         self.config = config or get_config()
+        self._telemetry_only = bool(self.config.get('JARVIS_SIM_TELEMETRY_ONLY'))
         self.motor_hal = motor_hal or create_motor_hal_from_env(self.config)
         self.head_hal = head_hal or create_head_hal_from_env(self.config)
         self.max_linear_speed = self.config['MAX_LINEAR_SPEED']
@@ -239,6 +240,8 @@ class ControlArbiter:
         """Operator clear of a latched battery fault (needs the dwell to have elapsed).
 
         Rejected while E-stop is latched: ESTOP outranks FAULT (interface 3.2a)."""
+        if self._telemetry_only:
+            return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
         if self.estop_latched:
             return {'status': 'blocked', 'code': 'E_ESTOP', 'message': 'clear E-Stop first'}
         self._poll_battery()
@@ -306,6 +309,8 @@ class ControlArbiter:
     @_locked
     def arm(self) -> Dict[str, object]:
         """Arm control path unless E-Stop is latched."""
+        if self._telemetry_only:
+            return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
         if self._shutdown:
             return self._shutdown_blocked()
         if self.estop_latched:
@@ -389,6 +394,8 @@ class ControlArbiter:
         """Clear E-Stop latch, keeping motors disarmed until explicit arm.
 
         If a battery fault is still latched the state becomes FAULT, not DISARMED."""
+        if self._telemetry_only:
+            return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
         clear = getattr(self.motor_hal, 'clear_estop', None)
         if clear is not None:
             try:
@@ -406,6 +413,8 @@ class ControlArbiter:
     def heartbeat(self) -> None:
         """Record liveness signal from active control client."""
         self.last_heartbeat = time.monotonic()
+        if self._telemetry_only:
+            return  # no lease renewal, even with a stale local HAL epoch
         renew = getattr(self.motor_hal, 'renew_lease', None)
         if renew is not None:
             renew()
@@ -420,6 +429,8 @@ class ControlArbiter:
 
         ``epoch`` is the arm epoch the command was issued under (tagged on receipt);
         a command from an earlier epoch is rejected with E_SESSION."""
+        if self._telemetry_only:
+            return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
         if self._shutdown:
             return self._shutdown_blocked()
         self._poll_battery()
@@ -456,6 +467,8 @@ class ControlArbiter:
     @_locked
     def apply_autonomy(self, command: BehaviorCommand) -> Dict[str, object]:
         """Apply autonomous behavior command unless manual control has priority."""
+        if self._telemetry_only:
+            return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
         if self._shutdown:
             return self._shutdown_blocked()
         self._poll_battery()
@@ -494,6 +507,8 @@ class ControlArbiter:
     @_locked
     def apply_head(self, pan_deg: float, tilt_deg: float) -> Dict[str, object]:
         """Apply safe camera head pan/tilt command."""
+        if self._telemetry_only:
+            return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
         if self._shutdown:
             return self._shutdown_blocked()
         if self.estop_latched:
@@ -513,6 +528,8 @@ class ControlArbiter:
     @_locked
     def center_head(self) -> Dict[str, object]:
         """Center camera head to configured neutral position."""
+        if self._telemetry_only:
+            return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
         if self._shutdown:
             return self._shutdown_blocked()
         if self.estop_latched:

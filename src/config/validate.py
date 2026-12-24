@@ -223,6 +223,10 @@ def _contradictions(values: Dict[str, object], raw: Mapping[str, str], mode: str
     if block in _FALSE and values.get("HAL_MOTOR_DISABLED_CHANNELS"):
         out.append(Violation("E_CONTRADICTION", "HAL_MOTOR_DISABLED_CHANNELS", "channel(s) disabled while blocking is off: motion on a faulted wheel would be permitted"))
 
+    # P32: simulation restriction only; never a hardware calibration exception.
+    if values.get("JARVIS_SIM_TELEMETRY_ONLY") and (mode != "SIM" or hardware_backends):
+        out.append(Violation("E_MODE", "JARVIS_SIM_TELEMETRY_ONLY", "telemetry-only policy is SIM-only"))
+
     # Mode and backend must agree (ADR-0012).
     if mode == "SIM" and hardware_backends:
         out.append(Violation("E_CONTRADICTION", "JARVIS_MODE", f"SIM mode with hardware backend(s) {hardware_backends}"))
