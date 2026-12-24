@@ -115,5 +115,18 @@ class TestUnitFiles(unittest.TestCase):
         self.assertEqual(cfg.mode, 'SIM')
 
 
+class TestInstallScript(unittest.TestCase):
+    def setUp(self):
+        with open(os.path.join(ROOT, 'system', 'install-services.sh'), encoding='utf-8') as fh:
+            self.text = fh.read()
+
+    def test_installs_the_validated_config_and_its_modules(self):
+        self.assertIn('/etc/jarvis/jarvis.env', self.text)
+        self.assertRegex(self.text, r'for module in config security camera board')
+        # The service reads, never writes, its configuration.
+        self.assertRegex(self.text, r'chmod 0640 /etc/jarvis/jarvis\.env')
+        self.assertNotIn('cp "$REPO_ROOT/system/config.env.example" /etc/turbopi/config.env', self.text)
+
+
 if __name__ == '__main__':
     unittest.main()

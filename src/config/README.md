@@ -3,7 +3,7 @@
 `api`, `control` and `hal` read configuration only through this package. Every load is validated, and anything invalid fails closed with `E_CONFIG`.
 
 ```sh
-cd src && python -m config.check /etc/turbopi/config.env   # exit 0 valid, 1 rejected, 2 usage/IO
+cd src && python -m config.check /etc/jarvis/jarvis.env   # exit 0 valid, 1 rejected, 2 usage/IO
 ```
 
 ## What is rejected

@@ -34,7 +34,7 @@ This directory contains the runtime service implementations for TurboPi OpenSour
 
 These are minimal implementations that:
 - ✅ Start correctly via systemd
-- ✅ Load configuration from `/etc/turbopi/config.env`
+- ✅ Load configuration from `/etc/jarvis/jarvis.env` (validated)
 - ✅ Provide structured logging with Python's `logging` module
 - ✅ Support graceful shutdown
 
@@ -65,13 +65,13 @@ sudo ./install-services.sh
 This will:
 1. Create `/opt/turbopi/current/` directory structure
 2. Install service binaries
-3. Create `/etc/turbopi/config.env` configuration
+3. Create `/etc/jarvis/jarvis.env` configuration
 4. Install systemd service files
 5. Enable services for automatic startup
 
 ## Configuration
 
-All services load configuration from `/etc/turbopi/config.env` via systemd's `EnvironmentFile` directive.
+All services load configuration from `/etc/jarvis/jarvis.env` via `JARVIS_CONFIG_FILE`; each unit runs `config.check` first.
 
 Key configuration variables:
 - `ROBOT_NAME` - Robot identifier

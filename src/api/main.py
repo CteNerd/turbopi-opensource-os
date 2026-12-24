@@ -270,6 +270,9 @@ def persist_wake_word_config(wake_word: Optional[str], enabled: Optional[bool]) 
         if key not in seen:
             updated_lines.append(f'{key}={value}\n')
 
+    if config_file_mode():
+        # JARVIS_CONFIG_FILE is authoritative and read-only to the service (#101).
+        return False
     if not _candidate_config_valid(updated_lines, config_path):
         return False
 
@@ -369,6 +372,9 @@ def persist_update_config(
         if key not in seen:
             updated_lines.append(f'{key}={value}\n')
 
+    if config_file_mode():
+        # JARVIS_CONFIG_FILE is authoritative and read-only to the service (#101).
+        return False
     if not _candidate_config_valid(updated_lines, config_path):
         return False
 

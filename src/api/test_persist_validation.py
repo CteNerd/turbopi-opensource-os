@@ -49,6 +49,17 @@ class TestPersistValidation(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(after, before)
 
+    def test_persist_is_refused_in_file_mode(self):
+        before = 'ROBOT_NAME=Bot\n'
+        with open(self.path, 'w', encoding='utf-8') as fh:
+            fh.write(before)
+        env = {'JARVIS_CONFIG_FILE': self.path, 'CONFIG_ENV_PATH': self.path}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertFalse(main.persist_update_config(auto_update=True))
+            self.assertFalse(main.persist_wake_word_config('Jarvis', True))
+        with open(self.path, encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), before)
+
 
 if __name__ == '__main__':
     unittest.main()
