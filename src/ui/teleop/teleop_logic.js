@@ -131,6 +131,56 @@
     return { text: 'Battery ' + b.state + mv + (b.latched ? ' (latched)' : ''), cls: cls };
   }
 
+  /* Where the data comes from, judged from BOTH backends. Only "both sim" is simulated; a mixed or unknown pair is treated as hardware. */
+  function sourceKind(st) {
+    var m = st && st.motor_backend, h = st && st.head_backend;
+    if (m === 'sim' && h === 'sim') { return 'sim'; }
+    if (m && h && m !== 'sim' && h !== 'sim') { return 'hardware'; }
+    return 'mixed';
+  }
+
+  /* E4.8 telemetry sheet rows. Pure: renders only what the API reported and never invents a value. Missing values read "n/a".
+     Stale data (link lost or older than STATE_MAX_AGE_MS) is labelled last-known and shows no positive safety indication.
+     Physical battery protection is credited ONLY for a fresh snapshot from verified hardware that reports it; simulated, mixed,
+     unknown or stale inputs never earn it, whatever the API field says (R18, P24). */
+  function telemetryRows(st, link, wsOpen, stAgeMs) {
+    var rows = [];
+    function add(label, value, cls) { rows.push({ label: label, value: String(value), cls: cls || '' }); }
+    var known = stAgeMs !== null && stAgeMs !== undefined;
+    var fresh = !!link && known && stAgeMs <= STATE_MAX_AGE_MS;
+    function pos(cls) { return fresh ? cls : (cls === 'ok' ? '' : cls); }          // no positive indication from stale data
+    if (!st) { add('State', 'no telemetry', 'bad'); add('Link', link ? 'HTTP up, no state yet' : 'LOST', 'bad'); return rows; }
+    if (!fresh) { add('DATA', 'STALE: last known values' + (known ? ', ' + (stAgeMs / 1000).toFixed(1) + ' s old' : '') + ', not current', 'bad'); }
+    var kind = sourceKind(st);
+    if (kind === 'sim') { add('Source', 'SIMULATED board (no robot)', ''); }
+    else if (kind === 'hardware') { add('Source', 'HARDWARE: motor ' + st.motor_backend + ', head ' + st.head_backend, 'bad'); }
+    else { add('Source', 'MIXED OR UNKNOWN backends (motor ' + (st.motor_backend || 'n/a') + ', head ' + (st.head_backend || 'n/a') + '): treat as hardware', 'bad'); }
+    add('Telemetry age', known ? (stAgeMs / 1000).toFixed(1) + ' s' : 'n/a', fresh ? 'ok' : 'bad');
+    add('Link', !link ? 'LOST' : (wsOpen ? 'live (HTTP + control channel)' : 'HTTP up, control channel down'), !link ? 'bad' : (wsOpen && fresh ? 'ok' : 'warn'));
+    add('Control state', (st.control_state || 'n/a') + (st.estop_latched ? ' (E-STOP latched)' : ''), st.estop_latched || st.control_state === 'FAULT' ? 'bad' : '');
+    var b = st.battery;
+    if (!b) { add('Battery', 'n/a (no telemetry source)', 'warn'); add('Physical protection', 'n/a', 'warn'); }
+    else {
+      var bi = batteryInfo(b); add('Battery', bi.text.replace(/^Battery /, '') + (kind === 'sim' ? ' (simulated)' : '') + (fresh ? '' : ' (last known)'), pos(bi.cls));
+      add('Battery sample age', b.age_ms === null || b.age_ms === undefined ? 'n/a' : (b.age_ms / 1000).toFixed(1) + ' s', '');
+      if (b.reason) { add('Battery reason', b.reason, b.latched ? 'bad' : ''); }
+      add('Arming', !fresh ? 'unknown (data stale)' : (b.arm_permitted === true ? 'battery permits arming' : b.arm_permitted === false ? 'battery REFUSES arming' : 'n/a'),
+          !fresh ? 'warn' : (b.arm_permitted === true ? 'ok' : 'warn'));
+      add('Thresholds', b.thresholds ? 'set, provenance: ' + (b.threshold_provenance || 'unknown') : (b.thresholds === null ? 'NOT SET: every hardware start is refused' : 'n/a'), b.thresholds ? '' : 'warn');
+      if (b.rejected_samples) { add('Rejected samples', b.rejected_samples, 'warn'); }
+      var credited = b.physical_protection_verified === true && kind === 'hardware' && fresh;
+      add('Physical protection', credited ? 'verified by the hardware source' :
+          (b.physical_protection_verified === undefined ? 'n/a (not reported); not verified' :
+           'NOT verified' + (b.physical_protection_verified === true ? ' (claim ignored: ' + (!fresh ? 'data stale' : 'source is ' + (kind === 'sim' ? 'simulated' : 'mixed or unknown')) + ')' : ' (simulation is never protection)')),
+          credited ? 'ok' : 'warn');
+    }
+    if (st.battery_alarm) { add('Battery alarm', 'ACTIVE', 'bad'); }
+    if (st.motor_degraded) { add('Motor', 'DEGRADED: ' + (st.motor_degraded_reason || 'unknown'), 'bad'); }
+    if (st.motor_disabled_channels && st.motor_disabled_channels.length) { add('Disabled channels', st.motor_disabled_channels.join(', '), 'warn'); }
+    add('Arm epoch', st.arm_epoch === undefined ? 'n/a' : st.arm_epoch, '');
+    return rows;
+  }
+
   /* Detect an armed -> disarmed transition the operator did not ask for (lease, link, fault, deadman). */
   function unexpectedDisarm(prev, cur, userRequested) {
     return !!prev && !!cur && prev.armed && !cur.armed && !cur.estop_latched && !userRequested;
@@ -139,5 +189,5 @@
   return { DEADZONE: DEADZONE, SEND_MS: SEND_MS, HEARTBEAT_MS: HEARTBEAT_MS, HEAD_SEND_MS: HEAD_SEND_MS, STATE_MAX_AGE_MS: STATE_MAX_AGE_MS, isFresh: isFresh,
            clamp: clamp, applyDeadzone: applyDeadzone, padVector: padVector, driveCommand: driveCommand,
            isZero: isZero, headCommand: headCommand, isSimulated: isSimulated, capabilities: capabilities,
-           stateBadge: stateBadge, cameraBadge: cameraBadge, feedState: feedState, createMjpegParser: createMjpegParser, FRAME_MAX_AGE_MS: FRAME_MAX_AGE_MS, isLive: isLive, provenance: provenance, batteryInfo: batteryInfo, unexpectedDisarm: unexpectedDisarm };
+           stateBadge: stateBadge, cameraBadge: cameraBadge, feedState: feedState, createMjpegParser: createMjpegParser, FRAME_MAX_AGE_MS: FRAME_MAX_AGE_MS, isLive: isLive, provenance: provenance, batteryInfo: batteryInfo, telemetryRows: telemetryRows, unexpectedDisarm: unexpectedDisarm };
 });

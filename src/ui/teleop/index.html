@@ -24,11 +24,12 @@
   <header id="bar">
     <span id="stateBadge" class="badge safe">DISARMED</span>
     <span id="simBadge" class="badge sim">SIMULATION</span>
-    <span id="battery" class="chip unknown">Battery n/a</span>
+    <button id="battery" class="chip unknown linkish" type="button" aria-haspopup="dialog" aria-controls="telemetry" aria-expanded="false">Battery n/a</button>
     <span id="link" class="chip unknown">Link: connecting</span>
     <span id="who" class="chip"></span>
     <button id="logoutBtn" class="small" type="button">Sign out</button>
   </header>
+  <section id="telemetry" class="sheet" role="dialog" aria-label="Telemetry" hidden><h2>Telemetry</h2><dl id="telRows"></dl><button id="telClose" class="small" type="button">Close</button></section>
   <div id="provenance" class="prov none" role="note"></div>
   <div id="notice" class="notice" role="status" hidden></div>
 
