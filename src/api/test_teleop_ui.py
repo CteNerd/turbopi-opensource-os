@@ -202,6 +202,9 @@ class TestTeleopFlow(Browser):
         csp = r.getheader('Content-Security-Policy')
         self.assertIn("script-src 'self'", csp)
         self.assertIn("frame-ancestors 'none'", csp)
+        img_src = [d for d in csp.split(';') if d.strip().startswith('img-src')][0]
+        self.assertIn('blob:', img_src)                                     # the page paints camera frames from blob: URLs (real-browser finding)
+        self.assertNotIn('*', img_src)
         self.assertEqual(r.getheader('X-Content-Type-Options'), 'nosniff')
         self.assertEqual(r.getheader('Cache-Control'), 'no-store')
         for path in ('/teleop.js', '/teleop_logic.js', '/teleop.css'):

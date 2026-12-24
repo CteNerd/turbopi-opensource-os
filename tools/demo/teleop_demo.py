@@ -62,6 +62,7 @@ def relay(listen_ip, port):
             c, _ = srv.accept()
             try:
                 u = socket.create_connection(('127.0.0.1', port), timeout=3)
+                u.settimeout(None)               # the connect timeout must not become an idle timeout (it dropped idle sockets at 3 s)
             except OSError:
                 c.close()
                 continue
