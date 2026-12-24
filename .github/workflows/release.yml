@@ -15,6 +15,7 @@ name: CI / Release
 #   src/hal/
 #   src/vision/
 #   src/voice/
+#   src/board/ src/camera/ src/security/   (imported by the API; #139)
 #   systemd/turbopi-api.service
 #   systemd/turbopi-ui.service
 #   systemd/turbopi-updater.service
@@ -106,7 +107,7 @@ jobs:
           done
 
           # Copy source modules (skip test files and __pycache__)
-          for module in api ui updater config control hal vision voice; do
+          for module in api ui updater config control hal vision voice board camera security; do
             [ -d "src/$module" ] || continue
             mkdir -p "$STAGING/src/$module"
             find "src/$module" -maxdepth 1 -name "*.py" \
@@ -153,7 +154,7 @@ jobs:
           # Smoke-check that the required directories and executables are present.
           tar -tzf "turbopi-$VERSION.tar.gz" | grep -E '^./bin/(api|ui|updater|wake-word)$' | sort
           for required in ./bin/api ./bin/ui ./bin/updater ./bin/wake-word \
-                          ./src/api/main.py ./src/ui/main.py ./src/updater/main.py ./src/voice/main.py \
+                          ./src/api/main.py ./src/ui/main.py ./src/updater/main.py ./src/voice/main.py ./src/security/service.py ./src/camera/upstream.py ./src/board/client.py \
                           ./systemd/turbopi-api.service ./systemd/turbopi-ui.service ./systemd/turbopi-updater.service \
                           ./systemd/turbopi-wake-word.service; do
             if ! tar -tzf "turbopi-$VERSION.tar.gz" | grep -qF "$required"; then
