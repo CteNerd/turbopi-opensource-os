@@ -71,10 +71,37 @@ def _runtime_package_closure():
 class TestReleaseModules(unittest.TestCase):
     def test_every_imported_runtime_package_is_shipped(self):
         with open(WORKFLOW, encoding='utf-8') as fh:
-            shipped = set(re.search(r'for module in ([a-z ]+); do', fh.read()).group(1).split())
+            m = re.search(r'for module in ([a-z ]+); do', fh.read())
+        self.assertIsNotNone(m, 'module loop not found in the release workflow')
+        shipped = set(m.group(1).split())
         closure = _runtime_package_closure()
         self.assertTrue({'security', 'camera', 'board', 'config'} <= closure)
         self.assertEqual(sorted(closure - shipped), [], 'imported by a service but not packaged in the release')
+
+
+    def test_every_served_teleop_asset_is_shipped_and_verified(self):
+        with open(os.path.join(SRC, 'api', 'main.py'), encoding='utf-8') as fh:
+            served = set(re.findall(r"\('((?:index\.html|teleop[\w]*\.(?:js|css)))',", fh.read()))
+        self.assertTrue({'index.html', 'teleop.js', 'teleop_logic.js', 'teleop.css'} <= served)
+        with open(WORKFLOW, encoding='utf-8') as fh:
+            wf = fh.read()
+        loop = re.search(r'for asset in ([\w. ]+); do', wf)
+        self.assertIsNotNone(loop)
+        self.assertEqual(sorted(served - set(loop.group(1).split())), [])
+        self.assertIn('src/ui/teleop', wf)
+
+    def test_missing_listed_module_is_a_hard_error(self):
+        with open(WORKFLOW, encoding='utf-8') as fh:
+            wf = fh.read()
+        self.assertNotIn('[ -d "src/$module" ] || continue', wf)
+        self.assertIn('listed module src/$module is missing', wf)
+
+    def test_release_is_import_verified_from_its_own_tree(self):
+        with open(WORKFLOW, encoding='utf-8') as fh:
+            wf = fh.read()
+        self.assertIn('release imports OK', wf)
+        for mod in ('security.service', 'camera.upstream', 'board.client'):
+            self.assertIn(mod, wf)
 
 
 if __name__ == '__main__':
