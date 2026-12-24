@@ -242,16 +242,22 @@
   twoStep($('clearBtn'), 'CLEAR', '/control/estop/reset', result);
   $('disarmBtn').addEventListener('click', function () { S.userDisarm = true; releaseAll(); api('POST', '/control/disarm').then(result); });
   // Fires on pointerdown: immediate, and reliable while other fingers hold the drive pads (a second-finger tap may never
-  // produce a click). click remains for keyboard/assistive activation; the two are de-duplicated.
-  var lastEstopAt = 0;
+  // produce a click). Every activation is honoured, including rapid repeats and retries after a failed request: there is
+  // NO time throttle. Only the synthetic click that follows a pointer gesture is skipped (a pointer-originated click has
+  // detail >= 1; keyboard/assistive activation has detail 0 and always fires).
+  var pointerGestureAt = 0;
   function estop() {
-    var now = Date.now(); if (now - lastEstopAt < 400) { return; } lastEstopAt = now;
     releaseAll(); S.userDisarm = true;                       // zero on the control channel first, then latch over HTTP
     api('POST', '/control/estop').then(function (r) { notice(r.status === 200 ? 'E-STOP engaged.' : 'E-STOP request failed: ' + r.status, true); poll_now(); })
       .catch(function () { notice('E-STOP request could not reach the robot. Motion stops by lease expiry.', true); });
   }
-  $('estopBtn').addEventListener('pointerdown', function (e) { if (e.preventDefault) { e.preventDefault(); } estop(); });
-  $('estopBtn').addEventListener('click', estop);
+  $('estopBtn').addEventListener('pointerdown', function (e) { if (e.preventDefault) { e.preventDefault(); } pointerGestureAt = Date.now(); estop(); });
+  $('estopBtn').addEventListener('pointercancel', function () { pointerGestureAt = 0; });
+  $('estopBtn').addEventListener('click', function (e) {
+    if (e && e.detail > 0 && pointerGestureAt && Date.now() - pointerGestureAt < 1500) { pointerGestureAt = 0; return; }   // same gesture
+    pointerGestureAt = 0;
+    estop();                                                                                                                  // keyboard / assistive / fresh click
+  });
 
   /* ---------------- video ---------------- */
   // The picture is fetched as a stream and parsed here, so liveness is what this browser actually received, not what the

@@ -7,6 +7,8 @@ tools/demo/teleop_demo.sh            # prints the operator token; use a fresh de
 node tools/browser/touch_check.js --token <operator-token> [--out DIR]
 ```
 
+**Fail-closed target check:** loopback is not proof of a simulator. Before Chrome starts, and again before arming and after the reconnect step, the harness requires the known demo operator session AND `motor_backend` and `head_backend` both `sim`; anything missing, unknown or non-sim aborts with exit 4 and no control request is sent (`tools/browser/sim_guard.test.js`). Never run it against a physical target.
+
 It checks: login; phone layout (no horizontal overflow, 16:9 viewport, touch targets >= 44 px); camera and SIMULATED labelling; frames decoded in the page; two-step arm; touch drive, strafe, turn, two fingers at once; pan/tilt; release, `touchcancel` and blur all stop motion; E-STOP by a second finger while the drive pad is held; E-stop clear is two-step and does not re-arm; going offline shows NO LINK and the picture leaves the live/simulated badges; a held finger does not resume after reconnect; sign-out clears the picture.
 
 **What this is not:** Chrome's engine with synthesized touch, not iOS Safari. It does not replace a check on a real iPhone/iPad (safe-area insets, Safari's gesture handling, iOS audio/PWA behaviour). Simulation, including this, is not evidence of physical safety.

@@ -10,16 +10,19 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 IMAGE=${JARVIS_TEST_IMAGE:-jarvis-test-py311}
-EXTRA=""
-ARGS=""
+# Positional arguments only (no word splitting, no eval): private paths may contain spaces.
+set -- run --rm --init --name jarvis-teleop-demo --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -e PYTHONDONTWRITEBYTECODE=1 -v "$ROOT":/work:ro
+APP_ARGS=
 if [ -n "${JARVIS_LIVE_CAMERA_URL:-}" ]; then
   : "${JARVIS_CAMERA_PKI:?set JARVIS_CAMERA_PKI to the private directory holding ca.pem and token}"
-  [ -r "$JARVIS_CAMERA_PKI/ca.pem" ] && [ -r "$JARVIS_CAMERA_PKI/token" ] || { echo "ca.pem and token must exist in JARVIS_CAMERA_PKI" >&2; exit 2; }
-  EXTRA="-v $JARVIS_CAMERA_PKI/ca.pem:/camera/ca.pem:ro -v $JARVIS_CAMERA_PKI/token:/camera/token:ro"
-  [ -n "${JARVIS_CAMERA_HOST_MAP:-}" ] && EXTRA="$EXTRA --add-host $JARVIS_CAMERA_HOST_MAP"
-  ARGS="--live-camera-url $JARVIS_LIVE_CAMERA_URL --live-camera-token-file /camera/token --live-camera-ca-file /camera/ca.pem"
+  if [ ! -r "$JARVIS_CAMERA_PKI/ca.pem" ] || [ ! -r "$JARVIS_CAMERA_PKI/token" ]; then echo "ca.pem and token must exist in JARVIS_CAMERA_PKI" >&2; exit 2; fi
+  set -- "$@" -v "$JARVIS_CAMERA_PKI/ca.pem:/camera/ca.pem:ro" -v "$JARVIS_CAMERA_PKI/token:/camera/token:ro"
+  if [ -n "${JARVIS_CAMERA_HOST_MAP:-}" ]; then set -- "$@" --add-host "$JARVIS_CAMERA_HOST_MAP"; fi
+  APP_ARGS=live
 fi
-# shellcheck disable=SC2086
-exec docker run --rm --init --name jarvis-teleop-demo --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -e PYTHONDONTWRITEBYTECODE=1 -v "$ROOT":/work:ro $EXTRA -w /work \
-  -p 127.0.0.1:8088:8088 -p 127.0.0.1:8766:8766 "$IMAGE" python tools/demo/teleop_demo.py --relay $ARGS
+set -- "$@" -w /work -p 127.0.0.1:8088:8088 -p 127.0.0.1:8766:8766 "$IMAGE" python tools/demo/teleop_demo.py --relay
+if [ -n "$APP_ARGS" ]; then
+  set -- "$@" --live-camera-url "$JARVIS_LIVE_CAMERA_URL" --live-camera-token-file /camera/token --live-camera-ca-file /camera/ca.pem
+fi
+exec docker "$@"

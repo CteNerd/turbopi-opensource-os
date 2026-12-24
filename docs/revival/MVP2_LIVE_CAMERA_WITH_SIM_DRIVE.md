@@ -10,9 +10,9 @@ Everything the software can do is already merged (#125): the API relays the came
 | 1 | Robot access (SSH) to start the camera service with `tools/camera/vision.sh start` | Any robot access (CLAUDE.md); only the existing MVP 1 L0 procedure, tmpfs, no sudo, no unit, battery switch stays OFF, actuator power not applied | `tools/camera/vision.sh stop` then `clean`; a robot reboot also clears it |
 | 2 | Mac to robot network path: HTTPS from the demo container to the camera service on the Wi-Fi address (one listener, TLS, token) | Network use against the robot. No change to either network configuration | Stop the demo container; stop the service |
 | 3 | Mount the private CA certificate and camera token read-only into the demo container | Private material is used on this machine only; nothing enters the repo or the image | `docker stop jarvis-teleop-demo` (container is `--rm`) |
-| 4 | Camera conflict: if a vendor service holds the camera, freeing it is a service stop | Stopping services needs approval | Restart that service as the owner |
+| 4 | Camera conflict: if a vendor or other service holds the camera | **Stop and defer.** Do not free the camera: stopping or later restarting a vendor service is a service change, and a vendor service may actuate at start (P21/P24/P30 hold, battery protection is physical, R18). Any freeing of the camera needs its own owner-approved, non-actuating plan with its own rollback; none is prescribed here | Not applicable: nothing is changed |
 
-Preconditions (MVP 1 runbook, section A4): no other process holds the camera; the service shares no user with anything that can reach the board, I2C or serial; motion API, UI and updater not started.
+Preconditions (MVP 1 runbook, section A4): no other process holds the camera (if one does, this procedure stops: see row 4 and the runbook's "Camera conflicts" rule); the service shares no user with anything that can reach the board, I2C or serial; motion API, UI and updater not started.
 
 ## Commands (the owner runs these; values stay in the owner's shell, never in the repo or issues)
 ```

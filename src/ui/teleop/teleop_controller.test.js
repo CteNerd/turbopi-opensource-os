@@ -49,6 +49,7 @@ function makeRig(opts) {
         if (rig.camHang) { rig.camHangN++; return new Promise((resolve) => rig.camQueue.push(() => resolve({ status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(rig.cam))) }))); }
         return respond(200, JSON.parse(JSON.stringify(rig.cam)));
       }
+      if (url === '/control/estop' && rig.estopFail > 0) { rig.estopFail--; return Promise.reject(new Error('network')); }
       if (url === '/ws/ticket') { return respond(200, { ticket: 't', ws_port: 9, subprotocol: 'jarvis.v1' }); }
       return respond(200, {});
     },
@@ -245,16 +246,50 @@ test('pagehide stops the stream; pageshow and rapid logout/login leave exactly o
   assert.strictEqual(r.el('camBadge').textContent, 'LIVE CAMERA 12.7 fps');
 });
 
-test('E-STOP fires on pointerdown (works while other fingers hold pads) and de-duplicates the click', async () => {
+const estopPosts = (r) => r.fetches.filter((f) => f.url === '/control/estop' && f.method === 'POST').length;
+
+test('E-STOP: pointer gesture and its click are one activation; keyboard click always fires', async () => {
   const r = makeRig(); await r.boot();
   r.el('movePad').fire('pointerdown', { clientX: 100, clientY: 20 }); await r.advance(300);
-  const posts = () => r.fetches.filter((f) => f.url === '/control/estop' && f.method === 'POST').length;
   r.el('estopBtn').fire('pointerdown', { pointerId: 2 });
-  r.el('estopBtn').fire('click', {});                                              // the click that follows is not a second E-stop
+  r.el('estopBtn').fire('click', { detail: 1 });                                    // the click synthesised from that touch
   await r.advance(100);
-  assert.strictEqual(posts(), 1);
+  assert.strictEqual(estopPosts(r), 1);
   const n = r.sent.length; await r.advance(600);
   assert.deepStrictEqual(r.motion(n).filter((m) => m.type === 'drive'), [], 'held finger no longer drives');
-  await r.advance(500); r.el('estopBtn').fire('click', {}); await r.advance(50);   // keyboard activation still works
-  assert.strictEqual(posts(), 2);
+  r.el('estopBtn').fire('click', { detail: 0 }); await r.advance(20);              // keyboard activation, immediately after
+  assert.strictEqual(estopPosts(r), 2);
+});
+
+test('E-STOP: two distinct presses within 100 ms both go out (no throttle)', async () => {
+  const r = makeRig(); await r.boot();
+  r.el('estopBtn').fire('pointerdown', { pointerId: 2 });
+  await r.advance(40);
+  r.el('estopBtn').fire('pointerdown', { pointerId: 3 });
+  await r.advance(40);
+  assert.strictEqual(estopPosts(r), 2);
+});
+
+test('E-STOP: a failed first request does not suppress an immediate retry', async () => {
+  const r = makeRig(); await r.boot();
+  r.estopFail = 1;
+  r.el('estopBtn').fire('pointerdown', { pointerId: 2 });
+  await r.advance(30);
+  assert.match(r.el('notice').textContent, /could not reach|failed/i);
+  r.el('estopBtn').fire('pointerdown', { pointerId: 3 });                           // operator presses again straight away
+  await r.advance(30);
+  assert.strictEqual(estopPosts(r), 2);
+  assert.match(r.el('notice').textContent, /E-STOP engaged/);
+});
+
+test('E-STOP: an abandoned pointer gesture (no click) does not swallow a later keyboard activation', async () => {
+  const r = makeRig(); await r.boot();
+  r.el('estopBtn').fire('pointerdown', { pointerId: 2 });
+  r.el('estopBtn').fire('pointercancel', {});
+  await r.advance(50);
+  r.el('estopBtn').fire('click', { detail: 0 }); await r.advance(30);
+  assert.strictEqual(estopPosts(r), 2);
+  await r.advance(2000);
+  r.el('estopBtn').fire('pointerdown', { pointerId: 4 }); r.el('estopBtn').fire('click', { detail: 1 }); await r.advance(30);
+  assert.strictEqual(estopPosts(r), 3);                                              // pointer+click is still exactly one
 });
