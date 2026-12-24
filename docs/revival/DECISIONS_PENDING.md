@@ -40,7 +40,7 @@ Required remediation R01–R14: see [REVIEW_REMEDIATION_MATRIX.md](./REVIEW_REME
 | P11 | Interim `vendor-private` backend, BENCH (L2/L3) only | Open. Recommend allow, private install only. | E4.6 |
 | P12 | Failsafe targets: board lease ≤ 200 ms, `T_out` ≤ 300 ms, `T_stop` ≤ 500 ms | **Provisional engineering targets** (R02). Confirm after E6.3 characterization. Option B only if Option A fails. | E6.3 |
 | P13 | Release signing: offline minisign key vs Sigstore keyless | Accepted (review): signed releases with protected keys. Recommend offline minisign. | E5.6 |
-| P14 | Pairing UX (key press plus code) | Open. Recommend approve. | E5.3 |
+| P14 | Pairing UX (key press plus code) | **Approved (owner, 2026-12-24): Option A.** Production target: physical-presence pairing with the designated board key and an OLED or console code. Interim development and supervised-testing fallback: console-only pairing (`python -m security --dir <state> pair-open`). Kept: one-time code, 120 s expiry, three-attempt limit, operator-only role, certificate validation always on and mandatory for pairing (no click-through). No browser-side fingerprint pinning is assumed, and iOS trust of the non-CA leaf is unverified: see docs/api/AUTH.md, section "Pairing (P14) and certificate trust in Safari". Hardware key and OLED path remain gated on E4.9/E4.5 and L2+ approval. | E5.3 |
 | P15 | Holonomic (mecanum) motion in the contract | Open. Recommend approve. | E4.2 |
 | P16 | Lease bounds: board ≤ 200 ms, Core ≤ 500 ms | **Provisional** (R02) | E4, E7 |
 | P17 | Voice hardware and always-listening policy | Deferred to E8 | E8 |

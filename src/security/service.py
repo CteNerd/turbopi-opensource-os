@@ -118,7 +118,7 @@ class AuthService:
 
     def pair(self, code: str, name: str, source: str):
         """Physical-presence pairing: operator token at most. -> (Decision, client_id, token)"""
-        if not pairing.redeem(self.state_dir, code if isinstance(code, str) else ''):
+        if not pairing.redeem(self.state_dir, code):
             self.limiter.failure(source)
             logger.warning('pairing denied')
             return _deny(403, 'pairing_denied', 'no open pairing window or wrong code'), None, None
