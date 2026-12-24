@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from board.calibration import (SYNTHETIC_CALIBRATION, calibration_hash, open_fault_channels, validate_calibration)
 from board.contract import ProtocolError, ReferenceChecker, grant_mac
 from control.battery import BatteryAction, BatteryMonitor, BatteryState, BatteryThresholds, SimulatedBatterySource
+from control.telemetry_only import UncalibratedTelemetryMonitor
 
 ESTOP_VOIDED_OPS = ('drive', 'hold', 'head', 'stop', 'arm', 'clear_estop', 'clear_fault')
 _FAULT_CODE = re.compile(r'^[A-Z0-9_]{1,32}$')
@@ -84,6 +85,8 @@ class BoardCore(ReferenceChecker):
         self.shutting_down = False
         self.estop_epoch = 0                      # fence epoch: advances on every E-stop and lease loss; stamps queued requests
         self.config = config
+        # P32 is independent of the socket-controlled P33 profiles, fixed for this boot.
+        self._telemetry_only = bool(config and config.get("JARVIS_SIM_TELEMETRY_ONLY"))
         self.config_error = config_error
         self.calibration = SYNTHETIC_CALIBRATION if calibration is None else calibration
         self.state_dir = state_dir
@@ -148,7 +151,8 @@ class BoardCore(ReferenceChecker):
             self.output.zero(now, 'boot')                      # step 3: all-zero output; step 4: no servo output
             if self.config is not None:
                 thresholds = BatteryThresholds.from_config(self.config)
-                self.battery = BatteryMonitor(thresholds, clock=self._clock)
+                self.battery = (UncalibratedTelemetryMonitor(clock=self._clock) if self._telemetry_only
+                                else BatteryMonitor(thresholds, clock=self._clock))
                 if thresholds is not None and not problems:
                     self.battery_source = SimulatedBatterySource(
                         thresholds, profile=self.battery_profile or self.config['BATTERY_SIM_PROFILE'], clock=self._clock)
@@ -438,6 +442,14 @@ class BoardCore(ReferenceChecker):
     # ------------------------------------------------------------------ op semantics
     def apply(self, req: Dict[str, Any], now_ms: int) -> Dict[str, Any]:
         op = req['op']
+        # Positive allowlist: future actuator operations default to refusal too.
+        # Protocol/session/grant checks have already run. No lease can be minted.
+        if self._telemetry_only:
+            if op == 'stop':
+                self._leave_armed('telemetry_only_stop')
+                return {'ok': True}
+            if op not in ('get_state', 'subscribe', 'disarm', 'estop'):
+                raise ProtocolError('E_MODE', 'SIM telemetry-only policy refuses this operation')
         handler = getattr(self, '_op_' + op)
         received = self._received_ms
         lease = req.get('lease_ms') if op in LEASE_OPS else None

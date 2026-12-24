@@ -73,7 +73,7 @@ class KeySpec:
 #: listening sockets and origin policy. Every safety key and every HAL_* key is
 #: restart-required as well; see ``restart_required()``.
 _RESTART_KEYS = frozenset({
-    "JARVIS_MODE", "JARVIS_EVIDENCE_IDS",
+    "JARVIS_MODE", "JARVIS_EVIDENCE_IDS", "JARVIS_SIM_TELEMETRY_ONLY",
     "API_HOST", "API_PORT", "API_WS_PORT", "UI_HOST", "UI_PORT",
     "API_TLS_CERT", "API_TLS_KEY", "AUTH_STATE_DIR", "CAMERA_SERVICE_URL", "CAMERA_SERVICE_TOKEN_FILE", "CAMERA_SERVICE_CA_FILE",
     "MANUAL_OVERRIDE_TIMEOUT_MS",
@@ -109,6 +109,7 @@ SCHEMA: Dict[str, KeySpec] = dict(
     [
         # --- Mode, provenance and evidence (ADR-0012, ADR-0005) ---
         _k("JARVIS_MODE", "enum", default="SIM", choices=MODES),
+        _k("JARVIS_SIM_TELEMETRY_ONLY", "bool", default=False),
         _k("JARVIS_EVIDENCE_IDS", "str", default=""),
         _k("JARVIS_CALIBRATION_PROVENANCE", "provenance", safety=True, sim_default="synthetic"),
         # --- Identity and services ---

@@ -24,9 +24,10 @@ def main() -> None:
     parser.add_argument('--allow-user', action='append', default=[],
                         help='additional OS user allowed to connect (E4.4); the daemon user is always allowed')
     parser.add_argument('--socket-mode', default='0600', choices=['0600', '0660'])
+    parser.add_argument('--telemetry-only', action='store_true', help='P32 SIM-only zero-output policy; restart to exit')
     args = parser.parse_args()
     key = load_grant_key(args.grant_key_file) if args.grant_key_file else None
-    core = BoardCore(clock=time.monotonic, config=validate({}), state_dir=args.state_dir, grant_key=key)
+    core = BoardCore(clock=time.monotonic, config=validate({"JARVIS_SIM_TELEMETRY_ONLY": "true"} if args.telemetry_only else {}), state_dir=args.state_dir, grant_key=key)
     allowed = {os.geteuid()}
     for name in args.allow_user:
         try:

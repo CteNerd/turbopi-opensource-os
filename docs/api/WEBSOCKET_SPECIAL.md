@@ -16,6 +16,7 @@ Low-latency manual control channel for teleoperation.
 - Connection takeover also triggers immediate STOP and DISARM for the previous session; the new session must arm explicitly
 - Drive commands are fenced by the **arm epoch**: each command is tagged with the epoch at receipt, or with the `arm_epoch` the client sends. A command from an earlier epoch (issued before a disarm, E-stop or re-arm) is rejected with `{"status": "blocked", "code": "E_SESSION"}` and never moves the robot
 - Messages are ignored unless robot is ARMED
+- P32 SIM-only policy: when /control/state reports arbiter_telemetry_only=true, drive and head requests are blocked (E_MODE), heartbeat never renews a motion lease, and stop/disarm/E-stop engage remain available. This reports the local arbiter restriction, never board attestation or authorization to actuate.
 - Drive messages are clamped to configured safety limits
 - WebSocket handshake must originate from same-host TurboPi UI origin
 
