@@ -1,138 +1,226 @@
-"""E5.6 release verification tests (ADR-0007 required tests). L1 simulation: the signing helper below exists only in tests."""
+"""E5.6 release verification tests (ADR-0007 required tests). L1: the vetted ``minisign`` binary does every signature check; this file
+signs with throwaway keys generated in temporary directories and also verifies externally generated known-answer fixtures."""
 import base64
 import hashlib
 import json
+import os
+import shutil
+import subprocess
 
 import pytest
 
 from security import release_verify as rv
 from security.release_verify import VerifyError
 
-
-# ------------------------------------------------------------------ test-only signer (the module itself cannot sign)
-def _clamp(h):
-    a = bytearray(h[:32]); a[0] &= 248; a[31] &= 127; a[31] |= 64
-    return int.from_bytes(a, 'little')
+FIX = os.path.join(os.path.dirname(__file__), 'testdata', 'minisign')
+pytestmark = pytest.mark.skipif(False, reason='')                       # minisign is a required dependency of the test image: no silent skips
 
 
-def ed_public(secret):
-    return rv._compress(rv._mul(_clamp(hashlib.sha512(secret).digest()), rv._G))
+def fx(name):
+    return open(os.path.join(FIX, name)).read()
 
 
-def ed_sign(secret, msg):
-    h = hashlib.sha512(secret).digest()
-    a, prefix, A = _clamp(h), h[32:], ed_public(secret)
-    r = int.from_bytes(hashlib.sha512(prefix + msg).digest(), 'little') % rv._Q
-    R = rv._compress(rv._mul(r, rv._G))
-    k = int.from_bytes(hashlib.sha512(R + A + msg).digest(), 'little') % rv._Q
-    return R + int.to_bytes((r + k * a) % rv._Q, 32, 'little')
+def fxb(name):
+    return open(os.path.join(FIX, name), 'rb').read()
+
+
+def test_the_verifier_binary_is_present():
+    assert shutil.which('minisign'), 'minisign is required (installed in tools/test-env; brew install minisign on a dev Mac)'
+
+
+def _supports_ed():
+    return '-E' in subprocess.run(['minisign', '-h'], capture_output=True, text=True).stdout + subprocess.run(['minisign', '-h'], capture_output=True, text=True).stderr
 
 
 class Key:
-    def __init__(self, seed):
-        self.secret = hashlib.sha256(b'test-key-' + seed).digest()
-        self.pub = ed_public(self.secret)
-        self.kid = hashlib.sha256(self.pub).digest()[:8]
+    """A throwaway key made and used by the real minisign tool (tests only)."""
+    def __init__(self, tmp, name):
+        self.sec, self.pubf = str(tmp / (name + '.sec')), str(tmp / (name + '.pub'))
+        subprocess.run(['minisign', '-G'] + (['-E'] if _supports_ed() else []) + ['-W', '-p', self.pubf, '-s', self.sec], check=True, capture_output=True)
+        self.pub_text = open(self.pubf).read()
+        self.kid, self.pub = rv.parse_public_key(self.pub_text)
+        self.tmp = tmp
 
-    def pub_file(self):
-        return 'untrusted comment: test key\n' + base64.b64encode(b'Ed' + self.kid + self.pub).decode()
-
-    def sign(self, msg, trusted='timestamp:1 file:release'):
-        sig = ed_sign(self.secret, hashlib.blake2b(msg, digest_size=64).digest())
-        glob = ed_sign(self.secret, sig + trusted.encode())
-        return ('untrusted comment: signature\n' + base64.b64encode(b'ED' + self.kid + sig).decode() + '\ntrusted comment: ' + trusted + '\n'
-                + base64.b64encode(glob).decode())
-
-
-K1, K2, K3 = Key(b'1'), Key(b'2'), Key(b'3')
-PIN = {K1.kid: K1.pub}
+    def sign(self, msg, trusted='timestamp:1 file:release', legacy=False):
+        m = self.tmp / ('m-' + hashlib.sha256(msg).hexdigest()[:12])
+        m.write_bytes(msg)
+        sig = str(m) + '.minisig'
+        cmd = ['minisign', '-S'] + (['-l'] if legacy else []) + ['-s', self.sec, '-x', sig, '-c', 'signature', '-t', trusted, '-m', str(m)]
+        subprocess.run(cmd, check=True, capture_output=True)
+        return open(sig).read()
 
 
-def manifest(version='1.2.0', epoch=5, min_epoch=5, sha='a' * 64, size=3):
-    return json.dumps({'type': 'jarvis-release', 'version': version, 'epoch': epoch, 'min_epoch': min_epoch,
-                       'artifacts': [{'name': 'jarvis.tar.gz', 'sha256': sha, 'size': size}], 'failsafe_evidence': []}).encode()
+@pytest.fixture(scope='module')
+def keys(tmp_path_factory):
+    t = tmp_path_factory.mktemp('keys')
+    return Key(t, 'k1'), Key(t, 'k2'), Key(t, 'k3')
 
 
-# ------------------------------------------------------------------ Ed25519 itself
-def test_rfc8032_vectors_verify_and_tampering_fails():
-    v = [('9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60', 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', '',
-          'e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b'),
-         ('4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb', '3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c', '72',
-          '92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00')]
-    for sec, pub, msg, sig in v:
-        assert ed_public(bytes.fromhex(sec)).hex() == pub
-        assert rv.ed25519_verify(bytes.fromhex(pub), bytes.fromhex(msg), bytes.fromhex(sig))
-        assert ed_sign(bytes.fromhex(sec), bytes.fromhex(msg)).hex() == sig
-        assert not rv.ed25519_verify(bytes.fromhex(pub), bytes.fromhex(msg) + b'x', bytes.fromhex(sig))
-        bad = bytearray(bytes.fromhex(sig)); bad[0] ^= 1
-        assert not rv.ed25519_verify(bytes.fromhex(pub), bytes.fromhex(msg), bytes(bad))
+@pytest.fixture
+def K1(keys): return keys[0]
 
 
-def test_malleable_and_malformed_inputs_are_rejected_without_raising():
-    sig = ed_sign(K1.secret, b'm')
-    s = int.from_bytes(sig[32:], 'little') + rv._Q                    # S + L: same point, non-canonical scalar
-    assert not rv.ed25519_verify(K1.pub, b'm', sig[:32] + int.to_bytes(s, 32, 'little'))
-    assert not rv.ed25519_verify(b'\x01' + b'\x00' * 31, b'm', sig)       # small-order public key (the identity)
-    assert not rv.ed25519_verify(b'\xff' * 32, b'm', sig)                 # not a curve point
-    assert not rv.ed25519_verify(K1.pub, b'm', sig[:63]) and not rv.ed25519_verify(K1.pub[:31], b'm', sig)
+@pytest.fixture
+def K2(keys): return keys[1]
 
 
-# ------------------------------------------------------------------ minisign + manifest
-def test_valid_signature_and_public_key_file_round_trip():
-    kid, pub = rv.parse_public_key(K1.pub_file())
-    assert (kid, pub) == (K1.kid, K1.pub)
-    m = manifest()
-    assert rv.verify_manifest(m, K1.sign(m), PIN)['version'] == '1.2.0'
-    assert rv.verify_minisign(m, K1.sign(m, 'hello'), PIN) == 'hello'
+@pytest.fixture
+def K3(keys): return keys[2]
 
 
-def test_tampered_manifest_wrong_key_missing_and_malformed_signature_are_refused():
-    m = manifest(); sig = K1.sign(m)
+@pytest.fixture
+def PIN(K1): return {K1.kid: K1.pub}
+
+
+def doc(**kw):
+    d = {'type': 'jarvis-release', 'version': '1.2.0', 'epoch': 5, 'min_epoch': 5, 'min_os_version': '12.0.0', 'min_provisioning_version': '1.0.0',
+         'artifacts': [{'name': 'jarvis.tar.gz', 'sha256': 'a' * 64, 'size': 3}], 'failsafe_evidence': []}
+    d.update(kw)
+    return {k: v for k, v in d.items() if v is not None}
+
+
+def raw(**kw):
+    return json.dumps(doc(**kw)).encode()
+
+
+def vm(K1, PIN, **kw):
+    m = raw(**kw)
+    return rv.verify_manifest(m, K1.sign(m), PIN)
+
+
+# ------------------------------------------------------------------ externally generated known-answer fixtures
+def test_known_answer_fixture_signed_by_the_real_tool_verifies_and_every_negative_fails():
+    kidA, pubA = rv.parse_public_key(fx('keyA.pub')); kidB, pubB = rv.parse_public_key(fx('keyB.pub'))
+    msg, sig = fxb('known.msg'), fx('known.msg.minisig')
+    assert rv.verify_minisign(msg, sig, {kidA: pubA}) == 'timestamp:1 file:known.msg'
+    with pytest.raises(VerifyError, match='bad signature'):
+        rv.verify_minisign(msg + b'x', sig, {kidA: pubA})                               # tampered message
+    with pytest.raises(VerifyError, match='not pinned'):
+        rv.verify_minisign(msg, sig, {kidB: pubB})                                      # wrong key pinned
+    with pytest.raises(VerifyError, match='bad signature'):
+        rv.verify_minisign(msg, sig, {kidA: pubB})                                      # the right id bound to the wrong public key
+    with pytest.raises(VerifyError, match='bad signature'):
+        rv.verify_minisign(msg, sig.replace('trusted comment: timestamp:1', 'trusted comment: timestamp:2'), {kidA: pubA})
+    with pytest.raises(VerifyError, match='unsupported signature algorithm'):
+        rv.verify_minisign(msg, fx('legacy.minisig'), {kidA: pubA})                     # legacy Ed format: refused by policy
+    with pytest.raises(VerifyError, match='revoked'):
+        rv.verify_minisign(msg, sig, {kidA: pubA}, revoked=[kidA])
+
+
+def test_malformed_and_noncanonical_signature_files_are_refused():
+    kidA, pubA = rv.parse_public_key(fx('keyA.pub')); pin = {kidA: pubA}
+    msg, sig = fxb('known.msg'), fx('known.msg.minisig')
+    lines = sig.splitlines()
+    sig_raw = bytearray(base64.b64decode(lines[1]))
+    cases = {
+        'empty': '', 'garbage': 'garbage', 'three lines': '\n'.join(lines[:3]), 'extra line': sig + '\nextra',
+        'bad base64': '\n'.join([lines[0], '!!!notbase64!!!', lines[2], lines[3]]),
+        'short signature': '\n'.join([lines[0], base64.b64encode(bytes(sig_raw[:-1])).decode(), lines[2], lines[3]]),
+        'short global signature': '\n'.join([lines[0], lines[1], lines[2], base64.b64encode(b'x' * 63).decode()]),
+        'no trusted label': '\n'.join([lines[0], lines[1], 'comment: x', lines[3]]),
+    }
+    for label, text in cases.items():
+        with pytest.raises(VerifyError):
+            rv.verify_minisign(msg, text, pin)
+    flip = bytearray(sig_raw); flip[-1] ^= 0x80                                          # noncanonical / corrupted S scalar
+    with pytest.raises(VerifyError, match='bad signature'):
+        rv.verify_minisign(msg, '\n'.join([lines[0], base64.b64encode(bytes(flip)).decode(), lines[2], lines[3]]), pin)
+    gflip = bytearray(base64.b64decode(lines[3])); gflip[0] ^= 1
+    with pytest.raises(VerifyError, match='bad signature'):
+        rv.verify_minisign(msg, '\n'.join([lines[0], lines[1], lines[2], base64.b64encode(bytes(gflip)).decode()]), pin)
+
+
+def test_pinned_key_sets_must_be_unambiguous(K1, K2):
+    for bad in ({}, {b'short': K1.pub}, {K1.kid: b'short'}, {K1.kid: K1.pub, K2.kid: K1.pub}, None):
+        with pytest.raises(VerifyError):
+            rv.verify_minisign(b'x', K1.sign(b'x'), bad)
+
+
+def test_missing_or_failing_verifier_fails_closed(K1, PIN, monkeypatch):
+    m = raw(); sig = K1.sign(m)
+    monkeypatch.setattr(rv.shutil, 'which', lambda n: None)
+    with pytest.raises(VerifyError, match='not installed'):
+        rv.verify_manifest(m, sig, PIN)
+    monkeypatch.undo()
+    real = subprocess.run
+
+    def boom(*a, **k):
+        raise OSError('x')
+    monkeypatch.setattr(rv.subprocess, 'run', boom)
+    with pytest.raises(VerifyError, match='failed to run'):
+        rv.verify_manifest(m, sig, PIN)
+    monkeypatch.setattr(rv.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 0 if False else 1, b'', b'secret path detail'))
+    with pytest.raises(VerifyError) as e:
+        rv.verify_manifest(m, sig, PIN)
+    assert 'secret path' not in str(e.value)
+    monkeypatch.setattr(rv.subprocess, 'run', real)
+
+
+def test_verifier_is_called_with_an_argument_list_no_shell_and_cleans_up(K1, PIN, monkeypatch):
+    seen = {}
+    real = subprocess.run
+
+    def spy(args, **kw):
+        seen['args'], seen['kw'] = args, kw
+        return real(args, **kw)
+    monkeypatch.setattr(rv.subprocess, 'run', spy)
+    m = raw(); rv.verify_manifest(m, K1.sign(m), PIN)
+    assert isinstance(seen['args'], list) and seen['kw'].get('shell') is not True and seen['args'][1] == '-V'
+    assert not os.path.exists(os.path.dirname(seen['args'][seen['args'].index('-m') + 1]))
+
+
+# ------------------------------------------------------------------ manifest signatures and schema
+def test_valid_manifest_gets_its_identity_from_the_verified_bytes(K1, PIN):
+    m = raw(); v = rv.verify_manifest(m, K1.sign(m), PIN)
+    assert v.version == '1.2.0' and v.sha256 == hashlib.sha256(m).hexdigest() and v.trusted_comment == 'timestamp:1 file:release'
+    with pytest.raises(VerifyError, match='can only come from'):
+        rv.VerifiedManifest(doc(), 'f' * 64, '')                                      # cannot be forged by hand
+
+
+def test_tampered_wrong_key_unsigned_and_legacy_signed_manifests_are_refused(K1, K2, PIN):
+    m = raw(); sig = K1.sign(m)
     with pytest.raises(VerifyError, match='bad signature'):
         rv.verify_manifest(m.replace(b'1.2.0', b'1.2.1'), sig, PIN)
     with pytest.raises(VerifyError, match='not pinned'):
-        rv.verify_manifest(m, K2.sign(m), PIN)                                 # wrong key
-    for bad in ('', 'garbage', sig.rsplit('\n', 1)[0]):                        # missing / malformed / no global signature
+        rv.verify_manifest(m, K2.sign(m), PIN)
+    for bad in ('', 'x', sig.strip().rsplit('\n', 1)[0]):
         with pytest.raises(VerifyError):
             rv.verify_manifest(m, bad, PIN)
-    forged = K2.sign(m).replace(base64.b64encode(K2.kid).decode()[:8], '')     # nothing here may verify
-    with pytest.raises(VerifyError):
-        rv.verify_manifest(m, forged, PIN)
+    with pytest.raises(VerifyError, match='unsupported signature algorithm'):
+        rv.verify_manifest(m, K1.sign(m, legacy=True), PIN)
+    with pytest.raises(VerifyError, match='revoked'):
+        rv.verify_manifest(m, sig, PIN, revoked=[K1.kid])
 
 
-def test_trusted_comment_is_covered_by_the_signature():
-    m = manifest(); sig = K1.sign(m, 'file:release')
-    with pytest.raises(VerifyError, match='trusted-comment'):
-        rv.verify_minisign(m, sig.replace('trusted comment: file:release', 'trusted comment: file:other'), PIN)
+@pytest.mark.parametrize('mutate,needle', [
+    (lambda d: d.update(version='1.2'), 'version'), (lambda d: d.update(version='1.2.3\n'), 'version'), (lambda d: d.update(version=' 1.2.3'), 'version'),
+    (lambda d: d.update(epoch=-1), 'epoch'), (lambda d: d.update(epoch=True), 'epoch'), (lambda d: d.update(epoch=1.5), 'epoch'),
+    (lambda d: d.update(min_epoch=9), 'min_epoch'),
+    (lambda d: d.pop('min_os_version'), 'min_os_version'), (lambda d: d.pop('min_provisioning_version'), 'min_provisioning_version'),
+    (lambda d: d.update(min_os_version='12'), 'version'), (lambda d: d.update(min_provisioning_version='1.0.0\n'), 'version'),
+    (lambda d: d.update(artifacts=[]), 'artifacts'), (lambda d: d.update(type='other'), 'type'),
+    (lambda d: d.pop('failsafe_evidence'), 'failsafe'), (lambda d: d.update(failsafe_evidence='x'), 'failsafe'),
+    (lambda d: d['artifacts'][0].update(sha256='A' * 64), 'hash'), (lambda d: d['artifacts'][0].update(sha256='a' * 64 + '\n'), 'hash'),
+    (lambda d: d['artifacts'][0].update(sha256='a' * 63), 'hash'), (lambda d: d['artifacts'][0].update(size=-1), 'size'),
+    (lambda d: d['artifacts'][0].update(extra=1), 'entry'),
+    (lambda d: d['artifacts'][0].update(name='x\n'), 'name'),
+    (lambda d: d['artifacts'].append(dict(d['artifacts'][0], name='JARVIS.TAR.GZ')), 'duplicate'),
+] + [(lambda d, n=n: d['artifacts'][0].update(name=n), 'name') for n in ('.', '..', '.hidden', '../x', 'a/b', 'a\\b', '', ' ', 'a b', '-', 'x' * 200, 'ünï', 'a\x00b')])
+def test_a_correctly_signed_but_invalid_manifest_is_refused(K1, PIN, mutate, needle):
+    d = doc(); mutate(d); m = json.dumps(d).encode()
+    with pytest.raises(VerifyError, match=needle):
+        rv.verify_manifest(m, K1.sign(m), PIN)
 
 
-def test_signature_made_with_the_legacy_unhashed_algorithm_is_refused():
-    m = manifest(); lines = K1.sign(m).splitlines()
-    raw = bytearray(base64.b64decode(lines[1])); raw[0:2] = b'Ed'
-    lines[1] = base64.b64encode(bytes(raw)).decode()
-    with pytest.raises(VerifyError, match='unsupported'):
-        rv.verify_minisign(m, '\n'.join(lines), PIN)
-
-
-@pytest.mark.parametrize('mutate', [
-    lambda d: d.update(version='1.2'), lambda d: d.update(epoch=-1), lambda d: d.update(epoch=True), lambda d: d.update(min_epoch=9),
-    lambda d: d.update(artifacts=[]), lambda d: d.update(type='other'),
-    lambda d: d['artifacts'][0].update(sha256='XYZ'), lambda d: d['artifacts'][0].update(name='../x'), lambda d: d['artifacts'].append(dict(d['artifacts'][0]))])
-def test_a_correctly_signed_but_invalid_manifest_is_refused(mutate):
-    d = json.loads(manifest()); mutate(d); raw = json.dumps(d).encode()
-    with pytest.raises(VerifyError):
-        rv.verify_manifest(raw, K1.sign(raw), PIN)
-
-
-def test_duplicate_keys_in_a_signed_document_are_refused():
-    raw = b'{"type":"jarvis-release","type":"jarvis-release","version":"1.0.0"}'
+def test_duplicate_keys_in_a_signed_document_are_refused(K1, PIN):
+    m = b'{"type":"jarvis-release","type":"jarvis-release","version":"1.0.0"}'
     with pytest.raises(VerifyError, match='duplicate'):
-        rv.verify_manifest(raw, K1.sign(raw), PIN)
+        rv.verify_manifest(m, K1.sign(m), PIN)
 
 
-def test_artifact_must_match_size_and_hash(tmp_path):
+def test_artifact_must_match_the_signed_entry(tmp_path):
     f = tmp_path / 'a'; f.write_bytes(b'abc')
-    entry = {'sha256': hashlib.sha256(b'abc').hexdigest(), 'size': 3}
+    entry = {'name': 'a', 'sha256': hashlib.sha256(b'abc').hexdigest(), 'size': 3}
     rv.verify_artifact_file(str(f), entry)
     f.write_bytes(b'abd')
     with pytest.raises(VerifyError):
@@ -142,123 +230,189 @@ def test_artifact_must_match_size_and_hash(tmp_path):
         rv.verify_artifact_file(str(f), entry)
     with pytest.raises(VerifyError, match='unreadable'):
         rv.verify_artifact_file(str(tmp_path / 'missing'), entry)
+    for bad in (dict(entry, sha256='zz'), dict(entry, name='../x'), dict(entry, size=-1)):
+        with pytest.raises(VerifyError):
+            rv.verify_artifact_file(str(f), bad)
 
 
-# ------------------------------------------------------------------ install policy
-def mf(**kw):
-    m = manifest(**kw); return rv.verify_manifest(m, K1.sign(m), PIN), hashlib.sha256(m).hexdigest()
+# ------------------------------------------------------------------ install policy bound to verified identities
+def inst(v, **kw):
+    kw.setdefault('device_id', 'dev-1'); kw.setdefault('device_min_epoch', 5); kw.setdefault('installed_version', '1.2.0')
+    return rv.check_install(v, **kw)
 
 
-def test_upgrade_allowed_and_min_epoch_only_ever_rises():
-    m, _ = mf(version='1.3.0', epoch=6, min_epoch=6)
-    d = rv.check_install(m, device_min_epoch=5, installed_version='1.2.0')
-    assert d.new_min_epoch == 6 and d.incident is None
-    m2, _ = mf(version='1.3.1', epoch=6, min_epoch=3)
-    assert rv.check_install(m2, device_min_epoch=5, installed_version='1.3.0').new_min_epoch == 5   # never lowered
+def auth(K1, PIN, target, **kw):
+    d = {'type': 'jarvis-rollback-authorization', 'target_version': target.version, 'target_manifest_sha256': target.sha256, 'device': 'dev-1',
+         'expires': 1_800_000_000, 'reason': 'drill'}
+    d.update(kw); a = json.dumps(d).encode()
+    return rv.verify_rollback_authorization(a, K1.sign(a), PIN)
 
 
-def test_downgrade_below_min_epoch_is_refused():
-    m, _ = mf(version='1.0.0', epoch=2, min_epoch=2)
+def test_only_verified_objects_are_accepted_by_the_policy(K1, PIN):
+    v = vm(K1, PIN)
+    with pytest.raises(VerifyError):
+        inst(doc())                                                                   # a bare dict is never a release identity
+    with pytest.raises(VerifyError):
+        inst(v, authorization={'target_version': '1.2.0'})
+    with pytest.raises(VerifyError):
+        inst(v, device_id='')
+
+
+def test_upgrade_is_allowed_and_min_epoch_only_ever_rises(K1, PIN):
+    assert inst(vm(K1, PIN, version='1.3.0', epoch=6, min_epoch=6)).new_min_epoch == 6
+    assert inst(vm(K1, PIN, version='1.3.1', epoch=6, min_epoch=3), installed_version='1.3.0').new_min_epoch == 5
+
+
+def test_downgrade_or_epoch_below_min_epoch_is_refused_without_an_authorization(K1, PIN):
     with pytest.raises(VerifyError, match='min_epoch'):
-        rv.check_install(m, device_min_epoch=5, installed_version='1.2.0')
-    m, _ = mf(version='1.3.0', epoch=4, min_epoch=4)                           # an upgrade can still be below the epoch
+        inst(vm(K1, PIN, version='1.0.0', epoch=2, min_epoch=2))
     with pytest.raises(VerifyError, match='min_epoch'):
-        rv.check_install(m, device_min_epoch=5, installed_version='1.2.0')
-
-
-def test_downgrade_without_authorization_is_refused_even_at_a_valid_epoch():
-    m, _ = mf(version='1.1.0', epoch=5, min_epoch=5)
+        inst(vm(K1, PIN, version='1.3.0', epoch=4, min_epoch=4))                     # an upgrade below the epoch
     with pytest.raises(VerifyError, match='downgrade refused'):
-        rv.check_install(m, device_min_epoch=5, installed_version='1.2.0')
+        inst(vm(K1, PIN, version='1.1.0'))
 
 
-def test_health_rollback_to_the_previous_verified_release_only():
-    m, _ = mf(version='1.1.0', epoch=5, min_epoch=5)
-    d = rv.check_install(m, device_min_epoch=5, installed_version='1.2.0', previous_verified=('1.1.0', 5), health_rollback=True)
-    assert d.new_min_epoch == 5 and d.incident is None
-    with pytest.raises(VerifyError):                                            # not flagged as a health rollback
-        rv.check_install(m, device_min_epoch=5, installed_version='1.2.0', previous_verified=('1.1.0', 5))
-    with pytest.raises(VerifyError):                                            # not the previous release
-        rv.check_install(m, device_min_epoch=5, installed_version='1.2.0', previous_verified=('1.0.0', 5), health_rollback=True)
-    low, _ = mf(version='1.1.0', epoch=4, min_epoch=4)                          # previous release is now below min_epoch
+def test_health_rollback_only_to_the_exact_previous_verified_release(K1, PIN):
+    prev_v = vm(K1, PIN, version='1.1.0'); prev = rv.PreviousRelease.from_verified(prev_v)
+    d = inst(prev_v, previous=prev, health_rollback=True)
+    assert d.new_min_epoch == 5 and d.incident is None                                # never lowers (or raises) the epoch
+    # same version and epoch, different content: refused
+    other = vm(K1, PIN, version='1.1.0', failsafe_evidence=['x'])
+    with pytest.raises(VerifyError, match='exact previous'):
+        inst(other, previous=prev, health_rollback=True)
+    # a HIGHER version flagged as a health rollback is refused too (rule applies to every automatic rollback)
+    with pytest.raises(VerifyError, match='exact previous'):
+        inst(vm(K1, PIN, version='1.9.0'), previous=prev, health_rollback=True)
+    with pytest.raises(VerifyError, match='exact previous'):
+        inst(prev_v, previous=None, health_rollback=True)
+    with pytest.raises(VerifyError, match='exact previous'):
+        inst(prev_v, previous=rv.PreviousRelease('1.1.0', 5, 'f' * 64), health_rollback=True)
+    low = vm(K1, PIN, version='1.1.0', epoch=4, min_epoch=4)
     with pytest.raises(VerifyError, match='min_epoch'):
-        rv.check_install(low, device_min_epoch=5, installed_version='1.2.0', previous_verified=('1.1.0', 4), health_rollback=True)
-    hi, _ = mf(version='1.1.0', epoch=5, min_epoch=5)
-    assert rv.check_install(hi, device_min_epoch=5, installed_version='1.2.0', previous_verified=('1.1.0', 5), health_rollback=True).new_min_epoch == 5
+        inst(low, previous=rv.PreviousRelease.from_verified(low), health_rollback=True)
+    with pytest.raises(VerifyError):
+        inst(other, previous=prev, health_rollback=True, authorization=auth(K1, PIN, other), now=1_700_000_100)   # an authorization does not widen a health rollback
 
 
-def auth(**kw):
-    d = {'type': 'jarvis-rollback-authorization', 'target_version': '1.0.0', 'target_sha256': '', 'device': 'dev-1', 'expires': 2000, 'reason': 'drill'}
-    d.update(kw); raw = json.dumps(d).encode(); return raw, K1.sign(raw)
+def test_signed_authorization_for_the_exact_digest_allows_an_older_release_as_an_incident(K1, PIN):
+    target = vm(K1, PIN, version='1.0.0', epoch=2, min_epoch=2)
+    d = inst(target, authorization=auth(K1, PIN, target), now=1_700_000_100)
+    assert d.incident and 'drill' in d.incident and d.new_min_epoch == 5
 
 
-def test_signed_rollback_authorization_allows_an_older_release_as_an_incident():
-    m, h = mf(version='1.0.0', epoch=2, min_epoch=2)
-    raw, sig = auth(target_sha256=h)
-    a = rv.verify_rollback_authorization(raw, sig, PIN)
-    d = rv.check_install(m, device_min_epoch=5, installed_version='1.2.0', authorization=a, device_id='dev-1', manifest_sha256=h, now=1000)
-    assert d.incident and 'drill' in d.incident and d.new_min_epoch == 5        # allowed, logged, epoch not lowered
-
-
-def test_authorization_expired_wrong_device_wrong_release_or_unsigned_is_refused():
-    m, h = mf(version='1.0.0', epoch=2, min_epoch=2)
-    def go(**kw):
-        raw, sig = auth(target_sha256=h, **kw)
-        return rv.check_install(m, device_min_epoch=5, installed_version='1.2.0', authorization=rv.verify_rollback_authorization(raw, sig, PIN),
-                                device_id='dev-1', manifest_sha256=h, now=1000)
-    assert go().incident
-    with pytest.raises(VerifyError, match='expired'):
-        go(expires=1000)
-    with pytest.raises(VerifyError, match='different device'):
-        go(device='dev-2')
+def test_authorization_is_refused_when_mismatched_expired_wrong_device_or_the_clock_is_bad(K1, K2, PIN):
+    target = vm(K1, PIN, version='1.0.0', epoch=2, min_epoch=2)
+    ok = auth(K1, PIN, target)
+    other_content = vm(K1, PIN, version='1.0.0', epoch=2, min_epoch=2, failsafe_evidence=['x'])     # same version and epoch, other bytes
     with pytest.raises(VerifyError, match='different release'):
-        go(target_version='0.9.0')
-    raw, _ = auth(target_sha256=h)
-    with pytest.raises(VerifyError):
-        rv.verify_rollback_authorization(raw, K2.sign(raw), PIN)               # signed by an unpinned key
-    with pytest.raises(VerifyError):
-        r2, s2 = auth(reason=''); rv.verify_rollback_authorization(r2, s2, PIN)   # a signed authorization still needs a reason
-    with pytest.raises(VerifyError):                                            # a manifest is not an authorization
-        m_raw = manifest(); rv.verify_rollback_authorization(m_raw, K1.sign(m_raw), PIN)
+        inst(other_content, authorization=ok, now=1_700_000_100)
+    with pytest.raises(VerifyError, match='different release'):
+        inst(target, authorization=auth(K1, PIN, target, target_version='0.9.0'), now=1_700_000_100)
+    with pytest.raises(VerifyError, match='different release'):
+        inst(target, authorization=auth(K1, PIN, target, target_manifest_sha256='b' * 64), now=1_700_000_100)
+    with pytest.raises(VerifyError, match='different device'):
+        inst(target, authorization=auth(K1, PIN, target, device='dev-2'), now=1_700_000_100)
+    with pytest.raises(VerifyError, match='expired'):
+        inst(target, authorization=auth(K1, PIN, target, expires=1_700_000_100), now=1_700_000_100)
+    for bad_clock in (None, float('nan'), float('inf'), -1, 0, 5, True, '1800000000', 1_600_000_000, 9_999_999_999):
+        with pytest.raises(VerifyError, match='valid clock'):
+            inst(target, authorization=ok, now=bad_clock)
 
 
-# ------------------------------------------------------------------ rotation and revocation
-def announce(signer, **kw):
-    d = {'type': 'jarvis-key-announcement'}; d.update(kw); raw = json.dumps(d).encode(); return raw, signer.sign(raw)
+def test_authorizations_must_be_signed_by_a_pinned_key_and_well_formed(K1, K2, PIN):
+    target = vm(K1, PIN, version='1.0.0', epoch=2, min_epoch=2)
+    base = {'type': 'jarvis-rollback-authorization', 'target_version': '1.0.0', 'target_manifest_sha256': target.sha256, 'device': 'dev-1', 'expires': 1_800_000_000, 'reason': 'r'}
+    a = json.dumps(base).encode()
+    with pytest.raises(VerifyError, match='not pinned'):
+        rv.verify_rollback_authorization(a, K2.sign(a), PIN)
+    for patch in ({'reason': ''}, {'device': ''}, {'expires': -1}, {'target_manifest_sha256': 'X'}, {'target_version': '1'}, {'type': 'jarvis-release'}):
+        d = dict(base, **patch); b = json.dumps(d).encode()
+        with pytest.raises(VerifyError):
+            rv.verify_rollback_authorization(b, K1.sign(b), PIN)
+    m = raw()
+    with pytest.raises(VerifyError):
+        rv.verify_rollback_authorization(m, K1.sign(m), PIN)                         # a manifest is not an authorization
 
 
-def test_key_rotation_new_key_accepted_after_an_announcement_signed_by_the_old_key():
-    m = manifest(); sig2 = K2.sign(m)
+# ------------------------------------------------------------------ key rotation
+def announce(signer, new=None, retire=None, proof_by=None):
+    d = {'type': 'jarvis-key-announcement'}
+    if new is not None:
+        d['add_public_key'] = new.pub_text
+    if retire is not None:
+        d['retire'] = [k.kid.hex() if hasattr(k, 'kid') else k for k in retire]
+    r = json.dumps(d).encode()
+    proof = (proof_by or new).sign(rv.PROOF_PREFIX + hashlib.sha256(r).hexdigest().encode()) if (proof_by or new) else None
+    return r, signer.sign(r), proof
+
+
+def test_rotation_adds_a_key_after_an_announcement_by_the_old_key_with_a_possession_proof(K1, K2, PIN):
+    m = raw(); sig2 = K2.sign(m)
     with pytest.raises(VerifyError):
-        rv.verify_manifest(m, sig2, PIN)                                         # before the announcement
-    raw, sig = announce(K1, add_public_key=K2.pub_file())
-    pin2, rev2 = rv.apply_key_announcement(raw, sig, PIN)
-    assert set(pin2) == {K1.kid, K2.kid} and PIN == {K1.kid: K1.pub}              # inputs untouched
-    assert rv.verify_manifest(m, sig2, pin2, rev2)['epoch'] == 5
-    raw, sig = announce(K1, retire=[K1.kid.hex()])                               # old key retired by the new set
-    pin3, rev3 = rv.apply_key_announcement(raw, sig, pin2, rev2)
-    assert K1.kid not in pin3 and K1.kid in rev3
+        rv.verify_manifest(m, sig2, PIN)
+    r, s, p = announce(K1, new=K2)
+    pin2, rev2 = rv.apply_key_announcement(r, s, p, PIN)
+    assert set(pin2) == {K1.kid, K2.kid} and PIN == {K1.kid: K1.pub} and rev2 == frozenset()          # inputs untouched
+    assert rv.verify_manifest(m, sig2, pin2, rev2).epoch == 5
+    again = rv.apply_key_announcement(r, s, p, PIN)                                                   # replay/idempotence
+    assert again == (pin2, rev2)
+    r2, s2, p2 = announce(K2, retire=[K1])
+    pin3, rev3 = rv.apply_key_announcement(r2, s2, None, pin2, rev2)
+    assert set(pin3) == {K2.kid} and rev3 == frozenset({K1.kid})
     with pytest.raises(VerifyError):
-        rv.verify_manifest(m, K1.sign(m), pin3, rev3)                            # release signed by a retired/revoked key is refused
+        rv.verify_manifest(m, K1.sign(m), pin3, rev3)                                                 # retired key refused
+    with pytest.raises(VerifyError):
+        rv.apply_key_announcement(r, s, p, pin3, rev3)                                                # replaying the old add cannot revive K1's authority
     assert rv.verify_manifest(m, sig2, pin3, rev3)
 
 
-def test_announcement_by_an_unpinned_key_or_that_leaves_no_key_or_readds_a_revoked_key_is_refused():
-    raw, sig = announce(K3, add_public_key=K3.pub_file())
+def test_announcements_need_a_pinned_signer_a_valid_proof_and_a_clean_schema(K1, K2, K3, PIN):
+    r, s, p = announce(K3, new=K3)
     with pytest.raises(VerifyError, match='not pinned'):
-        rv.apply_key_announcement(raw, sig, PIN)
-    raw, sig = announce(K1, retire=[K1.kid.hex()])
-    with pytest.raises(VerifyError, match='no pinned key'):
-        rv.apply_key_announcement(raw, sig, PIN)
-    raw, sig = announce(K1, add_public_key=K2.pub_file())
+        rv.apply_key_announcement(r, s, p, PIN)                                                       # signed by an unpinned key
+    r, s, p = announce(K1, new=K2)
+    with pytest.raises(VerifyError, match='prove possession'):
+        rv.apply_key_announcement(r, s, None, PIN)
+    bad_proof = K3.sign(rv.PROOF_PREFIX + hashlib.sha256(r).hexdigest().encode())                    # proof by a different key
+    with pytest.raises(VerifyError):
+        rv.apply_key_announcement(r, s, bad_proof, PIN)
+    wrong_msg = K2.sign(b'something else')
+    with pytest.raises(VerifyError, match='bad signature'):
+        rv.apply_key_announcement(r, s, wrong_msg, PIN)
+    for body in ({}, {'foo': 1}, {'add_public_key': K2.pub_text, 'extra': 1}, {'add_public_key': 'untrusted comment: x\nnotbase64'}, {'add_public_key': 5},
+                 {'retire': []}, {'retire': 'x'}, {'retire': ['zz']}, {'retire': [K1.kid.hex(), K1.kid.hex()]}, {'retire': [K1.kid.hex().upper()]}, {'retire': [K2.kid.hex()]}):
+        raw_ = json.dumps(dict(type='jarvis-key-announcement', **body)).encode()
+        with pytest.raises(VerifyError):
+            rv.apply_key_announcement(raw_, K1.sign(raw_), None, PIN)
+
+
+def test_conflicting_identities_and_unusable_results_are_refused(K1, K2, K3, PIN):
+    kid2, pub2 = K2.kid, K2.pub
+    # same key id, different public key
+    fake = 'untrusted comment: x\n' + base64.b64encode(b'Ed' + K1.kid + pub2).decode() + '\n'
+    d = json.dumps({'type': 'jarvis-key-announcement', 'add_public_key': fake}).encode()
+    with pytest.raises(VerifyError, match='conflicting key identity'):
+        rv.apply_key_announcement(d, K1.sign(d), K2.sign(rv.PROOF_PREFIX + hashlib.sha256(d).hexdigest().encode()), PIN)
+    # same public key, different key id
+    fake2 = 'untrusted comment: x\n' + base64.b64encode(b'Ed' + kid2 + K1.pub).decode() + '\n'
+    d = json.dumps({'type': 'jarvis-key-announcement', 'add_public_key': fake2}).encode()
+    with pytest.raises(VerifyError, match='conflicting key identity'):
+        rv.apply_key_announcement(d, K1.sign(d), K1.sign(rv.PROOF_PREFIX + hashlib.sha256(d).hexdigest().encode()), PIN)
+    # retiring the only key
+    r, s, _ = announce(K1, retire=[K1])
+    with pytest.raises(VerifyError, match='no usable pinned key'):
+        rv.apply_key_announcement(r, s, None, PIN)
+    # re-adding a revoked key
+    r, s, p = announce(K1, new=K2)
     with pytest.raises(VerifyError, match='was revoked'):
-        rv.apply_key_announcement(raw, sig, PIN, frozenset({K2.kid}))
-    raw, sig = announce(K1, retire=['zz'])
-    with pytest.raises(VerifyError, match='invalid retired'):
-        rv.apply_key_announcement(raw, sig, PIN)
-
-
-def test_a_revoked_key_is_refused_even_if_still_pinned():
-    m = manifest()
-    with pytest.raises(VerifyError, match='revoked'):
-        rv.verify_manifest(m, K1.sign(m), PIN, revoked=[K1.kid])
+        rv.apply_key_announcement(r, s, p, PIN, frozenset({K2.kid}))
+    # retirement that leaves only a key that is already revoked
+    pin2 = {K1.kid: K1.pub, K2.kid: K2.pub}
+    r, s, _ = announce(K1, retire=[K1])
+    with pytest.raises(VerifyError, match='no usable pinned key'):
+        rv.apply_key_announcement(r, s, None, pin2, frozenset({K2.kid}))
+    # a possession proof is bound to the exact announcement: it cannot be reused for another
+    r1, s1, p1 = announce(K1, new=K2)
+    r2 = json.dumps({'type': 'jarvis-key-announcement', 'add_public_key': K2.pub_text, 'retire': []}).encode()
+    with pytest.raises(VerifyError):
+        rv.apply_key_announcement(r2, K1.sign(r2), p1, PIN)
