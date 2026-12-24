@@ -236,5 +236,41 @@ class TestPhysicalKeyMirror(BoardRig):
         self.assertFalse(arb.get_state().armed)                      # never re-arms by itself
 
 
+class TestMirrorCacheAfterClear(BoardRig):
+    """A cleared E-stop must not be re-latched from a stale cached 'still latched' read (deterministic clock)."""
+
+    def test_clear_is_not_relatched_by_the_cache_and_a_fresh_press_latches_again(self):
+        arb = self.arbiter()
+        clock = [1000.0]
+        arb.motor_hal._clock = lambda: clock[0]
+        arb.arm()
+        self.core.key_event(self.core.estop_key_id, True)
+        arb.check_safety()                                           # t=1000: positive read cached, mirrored
+        self.assertTrue(arb.estop_latched)
+        self.core.release_estop_key()
+        clock[0] += 0.05                                             # still inside the cache age
+        self.assertEqual(arb.clear_estop()['status'], 'estop_cleared')
+        clock[0] += 0.05                                             # poll again WITHIN the old cache window
+        arb.check_safety()
+        self.assertFalse(arb.estop_latched, 'a stale positive read re-latched a cleared E-stop')
+        self.assertFalse(self.core.estop)                            # and the board was not re-latched either
+        self.assertEqual(arb.get_state().to_dict()['control_state'], 'DISARMED')
+        self.core.key_event(self.core.estop_key_id, True)            # a NEW physical press
+        clock[0] += 0.30                                             # past the cache age: fresh read
+        arb.check_safety()
+        self.assertTrue(arb.estop_latched and self.core.estop)
+
+    def test_unreachable_board_keeps_the_last_known_state_and_motion_stays_refused(self):
+        arb = self.arbiter()
+        arb.arm()
+        self.core.key_event(self.core.estop_key_id, True)
+        arb.check_safety()
+        self.assertTrue(arb.estop_latched)
+        self.server.stop()                                           # board gone: link errors during the poll
+        arb.check_safety()
+        self.assertTrue(arb.estop_latched)                           # never silently drops the latch
+        self.assertEqual(arb.apply_drive(0.2, 0.0)['status'], 'blocked')
+
+
 if __name__ == '__main__':
     unittest.main()

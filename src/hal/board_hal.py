@@ -69,6 +69,7 @@ class BoardMotorHAL(BaseMotorHAL):
         self._last_sent = 0.0
         self._estop_polled_at = 0.0
         self._board_estop = False
+        self._clock = time.monotonic             # injectable for deterministic tests
 
     def backend_name(self) -> str:
         return self.client.backend or 'board'
@@ -141,7 +142,7 @@ class BoardMotorHAL(BaseMotorHAL):
 
     def board_estop_latched(self, max_age_s: float = 0.25) -> bool:
         """True when the BOARD holds an E-stop (e.g. the physical key), whatever the API believes. Rate-limited."""
-        now = time.monotonic()
+        now = self._clock()
         if now - self._estop_polled_at < max_age_s:
             return self._board_estop
         self._estop_polled_at = now
@@ -161,9 +162,11 @@ class BoardMotorHAL(BaseMotorHAL):
     def clear_estop(self) -> None:
         try:
             self.client.clear_estop()
+            self._board_estop, self._estop_polled_at = False, 0.0   # a cleared latch must never be re-read from a stale cache
         except BoardRejected as exc:
             if exc.code != 'E_STATE':          # the board holds no E-stop latch: nothing to clear there
                 raise MotorSafetyError(str(exc)) from exc
+            self._board_estop, self._estop_polled_at = False, 0.0
         except BoardLinkError as exc:
             raise MotorSafetyError(str(exc)) from exc
 

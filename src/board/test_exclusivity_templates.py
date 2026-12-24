@@ -49,3 +49,38 @@ def test_templates_are_not_shipped():
     for rel in ('.github/workflows/release.yml', 'system/install-services.sh', 'src/updater/install.py'):
         with open(os.path.join(ROOT, rel), encoding='utf-8') as fh:
             assert 'system/board' not in fh.read(), rel
+
+
+def _kv(text):
+    out = {}
+    for line in text.splitlines():
+        if '=' in line and not line.lstrip().startswith('#'):
+            k, v = line.split('=', 1)
+            out.setdefault(k.strip(), []).append(v.strip())
+    return out
+
+
+def test_ipc_templates_are_mutually_consistent():
+    users, board, api = read('jarvis-board.sysusers'), _kv(read('jarvis-board.service.in')), _kv(read('jarvis-api.service.d-board.conf'))
+    unit = read('jarvis-board.service.in')
+    ipc = 'jarvis-board-ipc'
+    # the socket group is the group the API belongs to, and is the board service's primary group
+    assert board['Group'] == [ipc] and board['User'] == ['jarvis-board']
+    assert re.search(rf'^m jarvis-api {ipc}$', users, re.M) and ipc in api['SupplementaryGroups']
+    # the API can traverse the runtime dir (group r-x) and connect (socket 0660); others get nothing
+    assert board['RuntimeDirectoryMode'] == ['0750'] and '--socket-mode 0660' in unit
+    # the daemon admits exactly the API user, by kernel credentials
+    assert '--allow-user %s' % api['User'][0] in unit
+    # same socket path on both sides, under the runtime directory
+    sock = re.search(r'--socket (\S+)', unit).group(1)
+    assert sock == '/run/jarvis-board/control.sock' and f'BOARD_SOCKET={sock}' in api['Environment']
+    assert sock.startswith('/run/' + board['RuntimeDirectory'][0] + '/')
+    # grant key: each side reads its own owner-only copy, inside its own 0700 state directory
+    bkey = re.search(r'--grant-key-file (\S+)', unit).group(1)
+    akey = [v.split('=', 1)[1] for v in api['Environment'] if v.startswith('BOARD_GRANT_KEY_FILE=')][0]
+    assert bkey.startswith('/var/lib/jarvis-board/') and board['StateDirectoryMode'] == ['0700']
+    assert akey.startswith('/var/lib/jarvis-api/') and api['StateDirectory'] == ['jarvis-api'] and api['StateDirectoryMode'] == ['0700']
+    assert bkey != akey
+    # start order, and the device stays owner-only (the shared group never grants device access)
+    assert 'After=jarvis-board.service' in read('jarvis-api.service.d-board.conf')
+    assert 'GROUP="jarvis-board"' in read('99-jarvis-board.rules.in') and 'MODE="0600"' in read('99-jarvis-board.rules.in')

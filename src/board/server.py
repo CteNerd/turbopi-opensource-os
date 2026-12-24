@@ -131,7 +131,10 @@ class BoardServer:
         self.allowed_uids = {os.geteuid()} if allowed_uids is None else set(allowed_uids)   # E4.4: who may connect
         self.socket_mode = socket_mode
         self.rejected_peers = 0
-        self._instance = exclusivity.InstanceLock(socket_path)
+        self._instance = exclusivity.InstanceLock(socket_path + '.lock')
+        # ADR-0004: ownership is bound to the STATE as well as the endpoint, so a second daemon on a different socket
+        # path but the same state directory is refused before it reads or writes that state.
+        self._state_lock = exclusivity.InstanceLock(os.path.join(core.state_dir, '.jarvis-board.lock')) if core.state_dir else None
         self.paused = threading.Event()          # test hook: hold the worker so the queue can fill
         self.queue = ControlQueue(queue_size, gate=self.paused)
         self.loop_period_s = loop_period_ms / 1000.0
@@ -150,12 +153,14 @@ class BoardServer:
         instance's socket is never unlinked, only a stale one after the instance lock is held."""
         self.claim()
         try:
-            if os.path.lexists(self.path):
-                os.unlink(self.path)
+            exclusivity.remove_stale_socket(self.path)
             self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             exclusivity.bind_unix_socket(self._listener, self.path, self.socket_mode)
         except BaseException:
-            self._instance.release()
+            if self._listener is not None:
+                self._listener.close()
+                self._listener = None
+            self._release_locks()
             raise
         self._listener.listen(8)
         self._listener.settimeout(0.1)
@@ -170,6 +175,17 @@ class BoardServer:
         if self._instance._fd is None:
             exclusivity.check_socket_dir(self.path)
             self._instance.acquire()
+            if self._state_lock is not None:
+                try:
+                    self._state_lock.acquire()
+                except BaseException:
+                    self._instance.release()
+                    raise
+
+    def _release_locks(self) -> None:
+        self._instance.release()
+        if self._state_lock is not None:
+            self._state_lock.release()
 
     def _spawn(self, target, *args) -> threading.Thread:
         thread = threading.Thread(target=target, args=args, daemon=True)
@@ -191,9 +207,9 @@ class BoardServer:
             self._listener.close()
         for thread in self._threads:
             thread.join(timeout=2)
-        if os.path.exists(self.path) and self._instance._fd is not None:
-            os.unlink(self.path)                  # only the lock holder ever removes the socket
-        self._instance.release()
+        if self._listener is not None and self._instance._fd is not None and os.path.lexists(self.path):
+            os.unlink(self.path)                  # only the lock holder that bound it ever removes the socket
+        self._release_locks()
 
     # ------------------------------------------------------------------ loops
     def _accept_loop(self) -> None:
