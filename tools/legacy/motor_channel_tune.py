@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Interactive wheel tuning utility for TurboPi vendor motor backend.
+"""QUARANTINED (issue #100). Interactive wheel tuning utility for TurboPi vendor motor backend.
+
+Bypasses the safety arbiter, compiled ceilings, battery gate and board grants, and --write-config edits the live
+config with its own regex instead of the strict parser. Always refuses (see tools/legacy/README.md).
 
 This tool probes each motor channel to find approximate breakaway duty and
 suggests per-channel scale multipliers for HAL_MOTOR_CHANNEL_SCALE_1..4.
@@ -8,6 +11,14 @@ Safety:
 - Keep wheels lifted off the ground.
 - The script requires --confirm-lifted to run.
 """
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _quarantine  # noqa: E402
+
+_quarantine.refuse(os.path.basename(__file__))   # unconditional: before any vendor import, device or config access
 
 import argparse
 import importlib
