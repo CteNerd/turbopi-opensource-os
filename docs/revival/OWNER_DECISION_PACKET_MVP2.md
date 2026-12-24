@@ -1,7 +1,7 @@
 # Owner decision packet: #105, #106, #108 and the physical validation sequence (MVP 2)
 
 - Prepared 2026-12-24 for the owner. **Nothing here authorizes any physical activity or changes a guardrail.** Hardware level stays L0 and software work stays L1 until the owner records decisions in `DECISIONS_PENDING.md` (P32, P34) and changes the guardrails directly.
-- **Dependencies:** the camera runbook (`MVP2_LIVE_CAMERA_WITH_SIM_DRIVE.md`) is introduced by #126; #127 (#100) and #128 (E4.4/E4.9 sim parts) are separate PRs. This packet should merge after #126-#128 or be read with their open state in mind (the table in section 1 states each state). If any of them changes in review, this packet is re-checked.
+- **Dependencies (reconciled 2026-12-24, main at ab2cb1a):** #126 (camera runbook, browser harness), #127 (#100), #128 (E4.4/E4.9 sim parts) and this packet (#129) are all merged. Nothing here is pending review.
 - Recommendations are engineering advice. Each decision is independent; #108 is a prerequisite for ever running a powered session, #106 for any powered telemetry, #105 for any motion.
 
 ## 1. Where the software stands (L1 simulation, all merged unless noted)
@@ -11,9 +11,9 @@
 | Arbiter to board, fail-closed motion path (E4.3) | Merged (#121) |
 | Operator auth, roles, TLS, WS tickets (E5.2-E5.4) | Merged (#122); rest of E5 (pairing UX P14, release signing) open |
 | Unified teleop UI (touch drive, strafe, pan/tilt, E-stop, telemetry), real camera relay with live/simulated labelling | Merged (#124, #125) |
-| Real-browser touch validation (found and fixed 3 defects) and the real-camera runbook | Open (#126), remediated after independent review |
-| E4.4 exclusivity (sim part), E4.9 physical key through board (sim part) | Open (#128) |
-| #100 legacy actuation scripts quarantined | Open (#127) |
+| Real-browser touch validation (found and fixed 3 defects) and the real-camera runbook | Merged (#126) |
+| E4.4 exclusivity (sim part), E4.9 physical key through board (sim part) | Merged (#128), incl. the lock-ordering fix |
+| #100 legacy actuation scripts quarantined (always refuse, reference only) | Merged (#127); the arbiter-mediated BENCH calibration flow remains |
 Not done and not doable at L1: floor-load stopping evidence, real polarity/mapping, battery thresholds, the physical key/GPIO mapping, OS-level device checks, iPad/iOS Safari check (iPhone accepted for MVP 1).
 
 ## 2. Decisions
