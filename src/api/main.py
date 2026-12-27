@@ -560,7 +560,8 @@ def _battery_health() -> Dict[str, object]:
 def build_diagnostics_bundle() -> bytes:
     """Create gzipped tar diagnostics bundle with redacted logs/config."""
     health_snapshot = build_health_snapshot()
-    config_path = _cfg('DIAGNOSTICS_CONFIG_PATH')
+    # File mode: the authoritative source is JARVIS_CONFIG_FILE (#101); legacy mode keeps the old path.
+    config_path = os.environ.get('JARVIS_CONFIG_FILE') if config_file_mode() else _cfg('DIAGNOSTICS_CONFIG_PATH')
     config_raw = ''
     if os.path.exists(config_path):
         try:

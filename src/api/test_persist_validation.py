@@ -63,3 +63,44 @@ class TestPersistValidation(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestDiagnosticsConfigSource(unittest.TestCase):
+    """Diagnostics read the authoritative config source and redact secrets (#101)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        fresh = {"fingerprint": None, "config": None, "error": None, "startup": None, "restart": ()}
+        patcher = patch.dict(runtime._active, fresh, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _write(self, name, text):
+        path = os.path.join(self.tmp.name, name)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+        return path
+
+    def _config_member(self):
+        import io
+        import tarfile
+        with patch.object(main, '_safe_run', return_value=''):
+            blob = main.build_diagnostics_bundle()
+        with tarfile.open(fileobj=io.BytesIO(blob), mode='r:gz') as tar:
+            return tar.extractfile('config.env.redacted').read().decode()
+
+    def test_file_mode_reads_jarvis_config_file_not_the_legacy_path(self):
+        live = self._write('jarvis.env', 'ROBOT_NAME=LiveBot\nOPENAI_API_KEY=sk-test-secret-value\n')
+        legacy = self._write('legacy.env', 'ROBOT_NAME=StaleBot\n')
+        env = {'JARVIS_CONFIG_FILE': live, 'DIAGNOSTICS_CONFIG_PATH': legacy}
+        with patch.dict(os.environ, env, clear=True):
+            text = self._config_member()
+        self.assertIn('LiveBot', text)
+        self.assertNotIn('StaleBot', text)
+        self.assertNotIn('sk-test-secret-value', text)  # redaction preserved
+
+    def test_legacy_mode_still_reads_the_diagnostics_path(self):
+        legacy = self._write('legacy.env', 'ROBOT_NAME=LegacyBot\n')
+        with patch.dict(os.environ, {'DIAGNOSTICS_CONFIG_PATH': legacy}, clear=True):
+            self.assertIn('LegacyBot', self._config_member())
