@@ -18,6 +18,14 @@ def main(argv=None) -> int:
     rev = sub.add_parser('revoke')
     rev.add_argument('client_id')
     sub.add_parser('revoke-all')
+    rtn = sub.add_parser('rotate', help='replace an active token with a new one (same name, role, audience); shown once')
+    rtn.add_argument('client_id')
+    rtn.add_argument('--days', type=int, default=30)
+    rtn.add_argument('--grace-hours', type=int, default=0, help='let the old token work this long (max 24); default: revoke now')
+    exp = sub.add_parser('expiring', help='list active tokens that expire soon')
+    exp.add_argument('--days', type=int, default=7)
+    pur = sub.add_parser('purge', help='delete records that expired more than --days ago')
+    pur.add_argument('--days', type=int, default=7)
     sub.add_parser('list')
     sub.add_parser('pair-open', help='open a 120 s physical-presence pairing window and print the one-time code')
     ini = sub.add_parser('identity-init', help='generate the device keys and TLS certificate on this device (first time only)')
@@ -57,6 +65,18 @@ def main(argv=None) -> int:
         print(f'client_id: {client_id}\ntoken (shown once): {token}')
     elif a.cmd == 'revoke':
         print('revoked' if store.revoke(a.client_id) else 'unknown client')
+    elif a.cmd == 'rotate':
+        try:
+            client_id, token = store.rotate(a.client_id, a.days * 86400, a.grace_hours * 3600)
+        except ValueError as e:
+            print(f'error: {e}', file=sys.stderr)
+            return 1
+        print(f'client_id: {client_id}\ntoken (shown once): {token}')
+    elif a.cmd == 'expiring':
+        for c in store.expiring(a.days * 86400):
+            print(c)
+    elif a.cmd == 'purge':
+        print(f'purged {store.purge(a.days * 86400)} record(s)')
     elif a.cmd == 'revoke-all':
         print(f'revoked {store.revoke_all()} client(s)')
     elif a.cmd == 'list':

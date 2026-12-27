@@ -122,6 +122,59 @@ class ClientStore:
             self._save()
             return len(self._clients)
 
+    MAX_GRACE_S = 86400
+
+    def rotate(self, client_id: str, ttl_s: int, grace_s: int = 0) -> Tuple[str, str]:
+        """Replace an active credential with a new one for the same name, role and audience, in one atomic save.
+
+        The old token is revoked immediately (``grace_s == 0``) or keeps working for at most ``grace_s`` seconds
+        (never past its own expiry, at most MAX_GRACE_S) so a client can switch over. Refuses a revoked, expired
+        or unknown credential: rotation can never revive one. Returns the new ``(client_id, token)``.
+        """
+        if type(grace_s) is not int or not 0 <= grace_s <= self.MAX_GRACE_S:
+            raise ValueError('invalid grace period')
+        with self._lock:
+            self._reload()
+            old = self._clients.get(client_id)
+            if old is None or self._active(client_id) is None:
+                raise ValueError('credential is not active')
+            if not 0 < ttl_s <= MAX_TTL_S:
+                raise ValueError('invalid role, audience or ttl')
+            new_id, secret = secrets.token_hex(8), secrets.token_urlsafe(32)
+            now = self._clock()
+            self._clients[new_id] = {'name': old['name'], 'role': old['role'], 'audience': old['audience'],
+                                     'hash': _digest(secret), 'created': now, 'expires': now + ttl_s, 'revoked': False}
+            if grace_s == 0:
+                old['revoked'] = True
+            else:
+                old['expires'] = min(old['expires'], now + grace_s)
+            self._save()
+        return new_id, f'jt1.{new_id}.{secret}'
+
+    def expiring(self, within_s: int) -> List[dict]:
+        """Active credentials that expire within ``within_s`` seconds (no secrets; for an operator reminder)."""
+        with self._lock:
+            self._reload()
+            now = self._clock()
+            return [{'client_id': k, 'name': v['name'], 'role': v['role'], 'audience': v['audience'],
+                     'expires_in_s': int(v['expires'] - now)}
+                    for k, v in sorted(self._clients.items())
+                    if self._active(k) is not None and v['expires'] - now <= within_s]
+
+    def purge(self, retain_s: int = 7 * 86400) -> int:
+        """Delete records that expired more than ``retain_s`` ago (revoked or not). Active and recently ended ones stay."""
+        if type(retain_s) is not int or retain_s < 0:
+            raise ValueError('invalid retention')
+        with self._lock:
+            self._reload()
+            cutoff = self._clock() - retain_s
+            gone = [k for k, v in self._clients.items() if v['expires'] <= cutoff]
+            for k in gone:
+                del self._clients[k]
+            if gone:
+                self._save()
+            return len(gone)
+
     def list(self) -> List[dict]:
         with self._lock:
             self._reload()
