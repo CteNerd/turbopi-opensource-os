@@ -1,0 +1,171 @@
+"""E4.8 board-battery forwarding tests. L1 SIMULATION ONLY: fake board reports, the simulated board and a stub HAL.
+
+Nothing here validates a pack or battery protection (ADR-0012 R18); it proves the API only carries the board's report."""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from config import validate  # noqa: E402
+from control import ControlArbiter  # noqa: E402
+from control.battery import BatteryAction, BatteryState  # noqa: E402
+from control.board_battery import BoardBatteryMirror  # noqa: E402
+from hal.head import SimulatedHeadHAL  # noqa: E402
+from hal.motor import SimulatedMotorHAL  # noqa: E402
+
+
+def report(state='OK', mv=1234, faults=(), prov='synthetic'):
+    return {'battery': {'state': state, 'mv': mv, 'age_ms': 10, 'thresholds_provenance': prov}, 'faults': list(faults)}
+
+
+class Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+class Rig(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.rep = report()
+        self.mirror = BoardBatteryMirror(lambda: self.rep, stale_ms=1000, clock=self.clock)
+
+
+class TestMirror(Rig):
+    def test_no_report_is_unknown_and_refuses_arming(self):
+        self.rep = None
+        self.mirror.tick(False)
+        self.assertEqual(self.mirror.state, BatteryState.UNKNOWN)
+        self.assertFalse(self.mirror.arm_permitted()[0])
+
+    def test_ok_report_permits_arming_until_it_goes_stale(self):
+        self.mirror.tick(False)
+        self.assertTrue(self.mirror.arm_permitted()[0])
+        self.rep = None                                   # the link fails: the last report ages out
+        self.clock.t += 0.5
+        self.mirror.tick(False)
+        self.assertTrue(self.mirror.arm_permitted()[0])
+        self.clock.t += 0.6
+        self.mirror.tick(False)
+        self.assertEqual(self.mirror.state, BatteryState.STALE)
+        self.assertFalse(self.mirror.arm_permitted()[0])
+        self.assertIsNotNone(self.mirror.latched)         # fail closed
+
+    def test_actions_follow_the_board_state(self):
+        for state, armed, expected in (('LOW', True, BatteryAction.DISARM), ('LOW', False, BatteryAction.NONE),
+                                       ('WARN', True, BatteryAction.ALARM), ('OK', True, BatteryAction.NONE),
+                                       ('CRITICAL', True, BatteryAction.FAULT), ('CRITICAL', False, BatteryAction.FAULT),
+                                       ('SENSOR_FAULT', True, BatteryAction.FAULT)):
+            with self.subTest(state=state, armed=armed):
+                self.rep = report(state)
+                self.mirror.tick(armed)
+                self.assertEqual(self.mirror.required_action(armed), expected)
+
+    def test_non_ok_states_refuse_arming(self):
+        for state in ('UNKNOWN', 'WARN', 'LOW', 'CRITICAL', 'STALE', 'SENSOR_FAULT'):
+            with self.subTest(state=state):
+                self.rep = report(state)
+                self.mirror.tick(False)
+                self.assertFalse(self.mirror.arm_permitted()[0])
+
+    def test_board_fault_list_latches_and_only_the_board_clears_it(self):
+        self.rep = report('OK', faults=['BATTERY_CRITICAL'])
+        self.mirror.tick(False)
+        self.assertEqual(self.mirror.latched, BatteryState.CRITICAL)
+        self.assertFalse(self.mirror.arm_permitted()[0])
+        self.assertEqual(self.mirror.clear_fault()[0], False)
+        self.rep = report('OK', faults=['BATTERY_BOGUS'])
+        self.mirror.tick(False)
+        self.assertEqual(self.mirror.latched, BatteryState.SENSOR_FAULT)    # an unknown code is not ignored
+
+    def test_malformed_reports_never_approve(self):
+        for bad in ({'battery': {'state': 'FINE'}}, {'battery': {'state': None}}, {'battery': 5}, {}, 'x', [], 7):
+            with self.subTest(bad=bad):
+                m = BoardBatteryMirror(lambda bad=bad: bad, stale_ms=1000, clock=self.clock)
+                m.tick(False)
+                self.assertFalse(m.arm_permitted()[0])
+
+    def test_source_exception_never_approves_and_keeps_only_a_fresh_report(self):
+        def boom():
+            raise RuntimeError('link')
+        m = BoardBatteryMirror(boom, stale_ms=1000, clock=self.clock)
+        m.tick(False)
+        self.assertEqual(m.state, BatteryState.UNKNOWN)
+
+    def test_snapshot_is_board_sourced_and_carries_no_thresholds(self):
+        self.rep = report('OK', mv=4242, prov='bench-evidence:x1')
+        self.mirror.tick(False)
+        snap = self.mirror.snapshot()
+        self.assertEqual((snap['source'], snap['mv'], snap['state']), ('board', 4242, 'OK'))
+        self.assertIsNone(snap['thresholds'])
+        self.assertEqual(snap['threshold_provenance'], 'bench-evidence:x1')
+        self.assertFalse(snap['physical_protection_verified'])
+
+    def test_invalid_stale_ms_is_rejected(self):
+        for bad in (0, -1, True, 1.5):
+            with self.assertRaises(ValueError):
+                BoardBatteryMirror(lambda: None, stale_ms=bad)
+
+
+class StubBoardHAL(SimulatedMotorHAL):
+    """A motor HAL that looks like a non-simulated board: it forwards a board report."""
+
+    def __init__(self, backend='native'):
+        super().__init__()
+        self.backend = backend
+        self.rep = report()
+
+    def backend_name(self):
+        return self.backend
+
+    def board_snapshot(self, max_age_s=0.25):
+        return self.rep
+
+
+class TestArbiterIntegration(unittest.TestCase):
+    def make(self, hal, **cfg):
+        arb = ControlArbiter(motor_hal=hal, head_hal=SimulatedHeadHAL(), config=validate(cfg))
+        self.addCleanup(arb.shutdown)
+        return arb
+
+    def test_non_sim_board_uses_the_mirror_and_the_ui_sees_the_board_report(self):
+        hal = StubBoardHAL()
+        arb = self.make(hal)
+        self.assertIsInstance(arb.battery, BoardBatteryMirror)
+        self.assertEqual(arb.get_state().battery['source'], 'board')
+        self.assertEqual(arb.arm()['status'], 'armed')
+
+    def test_board_low_refuses_arming_and_disarms_an_armed_arbiter(self):
+        hal = StubBoardHAL()
+        arb = self.make(hal)
+        self.assertEqual(arb.arm()['status'], 'armed')
+        hal.rep = report('LOW')
+        arb.check_safety()
+        self.assertFalse(arb.get_state().armed)                           # zero output, disarmed
+        self.assertEqual(arb.arm()['status'], 'blocked')
+
+    def test_missing_board_report_refuses_arming(self):
+        hal = StubBoardHAL()
+        hal.rep = None
+        arb = self.make(hal)
+        self.assertEqual(arb.arm()['status'], 'blocked')
+
+    def test_sim_backend_keeps_the_local_simulated_source(self):
+        arb = self.make(StubBoardHAL(backend='sim'))
+        self.assertNotIsInstance(arb.battery, BoardBatteryMirror)
+
+    def test_telemetry_only_policy_never_uses_the_mirror(self):
+        arb = self.make(StubBoardHAL(), JARVIS_SIM_TELEMETRY_ONLY='true')
+        self.assertNotIsInstance(arb.battery, BoardBatteryMirror)
+
+    def test_plain_sim_motor_has_no_mirror(self):
+        arb = ControlArbiter(config=validate({}))
+        self.addCleanup(arb.shutdown)
+        self.assertNotIsInstance(arb.battery, BoardBatteryMirror)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -152,6 +152,21 @@ class BoardMotorHAL(BaseMotorHAL):
             pass                                   # a dead link is handled by lease expiry and the link-loss paths
         return self._board_estop
 
+    def board_snapshot(self, max_age_s: float = 0.25):
+        """The board's own state snapshot (battery, faults), rate-limited. None when the link fails (E4.8 forwarding).
+
+        The API never classifies board data itself: the board owns battery policy; this only carries its report."""
+        now = self._clock()
+        cached = getattr(self, '_snapshot', None)
+        if cached is not None and now - self._snapshot_at < max_age_s:
+            return cached
+        self._snapshot_at = now
+        try:
+            self._snapshot = self.client.get_state()
+        except (BoardLinkError, BoardRejected):
+            self._snapshot = None
+        return self._snapshot
+
     def estop(self) -> None:
         self._lost()
         try:

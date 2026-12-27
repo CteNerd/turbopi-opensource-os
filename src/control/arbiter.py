@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from config import get_config
+from control.board_battery import BoardBatteryMirror
 from control.battery import BatteryAction, BatteryMonitor, BatteryThresholds, SimulatedBatterySource
 from control.behavior import BehaviorCommand
 from control.telemetry_only import UncalibratedTelemetryMonitor
@@ -150,6 +151,11 @@ class ControlArbiter:
         thresholds = BatteryThresholds.from_config(self.config)
         self.battery = battery_monitor or (UncalibratedTelemetryMonitor() if self._telemetry_only
                                           else BatteryMonitor(thresholds))
+        # E4.8: with a non-simulated board the board's own report is the only battery truth.
+        _snapshot = getattr(self.motor_hal, 'board_snapshot', None)
+        if (battery_monitor is None and not self._telemetry_only and callable(_snapshot)
+                and self.motor_hal.backend_name() != 'sim'):
+            self.battery = BoardBatteryMirror(_snapshot, stale_ms=int(self.config['BATTERY_STALE_MS']))
         # A board-backed P32 API must not fabricate a second battery source.
         # Its actual board samples will be forwarded by the E4.8 telemetry integration.
         local_sim_source = not self._telemetry_only or self.config['HAL_MOTOR_BACKEND'] == 'sim'
