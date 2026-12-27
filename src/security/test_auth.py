@@ -327,3 +327,31 @@ def test_cli_rotate_expiring_and_purge(tmp_path, capsys):
     assert main(['--dir', d, 'rotate', cid]) == 1                # now revoked: refused
     assert 'error' in capsys.readouterr().err
     assert main(['--dir', d, 'purge', '--days', '0']) == 0
+
+
+def test_rotation_carries_admin_role_and_core_audience_and_rejects_bool_ttl(lifecycle):
+    store, _ = lifecycle
+    cid, _t = store.issue('svc', 'admin', 3600, audience='core')
+    nid, tok = store.rotate(cid, 3600)
+    p = store.verify(tok, audience='core')
+    assert (p.role, p.audience) == ('admin', 'core') and store.verify(tok, audience='operator') is None
+    with _pytest.raises(ValueError):
+        store.rotate(nid, True)
+
+
+def test_purged_and_revoked_tokens_stay_unusable(lifecycle):
+    store, clock = lifecycle
+    gone, gone_tok = store.issue('gone', 'viewer', 10)
+    rev, rev_tok = store.issue('rev', 'viewer', 5_000_000)
+    store.revoke(rev)
+    clock.t += 100
+    store.purge(retain_s=50)
+    assert store.verify(gone_tok) is None and store.principal(gone) is None
+    assert store.verify(rev_tok) is None                          # revoked but unexpired record is kept and still refused
+    assert any(c['client_id'] == rev for c in store.list())
+
+
+def test_cli_purge_rejects_a_negative_window_cleanly(tmp_path, capsys):
+    from security.__main__ import main
+    assert main(['--dir', str(tmp_path), 'purge', '--days', '-1']) == 1
+    assert 'error' in capsys.readouterr().err

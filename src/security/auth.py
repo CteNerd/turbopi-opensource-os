@@ -138,7 +138,7 @@ class ClientStore:
             old = self._clients.get(client_id)
             if old is None or self._active(client_id) is None:
                 raise ValueError('credential is not active')
-            if not 0 < ttl_s <= MAX_TTL_S:
+            if type(ttl_s) is not int or not 0 < ttl_s <= MAX_TTL_S:
                 raise ValueError('invalid role, audience or ttl')
             new_id, secret = secrets.token_hex(8), secrets.token_urlsafe(32)
             now = self._clock()

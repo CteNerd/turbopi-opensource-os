@@ -76,7 +76,11 @@ def main(argv=None) -> int:
         for c in store.expiring(a.days * 86400):
             print(c)
     elif a.cmd == 'purge':
-        print(f'purged {store.purge(a.days * 86400)} record(s)')
+        try:
+            print(f'purged {store.purge(a.days * 86400)} record(s)')
+        except ValueError as e:
+            print(f'error: {e}', file=sys.stderr)
+            return 1
     elif a.cmd == 'revoke-all':
         print(f'revoked {store.revoke_all()} client(s)')
     elif a.cmd == 'list':
