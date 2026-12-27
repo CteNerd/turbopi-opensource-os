@@ -119,6 +119,9 @@ class CharacterizationSession:
         self._key = secrets.token_bytes(32)
         self.sid = secrets.token_hex(8)
         self._lock = threading.RLock()
+        # Leaf lock serialising sink.apply with sink.zero. It is never held while calling the arbiter, so it cannot
+        # take part in a lock-order inversion; re-entrant so an abort raised from inside a sink call cannot self-deadlock.
+        self._out_lock = threading.RLock()
         self._next = 0
         self._used: set = set()
         self._deadline = clock() + session_ttl_s
@@ -166,7 +169,8 @@ class CharacterizationSession:
 
     def _zero_quietly(self) -> None:
         try:
-            self._sink.zero()
+            with self._out_lock:
+                self._sink.zero()
         except Exception:
             if self.abort_reason is None:
                 self.abort_reason = 'zero_failed'
@@ -203,8 +207,9 @@ class CharacterizationSession:
             self._check_static(step)
             self._check_dynamic(step)
             try:
-                self._check_live()                  # an abort that landed since the checks must win before any output
-                self._sink.apply(step)
+                with self._out_lock:                # abort() sets _ended first, then zeroes under this same lock, so
+                    self._check_live()              # either apply finishes before that zero, or it never happens
+                    self._sink.apply(step)
                 self._hold(step.duration_ms)
             except CharacterizationRefused:
                 raise

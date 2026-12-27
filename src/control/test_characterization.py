@@ -381,3 +381,61 @@ class TestResults(Rig):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestAbortOutputOrdering(Rig):
+    """Deterministic interleavings (events, no timing sleeps): nothing is applied after an abort has won."""
+
+    def test_abort_landing_between_the_liveness_check_and_apply_prevents_the_output(self):
+        s = self.live()
+        grant = s.issue_grant(0, 'operator')
+        real = s._check_live
+
+        def check_then_abort():
+            real()                                   # the check passes ...
+            s.abort('estop')                         # ... and the abort wins before the apply
+        s._check_live = check_then_abort
+        self.refused('E_SESSION', s.run_step, W1, grant)
+        self.assertNotIn('apply', [k for k, _ in self.sink.log])
+        self.assertEqual(self.sink.log[-1][0], 'zero')
+        self.assertIsNone(self.arbiter._characterization)
+
+    def test_abort_during_apply_zeroes_after_it_and_nothing_follows(self):
+        s = self.live()
+        grant = s.issue_grant(0, 'operator')
+        in_apply, release = threading.Event(), threading.Event()
+        real_apply = self.sink.apply
+
+        def slow_apply(step):
+            real_apply(step)
+            in_apply.set()
+            self.assertTrue(release.wait(5))
+        self.sink.apply = slow_apply
+        result = {}
+        runner = threading.Thread(target=lambda: result.update(e=self._run(s, grant)))
+        runner.start()
+        self.assertTrue(in_apply.wait(5))
+        aborter = threading.Thread(target=lambda: s.abort('stop'))
+        aborter.start()
+        while not s._ended:                          # abort has taken effect (set before it queues behind the apply)
+            pass
+        release.set()
+        runner.join(5)
+        aborter.join(5)
+        kinds = [k for k, _ in self.sink.log]
+        self.assertEqual(kinds[0], 'apply')
+        self.assertEqual(kinds[-1], 'zero')
+        self.assertEqual(kinds.count('apply'), 1)
+        self.assertIsNotNone(result.get('e'))
+
+    def _run(self, s, grant):
+        try:
+            s.run_step(W1, grant)
+        except CharacterizationRefused as exc:
+            return exc
+
+    def test_a_second_step_after_abort_never_applies(self):
+        s = self.live()
+        s.abort('disconnect')
+        self.refused('E_SESSION', s.issue_grant, 0, 'operator')
+        self.assertEqual([k for k, _ in self.sink.log if k == 'apply'], [])
