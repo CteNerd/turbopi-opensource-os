@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -26,11 +28,35 @@ from security import release_verify as rv  # noqa: E402
 from security.release_verify import PreviousRelease, VerifyError, VerifiedManifest  # noqa: E402
 
 _KEYID_RE = re.compile(r'^[0-9a-fA-F]{16}$')
-_NON_SIM_MODES = ('BENCH', 'NORMAL', 'AUTONOMY')
 
 
 class GateRefused(Exception):
     """Do not install. Messages carry no paths, keys or signatures."""
+
+
+def _private_copy(path: str):
+    """Copy the downloaded artifact once into a private 0700 directory (no symlink following) and return (dir, file).
+
+    Verification and extraction then use this copy, so a swap of the original after the check changes nothing."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except OSError:
+        raise GateRefused('the downloaded artifact is not readable') from None
+    workdir = tempfile.mkdtemp(prefix='.verified-', dir=os.path.dirname(os.path.abspath(path)))
+    dest = os.path.join(workdir, 'artifact.tar.gz')
+    try:
+        with os.fdopen(fd, 'rb') as src:
+            if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+                raise GateRefused('the downloaded artifact is not a regular file')
+            out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(out, 'wb') as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+                dst.flush()
+                os.fsync(dst.fileno())
+    except BaseException:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
+    return workdir, dest
 
 
 def load_trust_store(trust_dir: str):
@@ -120,6 +146,12 @@ class Authorized:
     manifest: VerifiedManifest
     new_min_epoch: int
     incident: Optional[str]
+    artifact_path: str = ''                  # the PRIVATE copy that was hashed: install from this path, never the original
+    workdir: str = ''
+
+    def cleanup(self) -> None:
+        if self.workdir:
+            shutil.rmtree(self.workdir, ignore_errors=True)
 
 
 class SignedUpdateGate:
@@ -127,14 +159,15 @@ class SignedUpdateGate:
                  mode: str = 'SIM', evidence_ids=()):
         self.trust_dir, self.state_path = trust_dir, state_path
         self.device_id, self.os_version, self.provisioning_version = device_id, os_version, provisioning_version
-        self.mode, self.evidence_ids = mode, frozenset(evidence_ids)
+        # Anything that is not exactly SIM is treated as non-SIM (fail closed for odd spellings).
+        self.mode, self.evidence_ids = str(mode).strip().upper(), frozenset(evidence_ids)
 
-    def authorize(self, manifest: bytes, sig_text: str, artifact_path: str, artifact_name: str, *,
+    def authorize(self, manifest: bytes, sig_text: str, artifact_path: str, version: str, *,
                   authorization: Optional[bytes] = None, authorization_sig: Optional[str] = None,
                   now: Optional[float] = None) -> Authorized:
         """Return an Authorized release or raise GateRefused. Never installs and never writes state."""
         try:
-            return self._authorize(manifest, sig_text, artifact_path, artifact_name, authorization, authorization_sig, now)
+            return self._authorize(manifest, sig_text, artifact_path, version, authorization, authorization_sig, now)
         except GateRefused:
             raise
         except VerifyError as exc:
@@ -142,19 +175,31 @@ class SignedUpdateGate:
         except Exception:                                     # a bug or hostile input is a refusal, never an install
             raise GateRefused('release verification failed') from None
 
-    def _authorize(self, manifest, sig_text, artifact_path, artifact_name, authorization, authorization_sig, now) -> Authorized:
+    def _authorize(self, manifest, sig_text, artifact_path, version, authorization, authorization_sig, now) -> Authorized:
         pinned, revoked = load_trust_store(self.trust_dir)
         state = load_state(self.state_path)
         vm = rv.verify_manifest(manifest, sig_text, pinned, revoked)
+        # The signed manifest, not the (unsigned) release or trigger metadata, decides what is being installed.
+        if vm.version != version:
+            raise GateRefused('the signed manifest is for a different version than requested')
+        artifact_name = 'turbopi-%s.tar.gz' % vm.version
         entry = next((a for a in vm.doc['artifacts'] if a['name'] == artifact_name), None)
         if entry is None:
             raise GateRefused('the artifact is not listed in the signed manifest')
-        rv.verify_artifact_file(artifact_path, entry)
+        workdir, private = _private_copy(artifact_path)
+        try:
+            rv.verify_artifact_file(private, entry)           # hash the private copy: these are the bytes that will be extracted
+            return self._finish(vm, state, authorization, authorization_sig, pinned, revoked, now, private, workdir)
+        except BaseException:
+            shutil.rmtree(workdir, ignore_errors=True)
+            raise
+
+    def _finish(self, vm, state, authorization, authorization_sig, pinned, revoked, now, private, workdir) -> Authorized:
         if rv.version_tuple(self.os_version) < rv.version_tuple(vm.doc['min_os_version']):
             raise GateRefused('the device OS is older than the release requires')
         if rv.version_tuple(self.provisioning_version) < rv.version_tuple(vm.doc['min_provisioning_version']):
             raise GateRefused('the device provisioning is older than the release requires')
-        if self.mode in _NON_SIM_MODES:                       # evidence binding (ADR-0005): non-SIM needs the evidence the device runs on
+        if self.mode != 'SIM':                                # evidence binding (ADR-0005): non-SIM needs the evidence the device runs on
             listed = set(vm.doc['failsafe_evidence'])
             if not listed or not self.evidence_ids or not self.evidence_ids <= listed:
                 raise GateRefused('the release does not carry the failsafe evidence this device is configured with')
@@ -166,7 +211,7 @@ class SignedUpdateGate:
         installed = state.installed['version'] if state.installed else None
         decision = rv.check_install(vm, device_id=self.device_id, device_min_epoch=state.min_epoch, installed_version=installed,
                                     authorization=auth, now=now)
-        return Authorized(vm, decision.new_min_epoch, decision.incident)
+        return Authorized(vm, decision.new_min_epoch, decision.incident, private, workdir)
 
     def commit(self, authorized: Authorized) -> DeviceState:
         """Record a SUCCESSFUL, health-checked install. The caller invokes this only after the new release is running."""

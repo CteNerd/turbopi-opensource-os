@@ -59,7 +59,7 @@ class Env:
                'min_provisioning_version': min_prov, 'failsafe_evidence': list(evidence),
                'artifacts': [{'name': name, 'sha256': hashlib.sha256(artifact).hexdigest(), 'size': len(artifact)}]}
         raw = json.dumps(doc).encode()
-        return raw, self.sign(raw, key), path, name
+        return raw, self.sign(raw, key), path, version
 
     def gate(self, **kw):
         args = dict(device_id=DEVICE, os_version='2.0.0', provisioning_version='2.0.0')
@@ -102,7 +102,43 @@ class TestGate(unittest.TestCase):
         with open(path, 'ab') as fh:
             fh.write(b'x')
         self.refused(gate.authorize, raw, sig, path, name)
-        self.refused(gate.authorize, raw, sig, path, 'turbopi-9.9.9.tar.gz')
+        self.refused(gate.authorize, raw, sig, path, '9.9.9')                 # requested version differs from the signed one
+
+    def test_signed_manifest_must_match_the_requested_version(self):
+        raw, sig, path, name = self.e.release(version='1.0.0')
+        old = self.e.release(version='0.9.0')
+        # A validly signed OLDER manifest and its artifact, presented for a newer requested version, is refused.
+        self.refused(self.e.gate().authorize, old[0], old[1], old[2], '1.0.0')
+
+    def test_the_verified_bytes_are_the_bytes_returned_for_install(self):
+        raw, sig, path, version = self.e.release()
+        auth = self.e.gate().authorize(raw, sig, path, version)
+        self.assertNotEqual(os.path.realpath(auth.artifact_path), os.path.realpath(path))
+        with open(path, 'wb') as fh:                                       # the original is swapped after verification
+            fh.write(b'evil')
+        with open(auth.artifact_path, 'rb') as fh:
+            self.assertEqual(fh.read(), b'payload')                       # the private copy is untouched
+        self.assertEqual(oct(os.stat(auth.workdir).st_mode & 0o777), '0o700')
+        auth.cleanup()
+        self.assertFalse(os.path.exists(auth.workdir))
+
+    def test_a_refusal_leaves_no_private_copy_behind(self):
+        raw, sig, path, version = self.e.release(min_os='9.0.0')
+        self.refused(self.e.gate().authorize, raw, sig, path, version)
+        self.assertEqual([n for n in os.listdir(self.e.tmp) if n.startswith('.verified-')], [])
+
+    def test_symlink_artifact_is_refused(self):
+        raw, sig, path, version = self.e.release()
+        link = os.path.join(self.e.tmp, 'link.tar.gz')
+        os.symlink(path, link)
+        self.refused(self.e.gate().authorize, raw, sig, link, version)
+
+    def test_unusual_mode_spellings_are_treated_as_non_sim(self):
+        raw, sig, path, version = self.e.release(evidence=[])
+        for mode in ('normal', ' Bench ', 'sim2', ''):
+            with self.subTest(mode=mode):
+                self.refused(self.e.gate(mode=mode, evidence_ids=['ev']).authorize, raw, sig, path, version)
+        self.assertTrue(self.e.gate(mode=' sim ').authorize(raw, sig, path, version))
 
     def test_missing_or_empty_trust_store_fails_closed(self):
         raw, sig, path, name = self.e.release()
@@ -225,6 +261,20 @@ class TestApplyHooks(unittest.TestCase):
                 raise ValueError('nope')
             self.assertFalse(ap.apply_update('1.0.0', 'https://x', 'a' * 64, download_dir=tempfile.mkdtemp(), pre_install=refuse))
             self.assertEqual(calls, [])                               # nothing extracted
+
+
+    def test_install_extracts_the_path_returned_by_the_gate(self):
+        import apply as ap
+        from install import InstallError
+        seen = []
+
+        def fake_install(path, *a, **k):
+            seen.append(path)
+            raise InstallError('stop here')                       # nothing after extraction is exercised
+        with patch.object(ap, 'download_and_verify'), patch.object(ap, 'install_release', side_effect=fake_install):
+            self.assertFalse(ap.apply_update('1.0.0', 'https://x', 'a' * 64, download_dir=tempfile.mkdtemp(),
+                                             pre_install=lambda path: '/private/verified.tar.gz'))
+        self.assertEqual(seen, ['/private/verified.tar.gz'])
 
 
 if __name__ == '__main__':

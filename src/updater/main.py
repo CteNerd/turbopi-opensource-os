@@ -232,6 +232,7 @@ class UpdaterService:
         
         # Signed releases (E5.6): required unless UPDATER_REQUIRE_SIGNED is explicitly false. Fail closed.
         pre_install = post_health = None
+        holder = {}
         if signed_gate is None:
             logging.error("Signed-release verification is unavailable; refusing the update")
             return False
@@ -244,29 +245,33 @@ class UpdaterService:
             if not signed or not signed.get('manifest') or not signed.get('sig'):
                 logging.error("Release %s has no signed manifest; unsigned releases are refused", version)
                 return False
-            holder = {}
 
             def pre_install(path):
                 holder['auth'] = gate.authorize(
-                    signed['manifest'], signed['sig'], path, f'turbopi-{version}.tar.gz',
+                    signed['manifest'], signed['sig'], path, version,
                     authorization=signed.get('authorization'), authorization_sig=signed.get('authorization_sig'),
                     now=time.time())
                 if holder['auth'].incident:
                     logging.warning("Authorized exceptional install: %s", holder['auth'].incident)
+                return holder['auth'].artifact_path
 
             def post_health():
                 gate.commit(holder['auth'])
 
         try:
-            result = apply_update(
-                version=version,
-                download_url=url,
-                checksum=checksum,
-                download_dir=self.download_dir,
-                requires_reboot=requires_reboot,
-                pre_install=pre_install,
-                post_health=post_health
-            )
+            try:
+                result = apply_update(
+                    version=version,
+                    download_url=url,
+                    checksum=checksum,
+                    download_dir=self.download_dir,
+                    requires_reboot=requires_reboot,
+                    pre_install=pre_install,
+                    post_health=post_health
+                )
+            finally:
+                if gate is not None and holder.get('auth') is not None:
+                    holder['auth'].cleanup()          # remove the verified private copy
             
             if result:
                 logging.info(f"Update to version {version} completed successfully")

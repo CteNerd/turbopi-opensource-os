@@ -446,7 +446,8 @@ def apply_update(
         requires_reboot: Whether this update requires a reboot
         skip_download: Skip download if tarball already exists
         pre_install: Optional callable(tarball_path) run after download and before anything is extracted;
-            any exception aborts with no changes (the signed-release gate, E5.6)
+            any exception aborts with no changes (the signed-release gate, E5.6). It may return the path of a
+            verified private copy, which is then the file that is extracted
         post_health: Optional callable() run after the new release passed its health check;
             an exception here is an update failure and rolls back (records the verified release)
         
@@ -477,16 +478,19 @@ def apply_update(
             download_and_verify(download_url, tarball_path, checksum)
         
         # Step 1b: authenticity gate (fail closed; nothing is extracted on refusal)
+        install_path = tarball_path
         if pre_install is not None:
             try:
-                pre_install(tarball_path)
+                verified = pre_install(tarball_path)
             except Exception as exc:
                 raise InstallError(f"release verification refused the update: {exc}") from None
+            if isinstance(verified, str) and verified:
+                install_path = verified      # extract exactly the bytes that were verified (private copy)
 
         # Step 2: Install (extract)
         logger.info("Step 2: Install release")
         new_release_dir = install_release(
-            tarball_path,
+            install_path,
             version,
             releases_base,
             source_url=download_url,
