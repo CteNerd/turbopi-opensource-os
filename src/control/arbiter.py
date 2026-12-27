@@ -314,6 +314,7 @@ class ControlArbiter:
                 owner.abort(reason)
             except Exception:          # an owner failure must never block a safety transition
                 logger.exception('characterization abort failed')
+            self._characterization = None     # an aborted session never keeps the reservation (no leak if end() is forgotten)
 
     @_locked
     def get_state(self) -> ControlState:
@@ -412,6 +413,7 @@ class ControlArbiter:
     @_locked
     def disarm(self) -> Dict[str, object]:
         """Disarm control path and stop all motion."""
+        self._abort_characterization('disarm')
         was_armed = self.motor_hal.get_state().armed
         try:
             self.motor_hal.disarm()
@@ -611,6 +613,7 @@ class ControlArbiter:
     @_locked
     def stop(self) -> Dict[str, object]:
         """Stop motion while preserving arm state."""
+        self._abort_characterization('stop')
         try:
             self.motor_hal.stop()
         except MotorSafetyError as exc:
@@ -627,6 +630,7 @@ class ControlArbiter:
 
         Zero output and DISARM (interface 4.1): the old session's commands are
         fenced by the epoch change and a new session must arm explicitly."""
+        self._abort_characterization('on_disconnect')
         self.deadman_triggered = True
         result = self.stop()
         self.disarm()

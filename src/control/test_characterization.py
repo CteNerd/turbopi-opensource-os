@@ -56,7 +56,7 @@ class TestHappyPath(Rig):
     def test_steps_run_in_order_and_end_at_zero(self):
         s = self.live()
         for i, step in enumerate((W1, W2, PAN)):
-            self.assertEqual(s.run_step(step, s.issue_grant(i))['status'], 'done')
+            self.assertEqual(s.run_step(step, s.issue_grant(i, 'operator'))['status'], 'done')
             self.assertFalse(self.sink.active)           # zero after every step
         self.assertEqual([a for a, _ in self.sink.log], ['apply', 'zero'] * 3)
         s.end()
@@ -72,12 +72,43 @@ class TestArbiterReservation(Rig):
             self.assertEqual((result['status'], result.get('code')), ('blocked', 'E_MODE'))
         s.end()
 
-    def test_stop_disarm_and_estop_stay_available(self):
+    def test_stop_disarm_disconnect_and_estop_stay_available_and_abort_the_session(self):
+        for name, call in (('stop', self.arbiter.stop), ('disarm', self.arbiter.disarm),
+                           ('on_disconnect', self.arbiter.on_disconnect), ('estop', self.arbiter.engage_estop)):
+            with self.subTest(name):
+                s = self.live()
+                result = call()
+                if name == 'estop':
+                    self.arbiter.clear_estop()
+                else:
+                    self.assertNotEqual(result.get('code'), 'E_MODE')
+                self.assertEqual(s.abort_reason, name)
+                self.assertFalse(self.sink.active)
+                self.assertIsNone(self.arbiter._characterization)     # released without end()
+                self.assertEqual(self.arbiter.arm()['status'], 'armed')
+                self.arbiter.disarm()
+                s.end()
+
+    def test_reservation_is_released_after_every_session_initiated_abort_without_end(self):
         s = self.live()
-        self.assertNotEqual(self.arbiter.stop().get('code'), 'E_MODE')
-        self.assertNotEqual(self.arbiter.disarm().get('code'), 'E_MODE')
-        self.assertTrue(self.arbiter.engage_estop())
-        s.end()
+        self.sink.fail_apply = True
+        self.refused('E_HAL', s.run_step, W1, s.issue_grant(0, 'operator'))
+        self.assertIsNone(self.arbiter._characterization)             # sink failure, caller forgot end()
+        self.assertEqual(self.arbiter.arm()['status'], 'armed')
+        self.arbiter.disarm()
+        self.sink.fail_apply = False
+        t = self.live(session_ttl_s=1.0)
+        g = t.issue_grant(0, 'operator')
+        self.now[0] += 2.0
+        self.refused('E_SESSION', t.run_step, W1, g)                  # expiry
+        self.assertIsNone(self.arbiter._characterization)
+
+    def test_estop_then_clear_then_arm_without_end(self):
+        s = self.live()
+        self.arbiter.engage_estop()
+        self.arbiter.clear_estop()
+        self.assertEqual(self.arbiter.arm()['status'], 'armed')
+        self.assertEqual(s.abort_reason, 'estop')
 
     def test_refused_when_armed_estopped_telemetry_only_or_reserved(self):
         self.assertEqual(self.arbiter.arm()['status'], 'armed')
@@ -103,13 +134,13 @@ class TestArbiterReservation(Rig):
 class TestGrants(Rig):
     def test_grant_is_single_use(self):
         s = self.live(protocol=(W1, W1))
-        g = s.issue_grant(0)
+        g = s.issue_grant(0, 'operator')
         s.run_step(W1, g)
         self.refused('E_AUTH', s.run_step, W1, g)           # now bound to the wrong index; also never reusable
 
     def test_replayed_grant_for_a_used_index_is_refused(self):
         s = self.live()
-        g = s.issue_grant(0)
+        g = s.issue_grant(0, 'operator')
         s.run_step(W1, g)
         s._next = 0                                         # even a forced rewind cannot reuse a spent grant
         self.refused('E_REPLAY', s.run_step, W1, g)
@@ -121,7 +152,7 @@ class TestGrants(Rig):
 
     def test_grant_bound_to_step_session_and_mac(self):
         s = self.live()
-        g = s.issue_grant(0)
+        g = s.issue_grant(0, 'operator')
         self.refused('E_AUTH', s.run_step, W1, {**g, 'mac': '0' * 64})
         self.refused('E_AUTH', s.run_step, W1, {**g, 'step': Step('wheel', 3, 10, 50).digest()})
         self.refused('E_AUTH', s.run_step, W1, {**g, 'sid': 'x'})
@@ -130,21 +161,21 @@ class TestGrants(Rig):
 
     def test_grant_from_another_session_is_refused(self):
         a = self.live()
-        ga = a.issue_grant(0)
+        ga = a.issue_grant(0, 'operator')
         a.end()
         b = self.live()
         self.refused('E_AUTH', b.run_step, W1, ga)
 
     def test_expired_grant_is_refused(self):
         s = self.live()
-        g = s.issue_grant(0)
+        g = s.issue_grant(0, 'operator')
         self.now[0] += 5.0
         self.refused('E_AUTH', s.run_step, W1, g)
 
     def test_step_must_match_protocol_order(self):
         s = self.live()
-        self.refused('E_PROTO', s.run_step, W2, s.issue_grant(1))   # skipping step 0
-        self.refused('E_PROTO', s.run_step, Step('wheel', 1, 10, 51), s.issue_grant(0))  # not the protocol's step
+        self.refused('E_PROTO', s.run_step, W2, s.issue_grant(1, 'operator'))   # skipping step 0
+        self.refused('E_PROTO', s.run_step, Step('wheel', 1, 10, 51), s.issue_grant(0, 'operator'))  # not the protocol's step
 
 
 class TestLimitsAndGates(Rig):
@@ -175,19 +206,19 @@ class TestLimitsAndGates(Rig):
     def test_disabled_channel_is_refused_at_run_time(self):
         s = self.live()
         self.arbiter.motor_hal.disabled_channels = lambda: [1]
-        self.refused('E_CALIB', s.run_step, W1, s.issue_grant(0))
+        self.refused('E_CALIB', s.run_step, W1, s.issue_grant(0, 'operator'))
         self.assertEqual(self.sink.log, [])
 
     def test_battery_gate_refuses(self):
         s = self.live()
         snap = self.arbiter.get_state().battery
         self.arbiter.battery.snapshot = lambda: {**snap, 'state': 'LOW'}
-        self.refused('E_BATTERY', s.run_step, W1, s.issue_grant(0))
+        self.refused('E_BATTERY', s.run_step, W1, s.issue_grant(0, 'operator'))
         self.assertEqual(self.sink.log, [])
 
     def test_estop_latched_refuses(self):
         s = self.live()
-        g = s.issue_grant(0)
+        g = s.issue_grant(0, 'operator')
         self.arbiter.engage_estop()
         self.refused('E_SESSION', s.run_step, W1, g)       # estop aborted the session
         self.assertEqual(s.abort_reason, 'estop')
@@ -203,10 +234,10 @@ class TestAbort(Rig):
                 fired.append(1)
                 self.arbiter.engage_estop()
         self.hook = hook
-        self.refused('E_ABORT', s.run_step, W1, s.issue_grant(0))
+        self.refused('E_ABORT', s.run_step, W1, s.issue_grant(0, 'operator'))
         self.assertFalse(self.sink.active)
         self.assertEqual(s.abort_reason, 'estop')
-        self.refused('E_SESSION', s.run_step, W2, s.issue_grant(1) if False else {})   # never resumed
+        self.refused('E_SESSION', s.run_step, W2, s.issue_grant(1, 'operator') if False else {})   # never resumed
 
     def test_battery_going_not_ok_mid_step_aborts(self):
         s = self.live()
@@ -215,26 +246,26 @@ class TestAbort(Rig):
         def hook():
             self.arbiter.battery.snapshot = lambda: {**snap, 'state': 'CRITICAL'}
         self.hook = hook
-        self.refused('E_ABORT', s.run_step, W1, s.issue_grant(0))
+        self.refused('E_ABORT', s.run_step, W1, s.issue_grant(0, 'operator'))
         self.assertEqual(s.abort_reason, 'battery')
         self.assertFalse(self.sink.active)
 
     def test_sink_failure_aborts_at_zero(self):
         s = self.live()
         self.sink.fail_apply = True
-        self.refused('E_HAL', s.run_step, W1, s.issue_grant(0))
+        self.refused('E_HAL', s.run_step, W1, s.issue_grant(0, 'operator'))
         self.assertEqual(s.abort_reason, 'sink_failure')
 
     def test_zero_failure_is_recorded(self):
         s = self.live()
         self.sink.fail_zero = True
-        self.refused('E_ABORT', s.run_step, W1, s.issue_grant(0))   # zero not confirmed: the step is an abort
+        self.refused('E_ABORT', s.run_step, W1, s.issue_grant(0, 'operator'))   # zero not confirmed: the step is an abort
         self.assertEqual(s.abort_reason, 'zero_failed')
         self.refused('E_SESSION', s.run_step, W2, {})               # and the session never resumes
 
     def test_session_expiry_aborts(self):
         s = self.live(session_ttl_s=1.0)
-        g = s.issue_grant(0)
+        g = s.issue_grant(0, 'operator')
         self.now[0] += 2.0
         self.refused('E_SESSION', s.run_step, W1, g)
 
@@ -263,9 +294,59 @@ class TestAbort(Rig):
 
     def refused_quiet(self, s):
         try:
-            s.run_step(W1, s.issue_grant(0))
+            s.run_step(W1, s.issue_grant(0, 'operator'))
         except CharacterizationRefused:
             pass
+
+
+class TestHardening(Rig):
+    def test_abort_landing_before_apply_wins(self):
+        s = self.live()
+        g = s.issue_grant(0, 'operator')
+        real = self.arbiter.get_state
+
+        def get_state():
+            st = real()
+            s.abort('estop')                     # lands between the dynamic checks and the output
+            return st
+        self.arbiter.get_state = get_state
+        self.refused('E_SESSION', s.run_step, W1, g)
+        self.assertEqual([a for a, _ in self.sink.log if a == 'apply'], [])
+
+    def test_a_validated_grant_is_spent_even_when_a_later_gate_refuses(self):
+        s = self.live()
+        snap = self.arbiter.get_state().battery
+        g = s.issue_grant(0, 'operator')
+        self.arbiter.battery.snapshot = lambda: {**snap, 'state': 'LOW'}
+        self.refused('E_BATTERY', s.run_step, W1, g)
+        self.arbiter.battery.snapshot = lambda: snap
+        self.refused('E_PROTO', s.run_step, W1, g)       # not retried: the protocol moved on
+
+    def test_malformed_grants_are_clean_refusals(self):
+        s = self.live()
+        g = s.issue_grant(0, 'operator')
+        for bad in ({**g, 'mac': 'é' * 64}, {**g, 'mac': 5}, {**g, 'exp_ms': 'x'}, {**g, 'index': True}, {**g, 'sid': 5},
+                    {**g, 'step': ['x']}):
+            with self.subTest(bad=bad):
+                self.refused('E_AUTH', s.run_step, W1, bad)
+
+    def test_limit_values_must_be_positive_integers(self):
+        for lim in (ProtocolLimits(wheel_duty_cap=True, wheel_max_ms=100), ProtocolLimits(wheel_duty_cap=float('inf'), wheel_max_ms=100),
+                    ProtocolLimits(wheel_duty_cap=-1, wheel_max_ms=100), ProtocolLimits(wheel_duty_cap=20, wheel_max_ms=0)):
+            with self.subTest(lim=lim):
+                self.refused('E_LIMIT', self.session(limits=lim).begin)
+
+    def test_only_the_simulated_sink_exists_at_l1(self):
+        class Real:
+            def apply(self, step): ...
+            def zero(self): ...
+        with self.assertRaises(CharacterizationRefused):
+            CharacterizationSession(self.arbiter, [W1], LIMITS, Real())
+
+    def test_grant_source_has_no_default(self):
+        s = self.live()
+        with self.assertRaises(TypeError):
+            s.issue_grant(0)
 
 
 class TestResults(Rig):
@@ -283,7 +364,7 @@ class TestResults(Rig):
     def test_observation_needs_a_run_step_and_evidence_reference(self):
         s = self.live()
         self.refused('E_PROTO', s.record_observation, 0, 'synthetic', 'ok')
-        s.run_step(W1, s.issue_grant(0))
+        s.run_step(W1, s.issue_grant(0, 'operator'))
         self.refused('E_PROTO', s.record_observation, 0, 'raw value 3.7', 'ok')
         s.record_observation(0, 'bench-evidence:test-1', 'ok')
         self.assertEqual(s.observations[0]['evidence'], 'bench-evidence:test-1')
@@ -291,6 +372,7 @@ class TestResults(Rig):
     def test_candidate_is_never_written_inside_the_repository(self):
         cal = build_candidate_calibration('synthetic')
         self.refused('E_PRIVATE', write_candidate, cal, os.path.join(ROOT, 'candidate.json'), ROOT)
+        self.refused('E_PRIVATE', write_candidate, cal, os.path.join(ROOT.upper(), 'candidate.json'), ROOT)  # case-insensitive volumes
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, 'c.json')
             write_candidate(cal, path, ROOT)

@@ -112,6 +112,8 @@ class CharacterizationSession:
         self._protocol = list(protocol)
         self._limits = limits
         self._sink = sink or SimSink()
+        if not isinstance(self._sink, SimSink):
+            raise CharacterizationRefused('E_MODE', 'only the simulated sink exists at L1')
         self._clock = clock
         self._sleep = sleep
         self._key = secrets.token_bytes(32)
@@ -140,9 +142,7 @@ class CharacterizationSession:
     def end(self) -> None:
         with self._lock:
             self._zero_quietly()
-            if self._reserved:
-                self._arbiter.end_characterization(self)
-            self._reserved = False
+            self._release()
             self._ended = True
 
     def abort(self, reason: str) -> None:
@@ -156,6 +156,13 @@ class CharacterizationSession:
             self.abort_reason = reason
         self._ended = True
         self._zero_quietly()
+        self._release()
+
+    def _release(self) -> None:
+        """Drop the arbiter reservation once the session can no longer output (lock-free; the arbiter lock is reentrant)."""
+        if self._reserved:
+            self._reserved = False
+            self._arbiter.end_characterization(self)
 
     def _zero_quietly(self) -> None:
         try:
@@ -166,7 +173,7 @@ class CharacterizationSession:
             self._ended = True                      # zero not confirmed: the session can never continue
 
     # ------------------------------------------------------------------ grants (operator action)
-    def issue_grant(self, index: int, source: str = OPERATOR) -> Dict[str, Any]:
+    def issue_grant(self, index: int, source: str) -> Dict[str, Any]:
         """Mint a one-shot grant for step ``index``. Only the operator source may; autonomy/voice/core never."""
         with self._lock:
             if source != OPERATOR:
@@ -191,11 +198,12 @@ class CharacterizationSession:
             if index >= len(self._protocol) or step != self._protocol[index]:
                 raise CharacterizationRefused('E_PROTO', 'step is not the next step of the approved protocol')
             self._check_grant(grant, index, step)
+            self._used.add(index)                   # a validated grant is spent even if a later gate refuses (no retry)
+            self._next += 1
             self._check_static(step)
             self._check_dynamic(step)
-            self._used.add(index)
-            self._next += 1
             try:
+                self._check_live()                  # an abort that landed since the checks must win before any output
                 self._sink.apply(step)
                 self._hold(step.duration_ms)
             except CharacterizationRefused:
@@ -243,7 +251,13 @@ class CharacterizationSession:
             raise CharacterizationRefused('E_AUTH', 'grant is malformed')
         body = {k: grant[k] for k in ('sid', 'index', 'step', 'exp_ms')}
         mac = grant['mac']
-        if not isinstance(mac, str) or not hmac.compare_digest(mac, self._mac(body)):
+        try:
+            ok = (isinstance(mac, str) and mac.isascii() and type(body['index']) is int and type(body['exp_ms']) is int
+                  and isinstance(body['sid'], str) and isinstance(body['step'], str)
+                  and hmac.compare_digest(mac, self._mac(body)))
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
             raise CharacterizationRefused('E_AUTH', 'grant is not valid for this session')
         if body['sid'] != self.sid or body['index'] != index or body['step'] != step.digest():
             raise CharacterizationRefused('E_AUTH', 'grant is bound to a different step')
@@ -255,6 +269,9 @@ class CharacterizationSession:
     def _check_static(self, step: Step) -> None:
         """Checks that depend only on the step and the supplied limits."""
         lim = self._limits
+        if not all(v is None or (type(v) is int and v > 0) for v in
+                   (lim.wheel_duty_cap, lim.wheel_max_ms, lim.servo_pulse_min, lim.servo_pulse_max, lim.servo_max_ms)):
+            raise CharacterizationRefused('E_LIMIT', 'limits must be positive integers or unset')
         if not all(type(v) is int for v in (step.level, step.duration_ms)) or step.duration_ms <= 0:
             raise CharacterizationRefused('E_PROTO', 'level and duration must be integers, duration positive')
         if step.kind == 'wheel':
@@ -322,7 +339,8 @@ def build_candidate_calibration(provenance: str, *, wheel_sign: Optional[Sequenc
 def write_candidate(cal: Dict[str, Any], path: str, repo_root: str) -> None:
     """Write a candidate calibration to ``path``, refusing any location inside the repository (private data stays out)."""
     real, root = os.path.realpath(path), os.path.realpath(repo_root)
-    if real == root or real.startswith(root + os.sep):
+    nreal, nroot = os.path.normcase(real).lower(), os.path.normcase(root).lower()   # case-insensitive filesystems (macOS)
+    if nreal == nroot or nreal.startswith(nroot + os.sep):
         raise CharacterizationRefused('E_PRIVATE', 'candidate calibration must be written outside the repository')
     fd = os.open(real, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'w', encoding='utf-8') as fh:
