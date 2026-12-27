@@ -153,6 +153,28 @@ class TestArbiterIntegration(unittest.TestCase):
         arb = self.make(hal)
         self.assertEqual(arb.arm()['status'], 'blocked')
 
+    def test_armed_with_unknown_or_lost_report_zeroes_and_disarms(self):
+        hal = StubBoardHAL()
+        arb = self.make(hal)
+        self.assertEqual(arb.arm()['status'], 'armed')
+        hal.rep = report('UNKNOWN')
+        arb.check_safety()
+        self.assertFalse(arb.get_state().armed)
+        hal2 = StubBoardHAL()
+        arb2 = self.make(hal2)
+        self.assertEqual(arb2.arm()['status'], 'armed')
+        hal2.rep = None
+        arb2.battery._stale_ms = 1                       # let the last report age out quickly
+        import time as _t
+        _t.sleep(0.05)
+        arb2.check_safety()
+        self.assertFalse(arb2.get_state().armed)
+
+    def test_boolean_mv_is_not_a_reading(self):
+        m = BoardBatteryMirror(lambda: report('OK', mv=True), stale_ms=1000)
+        m.tick(False)
+        self.assertIsNone(m.last_mv)
+
     def test_sim_backend_keeps_the_local_simulated_source(self):
         arb = self.make(StubBoardHAL(backend='sim'))
         self.assertNotIsInstance(arb.battery, BoardBatteryMirror)

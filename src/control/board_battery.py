@@ -61,7 +61,8 @@ class BoardBatteryMirror(BatteryMonitor):
                 break
         if self.state in _FAULTING and self.latched is None:
             self.latched = self.state                    # fail closed even before the board's fault list catches up
-        self.last_mv = self._report['battery'].get('mv') if isinstance(self._report['battery'].get('mv'), int) else None
+        mv = self._report['battery'].get('mv')
+        self.last_mv = mv if type(mv) is int else None
 
     def arm_permitted(self, t_ms: Optional[int] = None):
         now = self.now_ms() if t_ms is None else t_ms
