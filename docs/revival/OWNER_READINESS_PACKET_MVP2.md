@@ -8,17 +8,19 @@
 `S0 live camera` → `A1 battery triage` → `A2 owner decisions` → `A3 clean DEV card and vendor containment` → `A4 security deployment check` → `A5 cutoff (L2)` → `A6 battery telemetry (L2)` → `A7 characterization (L3)` → `A8 failsafe matrix (L3)` → `A9 floor-load (L3F)` → `A10 supervised teleop acceptance (L4)`.
 
 Two limits are not software-only:
-1. **No hardware backend exists.** The board contract, simulator, safety logic, arbiter integration and browser UI are done in simulation; legacy vendor scripts are quarantined (#127). Real wheel/servo/telemetry access needs the interim `vendor-private` backend (E4.6, **P11, Open**) or our own protocol backend (E4.7, blocked on the P10 provenance decision and ADR-0008 step 2). ADR-0008 is **Proposed**: item 3 *describes* the interim route (BENCH only, owner devices, loaded from private storage, never distributed, behind an explicit flag) but nothing has approved it. **Decision D-A = P11.** Engineering proposal if you approve: the repository holds only the loader, its plugin interface and a fake adapter with tests; the adapter that calls the vendor SDK stays in `~/jarvis-private/`, so no vendor identifiers enter the repository. D-A does **not** waive ADR-0008 step 2 (vendor terms, sources, provenance model) for E4.7. Without D-A, even **A5/A6** (telemetry reads, cutoff test) cannot access the board, so D-A gates A5 onward.
+1. **No hardware backend exists.** The board contract, simulator, safety logic, arbiter integration and browser UI are done in simulation; legacy vendor scripts are quarantined (#127). Real wheel/servo/telemetry access needs the interim `vendor-private` backend (E4.6, **P11, Open**) or our own protocol backend (E4.7, blocked on the P10 provenance decision and ADR-0008 step 2). ADR-0008 is **Proposed**: item 3 *describes* the interim route (BENCH only, owner devices, loaded from private storage, never distributed, behind an explicit flag) but nothing has approved it. **Decision D-A = P11.** Engineering proposal if you approve: the repository holds only the loader, its plugin interface and a fake adapter with tests; the adapter that calls the vendor SDK stays in `~/jarvis-private/`, so no vendor identifiers enter the repository. D-A does **not** waive ADR-0008 step 2 (vendor terms, sources, provenance model) for E4.7. Without D-A, even **A5/A6** (telemetry reads, cutoff test) cannot access the board, so D-A gates A5 onward. **D-A is a BENCH-only approval (A5-A8: powered, wheels lifted, mode BENCH). It is not permission for floor load (A9, L3F) or supervised floor teleop (A10, L4); those need the separate decision D-B in section 2 and are marked BLOCKED until you decide it.**
 2. **Everything from A5 on is owner-attended hardware work** with physical battery protection (R18, which carries through every powered activity A5-A10).
 
 ## 2. Decisions to make together (no physical action)
 | ID | Decision | Entry / what you do | Evidence | Recommendation | Gates |
 |---|---|---|---|---|---|
-| D-A (P11) | Allow the interim `vendor-private` backend, BENCH only, private install | Record the decision in `DECISIONS_PENDING.md` | Entry in the decision record | Allow, private install only | A5-A10 |
+| D-A (P11) | Allow the interim `vendor-private` backend, **BENCH only**, private install | Record the decision in `DECISIONS_PENDING.md` | Entry in the decision record | Allow, private install only | A5-A8 (L2/L3, wheels lifted) |
+| D-B (floor route) | Which backend route may drive the robot on the floor (L3F/L4, modes above BENCH). Options: (1) extend the interim `vendor-private` route beyond BENCH (needs an ADR-0008 amendment you write; engineering does not propose it), or (2) our own protocol backend E4.7 (needs P10 and ADR-0008 step 2). **Not decided.** | Decide the route after BENCH evidence (A5-A8) exists | Signed decision plus the ADR-0008 text change if (1) | Defer until A8 has passed; then choose | **A9 and A10 are BLOCKED until decided** |
+| Floor-driving approvals | Separate, per-activity approvals for A9 (L3F) and A10 (L4); the guardrail wording for floor operation (#108 option B covers bench sessions only); NORMAL-mode policy ceilings from C2/C3 evidence (the compiled NORMAL ceilings are unset, so NORMAL cannot run) | After D-B and A8 | Each approval recorded before that activity | Ask only when A8 has passed | A9, A10 |
 | #108 | Battery-switch guardrail wording; **you** edit the guardrail text, Claude does not | Choose option B (bench sessions only) or keep as is | Edited and committed guardrail | B | any powered session (A5+) |
 | #106 | P32 final decision and acceptance of the specification (L1 implementation merged; the issue is open; **L2 is not approved**) | Review `P32_TELEMETRY_ONLY_DRAFT.md` | Decision recorded on #106 | Accept the specification | A5, A6 |
 | #105 | P34 final written procedure (L1 scope and draft were approved 2026-12-24; the draft is `P34_CHARACTERIZATION_DRAFT.md`) | Review the simulated flow (PR #148) and write the final procedure with limits from bench evidence | Approved procedure text | Approve after A5/A6 evidence exists | A7 |
-| P10 | ADR-0008 provenance model | Seek vendor terms; choose a model | Signed decision | Only needed for E4.7; not on this path if D-A is approved | E4.7 |
+| P10 | ADR-0008 provenance model | Seek vendor terms; choose a model | Signed decision | Needed for E4.7 only. It is not needed for BENCH (A5-A8) if D-A is approved; it **is** the route for floor driving unless D-B option (1) is chosen | E4.7, possibly D-B |
 
 ## 3. Software prerequisites (L1) and status
 | Item | Status |
@@ -27,9 +29,11 @@ Two limits are not software-only:
 | Operator auth, TLS, WS sessions (E5.2-E5.4); device identity (E5.1); pairing decision (P14); release verification library (E5.6) | Merged (libraries; deployment form in A4) |
 | Teleop UI, camera integration, portrait layout, telemetry sheet, real-browser harness | Merged |
 | P32 telemetry-only restriction | Merged (#137); follow-ups #140 |
-| Validated service config (#101), release packaging, board policy negotiation, handoff doc | Open PRs #138, #141, #144, #145, independently reviewed |
-| #105 simulated BENCH characterization flow | Open PR #148 |
-| Signed-updater integration, credential lifecycle | In progress / not started |
+| Validated service config (#101), release packaging, board policy negotiation, handoff doc | Open PRs #138, #141, #144, #145, independently reviewed (Codex and Claude); #138, #141, #144 are ready for your approval |
+| #105 simulated BENCH characterization flow | Open PR #148 (abort/apply ordering fixed with deterministic tests); hardware sink and API entry gated by #149 |
+| Signed-updater integration | Open PR #150 (manual update flow carries signed metadata; unsigned is a SIM-only dev exception); pre-deployment gates in #151 |
+| Credential lifecycle (rotate, expiry reporting, purge) | Open PR #152; follow-ups #153 (cross-process lock before any scheduled purge) |
+| Board battery report forwarding (E4.8) | Open PR #154; follow-ups #155 (before L2) |
 | E4.6 loader and fake adapter | Not started (needs D-A) |
 | Clean DEV provisioning (E3), board OS units | Blocked on Gate G3 and Ansible approval |
 | Real iPhone/iPad Safari check of the MVP 2 page | Owner device check (A4, A10) |
@@ -114,20 +118,21 @@ Each card: **Level / Entry / Owner actions / Equipment / Evidence / Pass-fail / 
 - Pass: every case and repetition within the **reviewed** bounds (provisional 300/500 ms), owner sign-off. Fail: any miss means E6.4 (Option B interlock) and a **full re-run**. Abort: cutoff on any uncontrolled output. Rollback: switch OFF.
 
 **A9 Floor-load characterization (E6.10), L3F.**
-- Entry: A8 passed; its own approval; tether or fenced area; protocol-specific low cap; owner at the cutoff.
+- Entry: **D-B decided (BLOCKED until then)**; A8 passed; its own approval, separate from the BENCH approvals; tether or fenced area; protocol-specific low cap; owner at the cutoff.
 - Owner actions: run the approved floor-contact steps. Equipment: tether or fence, marked floor grid, high-frame-rate camera, the cutoff.
 - Evidence: stopping time and distance, slip, strafe accuracy (reported separately from lifted-wheel results).
 - Pass: within reviewed bounds. Abort: any loss of control or leaving the fenced area. Rollback: cutoff, switch OFF.
 
 **A10 Supervised teleop and MVP 2 acceptance (E6.8), L4.**
-- Entry: evidence from **both** a passed C2 (A8) and a passed C3 (A9), bound to the deployed hardware, firmware, software and configuration versions; full validated calibration; E5 complete (pairing UX, release signing) and A4 repeated on the deployed build; E4.9 on hardware; E4.4 device checks on the robot; a guardrail decision that permits floor operation; no release-blocking findings; your explicit approval.
+- Entry: **D-B decided and its approvals recorded (BLOCKED until then)**; evidence from **both** a passed C2 (A8) and a passed C3 (A9), bound to the deployed hardware, firmware, software and configuration versions; full validated calibration; E5 complete (pairing UX, release signing) and A4 repeated on the deployed build; E4.9 on hardware; E4.4 device checks on the robot; a guardrail decision that permits floor operation; no release-blocking findings; your explicit approval.
 - Owner actions: drive, pan/tilt, E-stop, connection loss, lease expiry and restart behavior from iPhone, iPad and desktop browser with live camera and real telemetry, at reduced speed, supervised.
 - Equipment: the three clients, cutoff within reach, a clear floor area.
 - Evidence: acceptance record against the MVP 2 definition of done (issue #116).
 - Pass: every definition-of-done item met. Abort: E-stop or cutoff on any unexpected behavior. Rollback: E-stop, cutoff, switch OFF; revert to the previous release.
 
 ## 6. Owner calendar summary
-1. Now (no hardware): D-A, #108, #106; review PRs #138, #141, #144, #145, #148 and this packet; optionally approve Step 0.
+1. Now (no hardware): D-A (BENCH only), #108, #106; approve and merge #138, #141, #144 when ready; review #145, #148, #150, #152, #154 and this packet; optionally approve Step 0.
 2. Owner hardware at L0: A1.
 3. After approvals and software: A3, A4.
-4. Powered sessions, one at a time, each separately approved: A5, A6, A7, A8, A9, A10.
+4. BENCH powered sessions, one at a time, each separately approved: A5, A6, A7, A8.
+5. After A8 passes: decide D-B and the floor-driving approvals; only then A9 (L3F) and A10 (L4), each separately approved.
