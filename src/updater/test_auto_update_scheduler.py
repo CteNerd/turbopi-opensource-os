@@ -210,6 +210,7 @@ class TestMaybeRunAutoUpdate(unittest.TestCase):
             version='0.2.0',
             url='https://example.com/turbopi-0.2.0.tar.gz',
             checksum='a' * 64,
+            signed=None,  # no manifest assets in this fixture
         )
 
     @patch('main._datetime')
