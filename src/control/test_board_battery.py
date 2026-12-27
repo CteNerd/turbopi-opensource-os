@@ -104,6 +104,60 @@ class TestMirror(Rig):
         self.assertEqual(snap['threshold_provenance'], 'bench-evidence:x1')
         self.assertFalse(snap['physical_protection_verified'])
 
+    def test_ok_report_missing_or_malformed_required_fields_is_never_arm_permitted(self):
+        good = report('OK')
+        cases = {
+            'no mv': {**good, 'battery': {k: v for k, v in good['battery'].items() if k != 'mv'}},
+            'null mv': {**good, 'battery': {**good['battery'], 'mv': None}},
+            'bool mv': {**good, 'battery': {**good['battery'], 'mv': True}},
+            'huge mv': {**good, 'battery': {**good['battery'], 'mv': 10 ** 7}},
+            'no age': {**good, 'battery': {k: v for k, v in good['battery'].items() if k != 'age_ms'}},
+            'negative age': {**good, 'battery': {**good['battery'], 'age_ms': -1}},
+            'no provenance': {**good, 'battery': {k: v for k, v in good['battery'].items() if k != 'thresholds_provenance'}},
+            'no faults': {'battery': good['battery']},
+            'faults not a list': {**good, 'faults': 'none'},
+            'fault entry not a string': {**good, 'faults': [3]},
+        }
+        for name, rep in cases.items():
+            with self.subTest(name):
+                self.rep = rep
+                self.mirror = BoardBatteryMirror(lambda: self.rep, stale_ms=1000, clock=self.clock)
+                self.mirror.tick(False)
+                self.assertFalse(self.mirror.arm_permitted()[0])
+                self.assertIsNotNone(self.mirror.latched)
+        self.rep = good
+        self.mirror = BoardBatteryMirror(lambda: self.rep, stale_ms=1000, clock=self.clock)
+        self.mirror.tick(False)
+        self.assertTrue(self.mirror.arm_permitted()[0])                      # the control: a complete report is accepted
+
+    def test_the_boards_own_sample_age_counts_toward_staleness(self):
+        self.rep = report('OK')
+        self.rep['battery']['age_ms'] = 5000                                 # the board's sample was already old on arrival
+        self.mirror.tick(False)
+        self.assertEqual(self.mirror.state, BatteryState.STALE)
+        self.assertFalse(self.mirror.arm_permitted()[0])
+
+    def test_rereading_the_same_cached_report_does_not_renew_freshness(self):
+        cached = report('OK')                                                # the same object each time, like a HAL cache hit
+        m = BoardBatteryMirror(lambda: cached, stale_ms=1000, clock=self.clock)
+        m.tick(False)
+        self.assertTrue(m.arm_permitted()[0])
+        for _ in range(3):
+            self.clock.t += 0.4
+            m.tick(False)                                                    # polled again, but no new report ever arrived
+        self.assertEqual(m.state, BatteryState.STALE)
+        self.assertFalse(m.arm_permitted()[0])
+        self.clock.t += 0.1
+        cached2 = report('OK')                                               # a genuinely new report renews it
+        m._source = lambda: cached2
+        m.tick(False)
+        self.assertTrue(m.arm_permitted()[0])
+
+    def test_arm_is_refused_when_time_steps_past_stale_between_tick_and_arm(self):
+        self.mirror.tick(False)
+        self.clock.t += 1.5
+        self.assertFalse(self.mirror.arm_permitted()[0])
+
     def test_invalid_stale_ms_is_rejected(self):
         for bad in (0, -1, True, 1.5):
             with self.assertRaises(ValueError):

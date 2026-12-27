@@ -282,6 +282,10 @@ class TestBoardSnapshot(BoardRig):
         hal = BoardMotorHAL(link, config=self.cfg)
         snap = hal.board_snapshot()
         self.assertIn('state', snap['battery'])
+        from control.board_battery import BoardBatteryMirror
+        m = BoardBatteryMirror(lambda: snap, stale_ms=1000)             # the simulated board's real report satisfies the contract
+        m.tick(False)
+        self.assertEqual(m.reason, 'board_report', m.snapshot())
         self.assertIs(hal.board_snapshot(), snap)                 # cached inside the rate limit
         self.server.shutdown()
         hal._snapshot_at = 0.0                                    # cache expired and the link is gone

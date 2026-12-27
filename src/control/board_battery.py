@@ -34,7 +34,8 @@ class BoardBatteryMirror(BatteryMonitor):
             snap = self._source()
         except Exception:
             snap = None
-        if isinstance(snap, dict) and isinstance(snap.get('battery'), dict):
+        # Freshness is judged from when a NEW report arrived. Re-reading the same cached object never renews it.
+        if isinstance(snap, dict) and isinstance(snap.get('battery'), dict) and snap is not self._report:
             self._report, self._report_ms = snap, now
         self._classify_report(now)
 
@@ -42,16 +43,22 @@ class BoardBatteryMirror(BatteryMonitor):
         if self._report is None:
             self.state, self.latched, self.reason = BatteryState.UNKNOWN, None, 'no_board_report'
             return
-        if now - self._report_ms > self._stale_ms:
+        battery = self._report['battery']
+        faults = self._report.get('faults')
+        age = battery.get('age_ms')
+        # The sample was already this old when the report arrived; add the time it has waited here.
+        sample_age_ms = (age if type(age) is int and age >= 0 else 0) + (now - self._report_ms)
+        if now - self._report_ms > self._stale_ms or sample_age_ms > self._stale_ms:
             self.state, self.reason = BatteryState.STALE, 'board_report_stale'
         else:
             try:
-                self.state = BatteryState(self._report['battery'].get('state'))
+                self.state = BatteryState(battery.get('state'))
                 self.reason = 'board_report'
             except ValueError:
                 self.state, self.reason = BatteryState.SENSOR_FAULT, 'board_report_malformed'
+            if self.state == BatteryState.OK and not self._complete(battery, faults):
+                self.state, self.reason = BatteryState.SENSOR_FAULT, 'board_report_incomplete'
         self.latched = None
-        faults = self._report.get('faults')
         for code in faults if isinstance(faults, list) else ():
             if isinstance(code, str) and code.startswith(_FAULT_PREFIX):
                 try:
@@ -63,6 +70,14 @@ class BoardBatteryMirror(BatteryMonitor):
             self.latched = self.state                    # fail closed even before the board's fault list catches up
         mv = self._report['battery'].get('mv')
         self.last_mv = mv if type(mv) is int else None
+
+    @staticmethod
+    def _complete(battery: dict, faults) -> bool:
+        """An OK report must carry the raw sample, its age, its provenance and a well-formed fault list."""
+        mv, age = battery.get('mv'), battery.get('age_ms')
+        return (type(mv) is int and 0 <= mv <= 100000 and type(age) is int and age >= 0
+                and isinstance(battery.get('thresholds_provenance'), str)
+                and isinstance(faults, list) and all(isinstance(f, str) for f in faults))
 
     def arm_permitted(self, t_ms: Optional[int] = None):
         now = self.now_ms() if t_ms is None else t_ms
