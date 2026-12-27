@@ -234,12 +234,21 @@ def default_getter():
         return lambda key, default=None: os.environ.get(key, default)
 
 
+def signing_required(get) -> bool:
+    """Signed updates are required unless UPDATER_REQUIRE_SIGNED is explicitly off AND the mode is exactly SIM.
+
+    The unsigned path is a development-only exception: in BENCH/NORMAL/AUTONOMY (or any unrecognised mode) the
+    setting is ignored and signing stays required."""
+    off = str(get('UPDATER_REQUIRE_SIGNED', 'true')).strip().lower() in ('0', 'false', 'no', 'off')
+    return not (off and str(get('JARVIS_MODE', 'SIM') or 'SIM').strip().upper() == 'SIM')
+
+
 def from_settings(get) -> Optional[SignedUpdateGate]:
     """Build the gate from a ``get(key, default)`` accessor, or None when signing is not required.
 
     ``UPDATER_REQUIRE_SIGNED`` defaults to true: with no setting the updater refuses unsigned releases.
     """
-    if str(get('UPDATER_REQUIRE_SIGNED', 'true')).strip().lower() in ('0', 'false', 'no', 'off'):
+    if not signing_required(get):
         return None
     evidence = [x.strip() for x in str(get('JARVIS_EVIDENCE_IDS', '') or '').split(',') if x.strip()]
     return SignedUpdateGate(get('UPDATER_TRUST_DIR', '/etc/jarvis/trust'), get('UPDATER_STATE_FILE', '/var/lib/turbopi/update-state.json'),

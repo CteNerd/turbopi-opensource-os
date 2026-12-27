@@ -127,6 +127,12 @@ def _cfg(key: str):
     return active_config()[key]
 
 
+def _signing_required() -> bool:
+    """Same policy as the updater (E5.6): unsigned is a development-only exception, honoured only in SIM mode."""
+    off = str(_cfg('UPDATER_REQUIRE_SIGNED')).strip().lower() in ('0', 'false', 'no', 'off')
+    return not (off and str(_cfg('JARVIS_MODE')).strip().upper() == 'SIM')
+
+
 #: Fallback version when neither the release symlink nor VERSION is available.
 #: Single source of truth for the default; tests assert against this constant.
 DEFAULT_VERSION = '0.1.18'
@@ -690,10 +696,18 @@ def fetch_latest_stable_release() -> Optional[Dict]:
                 if checksum_match:
                     checksum = checksum_match.group(1).lower()
             
+            manifest_url = sig_url = None
+            for asset in assets:
+                if asset.get('name') == 'manifest.json':
+                    manifest_url = asset.get('browser_download_url')
+                elif asset.get('name') == 'manifest.json.minisig':
+                    sig_url = asset.get('browser_download_url')
             return {
                 'version': version,
                 'url': url,
-                'checksum': checksum
+                'checksum': checksum,
+                'manifest_url': manifest_url,
+                'sig_url': sig_url,
             }
     except urllib.error.HTTPError as e:
         logging.error(f"HTTP error fetching latest release: {e.code} {e.reason}")
@@ -709,7 +723,8 @@ def fetch_latest_stable_release() -> Optional[Dict]:
         return None
 
 
-def trigger_system_update(version: str, url: str, checksum: str) -> None:
+def trigger_system_update(version: str, url: str, checksum: str,
+                          manifest_url: Optional[str] = None, sig_url: Optional[str] = None) -> None:
     """
     Trigger a system update asynchronously via trigger file IPC.
     
@@ -735,6 +750,8 @@ def trigger_system_update(version: str, url: str, checksum: str) -> None:
             'version': version,
             'url': url,
             'checksum': checksum,
+            'manifest_url': manifest_url,        # signed-release metadata (E5.6); the updater verifies, never trusts it
+            'sig_url': sig_url,
             'timestamp': datetime.now(timezone.utc).isoformat()
         }
         
@@ -1851,6 +1868,13 @@ class APIHandler(BaseHTTPRequestHandler):
             if not checksum:
                 self.send_error(500, "No checksum available for latest release - cannot verify integrity")
                 return
+
+            manifest_url = latest_release.get('manifest_url')
+            sig_url = latest_release.get('sig_url')
+            if _signing_required() and not (manifest_url and sig_url):
+                # The updater refuses unsigned releases (E5.6): say so now instead of accepting a trigger that cannot succeed.
+                self.send_error(409, "Latest release has no signed manifest; signed updates are required")
+                return
             
             # Check if update is needed
             if not is_newer_version(current_version, latest_version):
@@ -1870,7 +1894,7 @@ class APIHandler(BaseHTTPRequestHandler):
             # Start update in background thread
             update_thread = threading.Thread(
                 target=trigger_system_update,
-                args=(latest_version, download_url, checksum),
+                args=(latest_version, download_url, checksum, manifest_url, sig_url),
                 daemon=True
             )
             update_thread.start()
