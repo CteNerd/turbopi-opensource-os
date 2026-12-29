@@ -130,6 +130,8 @@ class ControlArbiter:
         # An invalid configuration raises ConfigError (E_CONFIG) before any HAL exists.
         self.config = config or get_config()
         self._telemetry_only = bool(self.config.get('JARVIS_SIM_TELEMETRY_ONLY'))
+        # P34 (#105): the owner of an active simulated characterization session, if any.
+        self._characterization = None
         self.motor_hal = motor_hal or create_motor_hal_from_env(self.config)
         self.head_hal = head_hal or create_head_hal_from_env(self.config)
         self.max_linear_speed = self.config['MAX_LINEAR_SPEED']
@@ -268,9 +270,51 @@ class ControlArbiter:
         command from another thread can restore output afterwards (PR #103 review)."""
         self._shutdown = True
         self._emit('shutdown')
+        self._abort_characterization('shutdown')
         self.autonomy_command = None
         self._zero_and_disarm()
         return {'status': 'shutdown'}
+
+    def _characterization_blocked(self) -> Dict[str, object]:
+        return {'status': 'blocked', 'code': 'E_MODE', 'message': 'characterization session active'}
+
+    @_locked
+    def begin_characterization(self, owner) -> Dict[str, object]:
+        """Reserve the arbiter for one simulated BENCH characterization session (P34, L1 SIM only).
+
+        Refused unless the arbiter is disarmed, E-stop is clear, the process is a SIM-mode
+        configuration, not in the P32 telemetry-only policy, and no session is already
+        active. While reserved, ordinary arm/drive/head/autonomy requests are blocked; STOP,
+        disarm and E-stop stay available. ``owner.abort(reason)`` is called on E-stop and shutdown.
+        """
+        if self._telemetry_only:
+            return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
+        if self._shutdown:
+            return self._shutdown_blocked()
+        if self.config.mode != 'SIM':
+            return {'status': 'blocked', 'code': 'E_MODE', 'message': 'characterization is SIM-only at L1'}
+        if self.estop_latched:
+            return {'status': 'blocked', 'message': 'E-Stop is latched'}
+        if self.motor_hal.get_state().armed:
+            return {'status': 'blocked', 'message': 'disarm before characterization'}
+        if self._characterization is not None:
+            return self._characterization_blocked()
+        self._characterization = owner
+        return {'status': 'ok'}
+
+    @_locked
+    def end_characterization(self, owner) -> None:
+        if self._characterization is owner:
+            self._characterization = None
+
+    def _abort_characterization(self, reason: str) -> None:
+        owner = self._characterization
+        if owner is not None:
+            try:
+                owner.abort(reason)
+            except Exception:          # an owner failure must never block a safety transition
+                logger.exception('characterization abort failed')
+            self._characterization = None     # an aborted session never keeps the reservation (no leak if end() is forgotten)
 
     @_locked
     def get_state(self) -> ControlState:
@@ -319,6 +363,8 @@ class ControlArbiter:
         """Arm control path unless E-Stop is latched."""
         if self._telemetry_only:
             return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
+        if self._characterization is not None:
+            return self._characterization_blocked()
         if self._shutdown:
             return self._shutdown_blocked()
         if self.estop_latched:
@@ -367,6 +413,7 @@ class ControlArbiter:
     @_locked
     def disarm(self) -> Dict[str, object]:
         """Disarm control path and stop all motion."""
+        self._abort_characterization('disarm')
         was_armed = self.motor_hal.get_state().armed
         try:
             self.motor_hal.disarm()
@@ -385,6 +432,7 @@ class ControlArbiter:
         """Latch E-Stop and force immediate stop/disarm."""
         self.estop_latched = True
         self._emit('estop')
+        self._abort_characterization('estop')
         self._leave_armed()
         try:
             # A board-backed HAL latches the board's own E-stop (survives sessions, E4.11).
@@ -439,6 +487,8 @@ class ControlArbiter:
         a command from an earlier epoch is rejected with E_SESSION."""
         if self._telemetry_only:
             return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
+        if self._characterization is not None:
+            return self._characterization_blocked()
         if self._shutdown:
             return self._shutdown_blocked()
         self._poll_battery()
@@ -477,6 +527,8 @@ class ControlArbiter:
         """Apply autonomous behavior command unless manual control has priority."""
         if self._telemetry_only:
             return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
+        if self._characterization is not None:
+            return self._characterization_blocked()
         if self._shutdown:
             return self._shutdown_blocked()
         self._poll_battery()
@@ -517,6 +569,8 @@ class ControlArbiter:
         """Apply safe camera head pan/tilt command."""
         if self._telemetry_only:
             return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
+        if self._characterization is not None:
+            return self._characterization_blocked()
         if self._shutdown:
             return self._shutdown_blocked()
         if self.estop_latched:
@@ -538,6 +592,8 @@ class ControlArbiter:
         """Center camera head to configured neutral position."""
         if self._telemetry_only:
             return {'status': 'blocked', 'code': 'E_MODE', 'message': 'SIM telemetry-only policy'}
+        if self._characterization is not None:
+            return self._characterization_blocked()
         if self._shutdown:
             return self._shutdown_blocked()
         if self.estop_latched:
@@ -557,6 +613,7 @@ class ControlArbiter:
     @_locked
     def stop(self) -> Dict[str, object]:
         """Stop motion while preserving arm state."""
+        self._abort_characterization('stop')
         try:
             self.motor_hal.stop()
         except MotorSafetyError as exc:
@@ -573,6 +630,7 @@ class ControlArbiter:
 
         Zero output and DISARM (interface 4.1): the old session's commands are
         fenced by the epoch change and a new session must arm explicitly."""
+        self._abort_characterization('on_disconnect')
         self.deadman_triggered = True
         result = self.stop()
         self.disarm()
