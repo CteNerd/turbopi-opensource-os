@@ -58,6 +58,9 @@ A frame is exactly one UTF-8 JSON object followed by one `\n`, at most **4096 by
 
 Status: **approved by the owner 2026-12-22** (see `DECISIONS_PENDING.md`, P33 / #107). The S1-6 sim board enforces it: a BENCH profile rejects every non-operator `drive` source (`E_MODE`); an AUTONOMY profile accepts `operator`, `behavior` and `core` but never `voice`; plain `SIM` accepts all four.
 
+## Client-side policy negotiation (E4.3, L1)
+The API does not trust a `hello` blindly. `board.client.check_hello` compares it with the API's own configuration on **every** connect, including reconnects: `proto` is 1; `mode` equals the API's `JARVIS_MODE`; mode `SIM` if and only if backend `sim`; `limits.lease_max_ms` is an integer in 1..the compiled lease ceiling; outside SIM, `evidence_ids` equal the API's `JARVIS_EVIDENCE_IDS` as sets. Any mismatch drops the session before any `arm` or `drive`, raises `BoardPolicyMismatch` (`E_MODE`, messages name rules, never values), and the HAL factory refuses to start. No contract change: `config_hash` is not compared (the board and API may legitimately load different files), and calibration comparison stays a board-side concern. Simulation only; not physical-safety evidence.
+
 ## Compatibility policy
 - `v` is the major version and equals the directory (`v1`). `hello.proto` negotiates it.
 - **Minor, additive changes** keep `v1`: a new optional request field, a new response `result` field, a new event, a new op that older peers never receive unless they negotiate it, a new error code. Because unknown fields are rejected, an additive change needs a **minor version** that is negotiated in `hello` before it is sent. A sender must never emit a field the peer has not negotiated.
