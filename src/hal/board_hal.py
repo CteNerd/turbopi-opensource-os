@@ -14,6 +14,7 @@ import time
 from typing import Dict, Optional, Tuple
 
 from board.client import BoardClient, BoardLinkError, BoardRejected, load_grant_key
+from config.evidence import parse_evidence_ids
 from config.schema import LEASE_MAX_MS
 from config import get_config
 from hal.head import BaseHeadHAL, HeadCalibration, HeadSafetyError
@@ -22,7 +23,7 @@ from hal.motor import BaseMotorHAL, MotorCalibration, MotorSafetyError, MotorSta
 logger = logging.getLogger(__name__)
 HEAD_MOVE_MS = 150
 
-_links: Dict[str, BoardClient] = {}
+_links: Dict[tuple, BoardClient] = {}
 _links_lock = threading.Lock()
 
 
@@ -35,16 +36,22 @@ def board_link(cfg, error_cls=MotorSafetyError) -> BoardClient:
     path, key_file = cfg['BOARD_SOCKET'], cfg['BOARD_GRANT_KEY_FILE']
     if not path or not key_file:
         raise error_cls('E_CONFIG: BOARD_SOCKET and BOARD_GRANT_KEY_FILE are required for the board backend')
+    try:
+        evidence = parse_evidence_ids(cfg.get('JARVIS_EVIDENCE_IDS', ''))
+    except ValueError as exc:
+        raise error_cls(f'E_CONFIG: {exc}') from exc
+    expected = {'mode': cfg.mode, 'lease_ceiling_ms': LEASE_MAX_MS, 'evidence_ids': evidence}
+    # The link is keyed by everything its policy expectation depends on, so a second config with a different mode or
+    # evidence can never reuse the first link's expectation (#146).
+    key = (path, cfg.mode, tuple(sorted(evidence)))
     with _links_lock:
-        link = _links.get(path)
+        link = _links.get(key)
         if link is None:
             try:
-                expected = {'mode': cfg.mode, 'lease_ceiling_ms': LEASE_MAX_MS,
-                            'evidence_ids': [x.strip() for x in str(cfg.get('JARVIS_EVIDENCE_IDS', '')).split(',') if x.strip()]}
                 link = BoardClient(path, load_grant_key(key_file), expected=expected)
             except (OSError, ValueError) as exc:
                 raise error_cls(f'E_CONFIG: grant key unusable: {exc}') from exc
-            _links[path] = link
+            _links[key] = link
     try:
         link.connect()
     except (BoardLinkError, BoardRejected) as exc:
@@ -64,15 +71,20 @@ class BoardMotorHAL(BaseMotorHAL):
         cfg = config or get_config()
         super().__init__(calibration=calibration or MotorCalibration.from_config(cfg))
         self.client = client
-        lease_cfg = int(cfg['CONTROL_LEASE_MS'])
-        lease_max = int(client.limits.get('lease_max_ms', lease_cfg) or lease_cfg)
-        self.lease_ms = max(1, min(lease_cfg, lease_max))
+        self._lease_cfg = int(cfg['CONTROL_LEASE_MS'])
         self.last_stop_failed = False
         self._last_vec = (0.0, 0.0, 0.0)
         self._last_sent = 0.0
         self._estop_polled_at = 0.0
         self._board_estop = False
         self._clock = time.monotonic             # injectable for deterministic tests
+
+    @property
+    def lease_ms(self) -> int:
+        """Recomputed from the CURRENT negotiated limits each time, so a reconnect to a board with a different
+        lease ceiling is honoured (#146)."""
+        lease_max = int(self.client.limits.get('lease_max_ms', self._lease_cfg) or self._lease_cfg)
+        return max(1, min(self._lease_cfg, lease_max))
 
     def backend_name(self) -> str:
         return self.client.backend or 'board'
