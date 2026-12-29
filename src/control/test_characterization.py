@@ -263,6 +263,24 @@ class TestAbort(Rig):
         self.assertEqual(s.abort_reason, 'zero_failed')
         self.refused('E_SESSION', s.run_step, W2, {})               # and the session never resumes
 
+    def test_zero_failure_latches_estop(self):
+        s = self.live()
+        self.sink.fail_zero = True
+        self.refused('E_ABORT', s.run_step, W1, s.issue_grant(0, 'operator'))
+        self.assertTrue(self.arbiter.get_state().estop_latched)
+
+    def test_ttl_expiring_during_a_hold_aborts_the_step(self):
+        s = self.live(session_ttl_s=1.0)
+        g = s.issue_grant(0, 'operator')
+        orig = s._sleep
+        def jump(dt):
+            self.now[0] += 2.0
+            orig(dt)
+        s._sleep = jump
+        self.refused('E_ABORT', s.run_step, W1, g)
+        self.assertEqual(s.abort_reason, 'session_expired')
+        self.assertFalse(self.sink.active)
+
     def test_session_expiry_aborts(self):
         s = self.live(session_ttl_s=1.0)
         g = s.issue_grant(0, 'operator')

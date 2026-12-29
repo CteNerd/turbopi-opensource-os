@@ -125,6 +125,7 @@ class CharacterizationSession:
         self._next = 0
         self._used: set = set()
         self._deadline = clock() + session_ttl_s
+        self._latching = False
         self._reserved = False
         self._ended = False
         self.abort_reason: Optional[str] = None
@@ -175,6 +176,13 @@ class CharacterizationSession:
             if self.abort_reason is None:
                 self.abort_reason = 'zero_failed'
             self._ended = True                      # zero not confirmed: the session can never continue
+            # #149: an unconfirmed zero is a safety failure of the sink: latch E-stop (once; the latch re-enters abort()).
+            if not self._latching:
+                self._latching = True
+                try:
+                    self._arbiter.engage_estop()
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------ grants (operator action)
     def issue_grant(self, index: int, source: str) -> Dict[str, Any]:
@@ -240,6 +248,8 @@ class CharacterizationSession:
             self.abort('estop')
         elif (state.battery or {}).get('state') != 'OK':
             self.abort('battery')
+        elif self._clock() > self._deadline:          # #149: the TTL also bounds a step in progress, not only its start
+            self.abort('session_expired')
 
     # ------------------------------------------------------------------ checks
     def _check_live(self) -> None:
