@@ -158,6 +158,29 @@ class TestMirror(Rig):
         self.clock.t += 1.5
         self.assertFalse(self.mirror.arm_permitted()[0])
 
+    def test_prior_fresh_ok_then_malformed_new_report_fails_closed_immediately(self):
+        for bad in ({}, {'battery': None}, {'battery': 'OK'}, {'battery': []}, 'garbage', 7, [], {'faults': []}):
+            with self.subTest(bad=bad):
+                m = BoardBatteryMirror(lambda: self.rep, stale_ms=1000, clock=self.clock)
+                self.rep = report('OK')
+                m.tick(False)
+                self.assertTrue(m.arm_permitted()[0])                    # a fresh OK report is in hand
+                self.rep = bad                                           # then an explicitly malformed response arrives
+                m.tick(False)
+                self.assertFalse(m.arm_permitted()[0])                   # not permitted, though the old report is fresh
+                self.assertEqual(m.latched, BatteryState.SENSOR_FAULT)
+                self.assertEqual(m.required_action(True), BatteryAction.FAULT)
+                self.rep = report('OK')                                  # a genuinely new valid report recovers it
+                m.tick(False)
+                self.assertTrue(m.arm_permitted()[0])
+
+    def test_absent_report_is_not_treated_as_malformed(self):
+        self.mirror.tick(False)
+        self.rep = None                                                  # transport failure: the last report simply ages out
+        self.mirror.tick(False)
+        self.assertTrue(self.mirror.arm_permitted()[0])
+        self.assertIsNone(self.mirror.latched)
+
     def test_invalid_stale_ms_is_rejected(self):
         for bad in (0, -1, True, 1.5):
             with self.assertRaises(ValueError):
@@ -228,6 +251,15 @@ class TestArbiterIntegration(unittest.TestCase):
         m = BoardBatteryMirror(lambda: report('OK', mv=True), stale_ms=1000)
         m.tick(False)
         self.assertIsNone(m.last_mv)
+
+    def test_armed_arbiter_is_zeroed_and_disarmed_by_a_malformed_board_report(self):
+        hal = StubBoardHAL()
+        arb = self.make(hal)
+        self.assertEqual(arb.arm()['status'], 'armed')
+        hal.rep = {'battery': 'garbage'}
+        arb.check_safety()
+        self.assertFalse(arb.get_state().armed)
+        self.assertEqual(arb.arm()['status'], 'blocked')
 
     def test_sim_backend_keeps_the_local_simulated_source(self):
         arb = self.make(StubBoardHAL(backend='sim'))

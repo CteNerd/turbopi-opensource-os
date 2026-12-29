@@ -23,6 +23,7 @@ class BoardBatteryMirror(BatteryMonitor):
         self._stale_ms = stale_ms
         self._report: Optional[dict] = None
         self._report_ms: Optional[int] = None
+        self._malformed = False
 
     # The arbiter feeds samples to local monitors; this one only reads the board's report.
     def on_sample(self, mv, t_ms=None, error=False, armed=False):
@@ -33,13 +34,23 @@ class BoardBatteryMirror(BatteryMonitor):
         try:
             snap = self._source()
         except Exception:
-            snap = None
+            snap = None                                      # transport failure: keep the last report, it ages out
+        # Absent (None) is a transport failure. Anything else that is not a well-formed report is an explicitly
+        # malformed response and fails closed at once, even if an earlier OK report is still fresh.
+        if snap is None:
+            pass
+        elif not (isinstance(snap, dict) and isinstance(snap.get('battery'), dict)):
+            self._malformed = True
         # Freshness is judged from when a NEW report arrived. Re-reading the same cached object never renews it.
-        if isinstance(snap, dict) and isinstance(snap.get('battery'), dict) and snap is not self._report:
-            self._report, self._report_ms = snap, now
+        elif snap is not self._report:
+            self._report, self._report_ms, self._malformed = snap, now, False
         self._classify_report(now)
 
     def _classify_report(self, now: int) -> None:
+        if self._malformed:
+            self.state, self.latched, self.reason = BatteryState.SENSOR_FAULT, BatteryState.SENSOR_FAULT, 'board_report_malformed'
+            self.last_mv = None
+            return
         if self._report is None:
             self.state, self.latched, self.reason = BatteryState.UNKNOWN, None, 'no_board_report'
             return
