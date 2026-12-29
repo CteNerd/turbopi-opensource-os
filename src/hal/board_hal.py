@@ -14,6 +14,7 @@ import time
 from typing import Dict, Optional, Tuple
 
 from board.client import BoardClient, BoardLinkError, BoardRejected, load_grant_key
+from config.schema import LEASE_MAX_MS
 from config import get_config
 from hal.head import BaseHeadHAL, HeadCalibration, HeadSafetyError
 from hal.motor import BaseMotorHAL, MotorCalibration, MotorSafetyError, MotorState, VelocityCommand
@@ -38,7 +39,9 @@ def board_link(cfg, error_cls=MotorSafetyError) -> BoardClient:
         link = _links.get(path)
         if link is None:
             try:
-                link = BoardClient(path, load_grant_key(key_file))
+                expected = {'mode': cfg.mode, 'lease_ceiling_ms': LEASE_MAX_MS,
+                            'evidence_ids': [x.strip() for x in str(cfg.get('JARVIS_EVIDENCE_IDS', '')).split(',') if x.strip()]}
+                link = BoardClient(path, load_grant_key(key_file), expected=expected)
             except (OSError, ValueError) as exc:
                 raise error_cls(f'E_CONFIG: grant key unusable: {exc}') from exc
             _links[path] = link
@@ -151,6 +154,21 @@ class BoardMotorHAL(BaseMotorHAL):
         except (BoardLinkError, BoardRejected):
             pass                                   # a dead link is handled by lease expiry and the link-loss paths
         return self._board_estop
+
+    def board_snapshot(self, max_age_s: float = 0.25):
+        """The board's own state snapshot (battery, faults), rate-limited. None when the link fails (E4.8 forwarding).
+
+        The API never classifies board data itself: the board owns battery policy; this only carries its report."""
+        now = self._clock()
+        cached = getattr(self, '_snapshot', None)
+        if cached is not None and now - self._snapshot_at < max_age_s:
+            return cached
+        self._snapshot_at = now
+        try:
+            self._snapshot = self.client.get_state()
+        except (BoardLinkError, BoardRejected):
+            self._snapshot = None
+        return self._snapshot
 
     def estop(self) -> None:
         self._lost()

@@ -40,6 +40,7 @@ except Exception as exc:
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from config import (ConfigError, active_config, arm_block_reason, config_file_mode, get_config, pending_restart,
                     reload_error, startup_config)
+from config import load_text as _load_config_text
 from control import ControlArbiter, ControlWebSocketBridge, FollowBehavior, TargetObservation
 from hal import CameraError, FakeCameraHAL, OpenCVCameraHAL
 from hal.camera import CameraCalibration
@@ -125,6 +126,12 @@ def _cfg(key: str):
     raising, so STOP, E-STOP and disarm requests are never blocked by a bad edit.
     """
     return active_config()[key]
+
+
+def _signing_required() -> bool:
+    """Same policy as the updater (E5.6): unsigned is a development-only exception, honoured only in SIM mode."""
+    off = str(_cfg('UPDATER_REQUIRE_SIGNED')).strip().lower() in ('0', 'false', 'no', 'off')
+    return not (off and str(_cfg('JARVIS_MODE')).strip().upper() == 'SIM')
 
 
 #: Fallback version when neither the release symlink nor VERSION is available.
@@ -215,6 +222,20 @@ def _cached_service_states() -> Dict[str, str]:
         return dict(states)
 
 
+def _candidate_config_valid(updated_lines, config_path) -> bool:
+    """A persisted config must pass the strict validator before it replaces the file (#101).
+
+    Refusing here leaves the existing file untouched, so a bad edit can never
+    produce a file that the service's ExecStartPre check would then reject.
+    """
+    try:
+        _load_config_text(''.join(updated_lines), source=config_path)
+    except ConfigError as exc:
+        logging.warning('Refusing to persist: candidate configuration is invalid (%s)', exc)
+        return False
+    return True
+
+
 def persist_wake_word_config(wake_word: Optional[str], enabled: Optional[bool]) -> bool:
     """Persist wake-word settings to config.env while preserving unrelated keys."""
     config_path = _cfg('CONFIG_ENV_PATH')
@@ -254,6 +275,12 @@ def persist_wake_word_config(wake_word: Optional[str], enabled: Optional[bool]) 
     for key, value in replacements.items():
         if key not in seen:
             updated_lines.append(f'{key}={value}\n')
+
+    if config_file_mode():
+        # JARVIS_CONFIG_FILE is authoritative and read-only to the service (#101).
+        return False
+    if not _candidate_config_valid(updated_lines, config_path):
+        return False
 
     try:
         if os.path.exists(config_path):
@@ -350,6 +377,12 @@ def persist_update_config(
     for key, value in replacements.items():
         if key not in seen:
             updated_lines.append(f'{key}={value}\n')
+
+    if config_file_mode():
+        # JARVIS_CONFIG_FILE is authoritative and read-only to the service (#101).
+        return False
+    if not _candidate_config_valid(updated_lines, config_path):
+        return False
 
     try:
         if os.path.exists(config_path):
@@ -533,7 +566,8 @@ def _battery_health() -> Dict[str, object]:
 def build_diagnostics_bundle() -> bytes:
     """Create gzipped tar diagnostics bundle with redacted logs/config."""
     health_snapshot = build_health_snapshot()
-    config_path = _cfg('DIAGNOSTICS_CONFIG_PATH')
+    # File mode: the authoritative source is JARVIS_CONFIG_FILE (#101); legacy mode keeps the old path.
+    config_path = os.environ.get('JARVIS_CONFIG_FILE') if config_file_mode() else _cfg('DIAGNOSTICS_CONFIG_PATH')
     config_raw = ''
     if os.path.exists(config_path):
         try:
@@ -690,10 +724,18 @@ def fetch_latest_stable_release() -> Optional[Dict]:
                 if checksum_match:
                     checksum = checksum_match.group(1).lower()
             
+            manifest_url = sig_url = None
+            for asset in assets:
+                if asset.get('name') == 'manifest.json':
+                    manifest_url = asset.get('browser_download_url')
+                elif asset.get('name') == 'manifest.json.minisig':
+                    sig_url = asset.get('browser_download_url')
             return {
                 'version': version,
                 'url': url,
-                'checksum': checksum
+                'checksum': checksum,
+                'manifest_url': manifest_url,
+                'sig_url': sig_url,
             }
     except urllib.error.HTTPError as e:
         logging.error(f"HTTP error fetching latest release: {e.code} {e.reason}")
@@ -709,7 +751,8 @@ def fetch_latest_stable_release() -> Optional[Dict]:
         return None
 
 
-def trigger_system_update(version: str, url: str, checksum: str) -> None:
+def trigger_system_update(version: str, url: str, checksum: str,
+                          manifest_url: Optional[str] = None, sig_url: Optional[str] = None) -> None:
     """
     Trigger a system update asynchronously via trigger file IPC.
     
@@ -735,6 +778,8 @@ def trigger_system_update(version: str, url: str, checksum: str) -> None:
             'version': version,
             'url': url,
             'checksum': checksum,
+            'manifest_url': manifest_url,        # signed-release metadata (E5.6); the updater verifies, never trusts it
+            'sig_url': sig_url,
             'timestamp': datetime.now(timezone.utc).isoformat()
         }
         
@@ -1851,6 +1896,13 @@ class APIHandler(BaseHTTPRequestHandler):
             if not checksum:
                 self.send_error(500, "No checksum available for latest release - cannot verify integrity")
                 return
+
+            manifest_url = latest_release.get('manifest_url')
+            sig_url = latest_release.get('sig_url')
+            if _signing_required() and not (manifest_url and sig_url):
+                # The updater refuses unsigned releases (E5.6): say so now instead of accepting a trigger that cannot succeed.
+                self.send_error(409, "Latest release has no signed manifest; signed updates are required")
+                return
             
             # Check if update is needed
             if not is_newer_version(current_version, latest_version):
@@ -1870,7 +1922,7 @@ class APIHandler(BaseHTTPRequestHandler):
             # Start update in background thread
             update_thread = threading.Thread(
                 target=trigger_system_update,
-                args=(latest_version, download_url, checksum),
+                args=(latest_version, download_url, checksum, manifest_url, sig_url),
                 daemon=True
             )
             update_thread.start()

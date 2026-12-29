@@ -3,7 +3,7 @@
 `api`, `control` and `hal` read configuration only through this package. Every load is validated, and anything invalid fails closed with `E_CONFIG`.
 
 ```sh
-cd src && python -m config.check /etc/turbopi/config.env   # exit 0 valid, 1 rejected, 2 usage/IO
+cd src && python -m config.check /etc/jarvis/jarvis.env   # exit 0 valid, 1 rejected, 2 usage/IO
 ```
 
 ## What is rejected
@@ -24,8 +24,8 @@ cd src && python -m config.check /etc/turbopi/config.env   # exit 0 valid, 1 rej
 - **Hardware backends and modes:** never take a default. At authorization level L1, every hardware configuration is rejected by design, because no hardware ceiling is approved yet (P25).
 
 ## Sources
-- With `JARVIS_CONFIG_FILE` set, that file is parsed strictly.
-- Otherwise the process environment is used. This is the current systemd `EnvironmentFile` deployment, where duplicates cannot be detected. Run `config.check` on the file before deploying.
+- With `JARVIS_CONFIG_FILE` set, that file is parsed strictly. This is the deployed form: the service units set it and run `config.check` in `ExecStartPre` (#101). Services read settings through `config.setting(key)`, which ignores the process environment in this mode.
+- Otherwise the process environment is used. This is the legacy `EnvironmentFile` form and the test default, where duplicates cannot be detected. Run `config.check` on the file before deploying.
 
 ## Secrets
 - Messages and CLI output never contain values of secret-class keys (`OPENAI_API_KEY`).

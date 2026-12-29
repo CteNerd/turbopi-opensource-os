@@ -216,3 +216,142 @@ class TestMessageGuard:
         assert g.check('{"type":"stop","seq":3}')[0]                   # stop is never rate-limited
         self.clock.t += 0.021
         assert g.check('{"type":"drive","seq":4,"linear":0.1}')[0]
+
+
+# ---- credential lifecycle (E5): rotation, expiry reporting, purge ----
+import pytest as _pytest  # noqa: E402
+
+
+class _Clock:
+    def __init__(self, t=1_700_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+@_pytest.fixture
+def lifecycle(tmp_path):
+    clock = _Clock()
+    return ClientStore(str(tmp_path / 'clients.json'), clock=clock), clock
+
+
+def test_rotate_replaces_the_token_and_keeps_name_role_and_audience(lifecycle):
+    store, _ = lifecycle
+    old_id, old_tok = store.issue('tablet', 'operator', 3600)
+    new_id, new_tok = store.rotate(old_id, 7200)
+    assert new_id != old_id and new_tok != old_tok
+    assert store.verify(old_tok) is None                       # revoked at once
+    p = store.verify(new_tok)
+    assert (p.name, p.role, p.audience) == ('tablet', 'operator', 'operator')
+
+
+def test_rotate_with_grace_keeps_the_old_token_until_the_grace_ends_and_never_extends_it(lifecycle):
+    store, clock = lifecycle
+    old_id, old_tok = store.issue('tablet', 'operator', 100)
+    store.rotate(old_id, 7200, grace_s=3600)                   # grace longer than the old life: capped at its own expiry
+    assert store.verify(old_tok) is not None
+    clock.t += 101
+    assert store.verify(old_tok) is None
+    id2, tok2 = store.issue('b', 'viewer', 7200)
+    store.rotate(id2, 7200, grace_s=60)
+    clock.t += 59
+    assert store.verify(tok2) is not None
+    clock.t += 2
+    assert store.verify(tok2) is None
+
+
+def test_rotate_cannot_revive_or_use_bad_arguments(lifecycle):
+    store, clock = lifecycle
+    cid, _tok = store.issue('x', 'viewer', 100)
+    for bad in (-1, 10 ** 12):
+        with _pytest.raises(ValueError):
+            store.rotate(cid, 100, grace_s=bad)
+    with _pytest.raises(ValueError):
+        store.rotate(cid, 0)
+    with _pytest.raises(ValueError):
+        store.rotate('nope', 100)
+    store.revoke(cid)
+    with _pytest.raises(ValueError):
+        store.rotate(cid, 100)                                  # revoked: no revival
+    cid2, _ = store.issue('y', 'viewer', 10)
+    clock.t += 11
+    with _pytest.raises(ValueError):
+        store.rotate(cid2, 100)                                 # expired: no revival
+    with _pytest.raises(ValueError):
+        store.rotate(cid2, 100, grace_s=True)                   # bool is not an int here
+
+
+def test_rotation_is_one_atomic_save(lifecycle, tmp_path):
+    store, _ = lifecycle
+    cid, _t = store.issue('x', 'operator', 3600)
+    store.rotate(cid, 3600)
+    again = ClientStore(str(tmp_path / 'clients.json'))
+    assert len(again.list()) == 2 and sum(1 for c in again.list() if c['revoked']) == 1
+    assert oct(os.stat(tmp_path / 'clients.json').st_mode & 0o777) == '0o600'
+
+
+def test_expiring_lists_only_active_tokens_inside_the_window(lifecycle):
+    store, clock = lifecycle
+    a, _ = store.issue('soon', 'viewer', 100)
+    store.issue('later', 'viewer', 10_000)
+    c, _ = store.issue('revoked', 'viewer', 50)
+    store.revoke(c)
+    assert [e['client_id'] for e in store.expiring(1000)] == [a]
+    assert 'token' not in store.expiring(1000)[0] and 'hash' not in store.expiring(1000)[0]
+    clock.t += 200
+    assert store.expiring(1000) == []
+
+
+def test_purge_removes_only_long_expired_records(lifecycle):
+    store, clock = lifecycle
+    old, _ = store.issue('old', 'viewer', 10)
+    live, tok = store.issue('live', 'viewer', 5_000_000)
+    clock.t += 100
+    assert store.purge(retain_s=1000) == 0                       # expired but recent: kept for audit
+    clock.t += 2000
+    assert store.purge(retain_s=1000) == 1
+    assert [c['client_id'] for c in store.list()] == [live] and store.verify(tok) is not None
+    with _pytest.raises(ValueError):
+        store.purge(retain_s=-1)
+
+
+def test_cli_rotate_expiring_and_purge(tmp_path, capsys):
+    from security.__main__ import main
+    d = str(tmp_path)
+    assert main(['--dir', d, 'issue', '--name', 'n', '--role', 'operator', '--days', '1']) == 0
+    cid = capsys.readouterr().out.split('client_id: ')[1].split()[0]
+    assert main(['--dir', d, 'expiring', '--days', '2']) == 0 and cid in capsys.readouterr().out
+    assert main(['--dir', d, 'rotate', cid, '--days', '2']) == 0
+    assert 'token (shown once)' in capsys.readouterr().out
+    assert main(['--dir', d, 'rotate', cid]) == 1                # now revoked: refused
+    assert 'error' in capsys.readouterr().err
+    assert main(['--dir', d, 'purge', '--days', '0']) == 0
+
+
+def test_rotation_carries_admin_role_and_core_audience_and_rejects_bool_ttl(lifecycle):
+    store, _ = lifecycle
+    cid, _t = store.issue('svc', 'admin', 3600, audience='core')
+    nid, tok = store.rotate(cid, 3600)
+    p = store.verify(tok, audience='core')
+    assert (p.role, p.audience) == ('admin', 'core') and store.verify(tok, audience='operator') is None
+    with _pytest.raises(ValueError):
+        store.rotate(nid, True)
+
+
+def test_purged_and_revoked_tokens_stay_unusable(lifecycle):
+    store, clock = lifecycle
+    gone, gone_tok = store.issue('gone', 'viewer', 10)
+    rev, rev_tok = store.issue('rev', 'viewer', 5_000_000)
+    store.revoke(rev)
+    clock.t += 100
+    store.purge(retain_s=50)
+    assert store.verify(gone_tok) is None and store.principal(gone) is None
+    assert store.verify(rev_tok) is None                          # revoked but unexpired record is kept and still refused
+    assert any(c['client_id'] == rev for c in store.list())
+
+
+def test_cli_purge_rejects_a_negative_window_cleanly(tmp_path, capsys):
+    from security.__main__ import main
+    assert main(['--dir', str(tmp_path), 'purge', '--days', '-1']) == 1
+    assert 'error' in capsys.readouterr().err

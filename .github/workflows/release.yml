@@ -15,6 +15,7 @@ name: CI / Release
 #   src/hal/
 #   src/vision/
 #   src/voice/
+#   src/board/ src/camera/ src/security/   (imported by the API; #139)
 #   systemd/turbopi-api.service
 #   systemd/turbopi-ui.service
 #   systemd/turbopi-updater.service
@@ -106,12 +107,18 @@ jobs:
           done
 
           # Copy source modules (skip test files and __pycache__)
-          for module in api ui updater config control hal vision voice; do
-            [ -d "src/$module" ] || continue
+          for module in api ui updater config control hal vision voice board camera security; do
+            if [ ! -d "src/$module" ]; then echo "ERROR: listed module src/$module is missing" >&2; exit 1; fi
             mkdir -p "$STAGING/src/$module"
             find "src/$module" -maxdepth 1 -name "*.py" \
               ! -name "test_*.py" ! -name "manual_test_*.py" \
               -exec cp {} "$STAGING/src/$module/" \;
+          done
+
+          # Static teleop assets served by the API (src/ui/teleop; no tests, no .py).
+          mkdir -p "$STAGING/src/ui/teleop"
+          for asset in index.html teleop.js teleop_logic.js teleop.css; do
+            cp "src/ui/teleop/$asset" "$STAGING/src/ui/teleop/$asset"
           done
 
           # Create bin launcher scripts
@@ -153,7 +160,7 @@ jobs:
           # Smoke-check that the required directories and executables are present.
           tar -tzf "turbopi-$VERSION.tar.gz" | grep -E '^./bin/(api|ui|updater|wake-word)$' | sort
           for required in ./bin/api ./bin/ui ./bin/updater ./bin/wake-word \
-                          ./src/api/main.py ./src/ui/main.py ./src/updater/main.py ./src/voice/main.py \
+                          ./src/api/main.py ./src/ui/main.py ./src/updater/main.py ./src/voice/main.py ./src/security/service.py ./src/camera/upstream.py ./src/board/client.py \
                           ./systemd/turbopi-api.service ./systemd/turbopi-ui.service ./systemd/turbopi-updater.service \
                           ./systemd/turbopi-wake-word.service; do
             if ! tar -tzf "turbopi-$VERSION.tar.gz" | grep -qF "$required"; then
@@ -162,6 +169,24 @@ jobs:
             fi
           done
           echo "Tarball structure OK"
+
+      - name: Verify the release imports from its own tree
+        run: |
+          # Extract and import what the services import, from the tarball only (no network,
+          # no devices; hal falls back to simulation). Catches an unpackaged module (#139).
+          X="$(mktemp -d)"
+          tar -xzf "turbopi-$VERSION.tar.gz" -C "$X"
+          for asset in index.html teleop.js teleop_logic.js teleop.css; do
+            [ -f "$X/src/ui/teleop/$asset" ] || { echo "ERROR: missing teleop asset $asset" >&2; exit 1; }
+          done
+          (cd "$X" && python3 -I -c "
+          import sys
+          sys.path.insert(0, 'src')
+          import config, control, hal, hal.board_hal, camera.upstream, camera.server
+          import security.auth, security.service, security.tls, security.wsguard, security.policy
+          import board.client, board.core
+          print('release imports OK')
+          ")
 
       - name: Publish GitHub Release
         env:
