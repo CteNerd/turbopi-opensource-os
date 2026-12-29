@@ -16,6 +16,8 @@ import logging
 import threading
 from typing import Optional, Callable
 from dataclasses import dataclass
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from config import setting as _setting  # validated source in file mode (#101)
 
 
 @dataclass
@@ -56,12 +58,12 @@ class WakeWordEngine:
         
     def _load_config_from_env(self) -> WakeWordConfig:
         """Load configuration from environment variables"""
-        wake_word = os.environ.get('WAKE_WORD', 'Jarvis')
-        enabled = os.environ.get('WAKE_WORD_ENABLED', 'true').lower() == 'true'
+        wake_word = _setting('WAKE_WORD', 'Jarvis')
+        enabled = _setting('WAKE_WORD_ENABLED', 'true').lower() == 'true'
         
         # Parse timeout with error handling
         default_timeout = 5
-        timeout_str = os.environ.get('WAKE_WORD_TIMEOUT', str(default_timeout))
+        timeout_str = _setting('WAKE_WORD_TIMEOUT', str(default_timeout))
         try:
             timeout = int(timeout_str)
         except ValueError:
