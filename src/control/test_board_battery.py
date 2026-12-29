@@ -35,6 +35,20 @@ class Rig(unittest.TestCase):
 
 
 class TestMirror(Rig):
+    def test_arm_refused_when_the_clock_steps_past_stale_ms_and_age_never_exceeds_it_next_to_ok(self):
+        self.mirror.tick(False)
+        self.assertTrue(self.mirror.arm_permitted()[0])
+        self.clock.t += 0.95                      # 950 ms waited + 10 ms sample age: still fresh
+        snap = self.mirror.snapshot()
+        self.assertEqual(snap['state'], 'OK')
+        self.assertLessEqual(snap['age_ms'], 1000)
+        self.clock.t += 0.10                      # the clock steps past stale_ms without any new tick
+        ok, why = self.mirror.arm_permitted()
+        self.assertFalse(ok)
+        snap = self.mirror.snapshot()
+        self.assertEqual(snap['state'], 'STALE')
+        self.assertTrue(snap['latched'])
+
     def test_no_report_is_unknown_and_refuses_arming(self):
         self.rep = None
         self.mirror.tick(False)
@@ -194,19 +208,47 @@ class StubBoardHAL(SimulatedMotorHAL):
         super().__init__()
         self.backend = backend
         self.rep = report()
+        self.fetches = 0
+        self.fetch_lock_owned = []
+        self.arb = None
+        self._cache = self.rep
 
     def backend_name(self):
         return self.backend
 
     def board_snapshot(self, max_age_s=0.25):
-        return self.rep
+        self.fetches += 1
+        if self.arb is not None:
+            self.fetch_lock_owned.append(self.arb._lock._is_owned())
+        self._cache = self.rep
+        return self._cache
+
+    def board_snapshot_cached(self):
+        return self._cache
 
 
 class TestArbiterIntegration(unittest.TestCase):
     def make(self, hal, **cfg):
+        cfg.setdefault('HAL_MOTOR_BACKEND', 'board')
         arb = ControlArbiter(motor_hal=hal, head_hal=SimulatedHeadHAL(), config=validate(cfg))
+        hal.arb = arb
         self.addCleanup(arb.shutdown)
         return arb
+
+    def test_selection_ignores_the_board_reported_backend_name(self):
+        # #155: a board that claims to be 'sim' must not select the local simulated monitor under HAL_MOTOR_BACKEND=board.
+        arb = self.make(StubBoardHAL(backend='sim'))
+        self.assertIsInstance(arb.battery, BoardBatteryMirror)
+
+    def test_board_io_never_runs_under_the_arbiter_lock_and_estop_does_no_io(self):
+        hal = StubBoardHAL()
+        arb = self.make(hal)
+        arb.arm(); arb.heartbeat(); arb.get_state()
+        self.assertGreater(hal.fetches, 0)
+        self.assertFalse(any(hal.fetch_lock_owned))
+        n = hal.fetches
+        arb.engage_estop(); arb.stop(); arb.disarm()
+        self.assertEqual(hal.fetches, n)
 
     def test_non_sim_board_uses_the_mirror_and_the_ui_sees_the_board_report(self):
         hal = StubBoardHAL()
@@ -262,7 +304,7 @@ class TestArbiterIntegration(unittest.TestCase):
         self.assertEqual(arb.arm()['status'], 'blocked')
 
     def test_sim_backend_keeps_the_local_simulated_source(self):
-        arb = self.make(StubBoardHAL(backend='sim'))
+        arb = self.make(StubBoardHAL(backend='sim'), HAL_MOTOR_BACKEND='sim')
         self.assertNotIsInstance(arb.battery, BoardBatteryMirror)
 
     def test_telemetry_only_policy_never_uses_the_mirror(self):

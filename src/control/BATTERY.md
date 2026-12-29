@@ -47,3 +47,9 @@ The same block appears in `GET /control/state` as `battery`, with a sibling `bat
 | `thresholds` | object or null | `warn_mv`, `low_mv`, `critical_mv`, `hysteresis_mv`, `stale_ms` |
 | `threshold_provenance` | string or null | `synthetic-sim-default`, or `config:<file\|env>` |
 | `physical_protection_verified` | bool | Always `false` until hardware validation (L2+) |
+
+## Board battery mirror: pre-L2 behavior notes (#155)
+- **Selection:** the mirror is chosen by the configured `HAL_MOTOR_BACKEND` (anything but `sim`) and the HAL's report interface, never by the board-reported `backend_name()` string.
+- **No network I/O under the arbiter lock:** the board report is fetched before the lock is taken and the mirror reads only the cached copy. Safety-stop paths (E-stop, stop, disarm, disconnect, shutdown) never fetch. A fetch already in flight can still hold the board client's own lock for at most the client timeout (default 1 s); the board's lease expiry zeroes output regardless. A stale or missing cache fails closed (STALE/UNKNOWN, arming refused).
+- **STALE latch (stricter than interface section 8):** a stale report latches the mirror's fault view even while disarmed, and the view is recomputed from the board's report each time (it is not sticky). Arming is refused while stale. The board still owns the real latch and its clearing (E4.11).
+- **Age display:** `age_ms` is the sample age plus the time the report has waited here, with the same formula as the staleness decision, so it never exceeds `BATTERY_STALE_MS` next to state OK. `BATTERY_STALE_MS` is a validated positive integer (config error otherwise).

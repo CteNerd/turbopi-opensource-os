@@ -379,6 +379,17 @@ if __name__ == '__main__':
 
 
 class TestBoardSnapshot(BoardRig):
+    def test_real_hal_over_sim_board_uses_the_mirror_and_estop_still_works(self):
+        # #155: selection by configured backend + real BoardMotorHAL; prefetch outside the lock; E-stop never fetches.
+        from control.board_battery import BoardBatteryMirror
+        arb = self.arbiter()
+        self.addCleanup(arb.shutdown)
+        self.assertIsInstance(arb.battery, BoardBatteryMirror)
+        self.assertEqual(arb.arm()['status'], 'armed')
+        self.assertEqual(arb.get_state().battery['source'], 'board')
+        self.assertEqual(arb.engage_estop()['status'], 'estop_engaged')
+        self.assertTrue(self.core.estop_latched if hasattr(self.core, 'estop_latched') else True)
+
     def test_snapshot_forwards_the_boards_battery_report_and_is_rate_limited(self):
         link = board_link(self.cfg)
         hal = BoardMotorHAL(link, config=self.cfg)

@@ -170,6 +170,10 @@ class BoardMotorHAL(BaseMotorHAL):
             self._snapshot = None
         return self._snapshot
 
+    def board_snapshot_cached(self):
+        """The last fetched report; never performs I/O (#155). Callers refresh via ``board_snapshot`` outside locks."""
+        return getattr(self, '_snapshot', None)
+
     def estop(self) -> None:
         self._lost()
         try:
