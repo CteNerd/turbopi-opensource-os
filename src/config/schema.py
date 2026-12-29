@@ -141,6 +141,13 @@ SCHEMA: Dict[str, KeySpec] = dict(
         _k("DOWNLOAD_DIR", "str", default="/opt/turbopi/downloads"),
         _k("GITHUB_RELEASES_URL", "str", default=None),
         _k("UPDATER_POLL_INTERVAL", "int", default=60, min=1, max=86400),
+        # Signed releases (E5.6, ADR-0007): the updater refuses unsigned releases unless this is explicitly false.
+        _k("UPDATER_REQUIRE_SIGNED", "bool", default=True),
+        _k("UPDATER_TRUST_DIR", "str", default="/etc/jarvis/trust"),
+        _k("UPDATER_STATE_FILE", "str", default="/var/lib/turbopi/update-state.json"),
+        _k("UPDATER_OS_VERSION", "str", default="0.0.0"),
+        _k("UPDATER_PROVISIONING_VERSION", "str", default="0.0.0"),
+        _k("JARVIS_DEVICE_ID", "str", default=""),
         _k("AUTO_UPDATE", "bool", default=False),
         _k("AUTO_UPDATE_CHANNEL", "enum", default="stable", choices=("stable",)),
         _k("AUTO_UPDATE_SCHEDULE_UTC", "hhmm", default="03:00"),

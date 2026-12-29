@@ -62,7 +62,8 @@ def test_updater_processes_trigger():
                     version='1.0.0',
                     url='https://example.com/release.tar.gz',
                     checksum='a' * 64,
-                    requires_reboot=False
+                    requires_reboot=False,
+                    signed=None  # trigger carries no manifest: a signed-release gate refuses it (E5.6)
                 )
                 
                 print("✓ Trigger processed successfully")
