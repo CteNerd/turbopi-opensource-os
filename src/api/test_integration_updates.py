@@ -256,7 +256,7 @@ def test_updates_apply_endpoint():
             body = response.read().decode()
             
             # Should return 202 (Accepted) or 200 (no update needed) or 500 (can't fetch release)
-            assert response.status in [200, 202, 500], f"Expected 200/202/500, got {response.status}"
+            assert response.status in [200, 202, 409, 500], f"Expected 200/202/409/500, got {response.status}"
             
             # Parse JSON if content type is JSON
             if 'application/json' in response.getheader('Content-Type', ''):

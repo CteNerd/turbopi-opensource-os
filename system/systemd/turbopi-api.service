@@ -9,7 +9,9 @@ Type=simple
 User=turbopi
 Group=turbopi
 WorkingDirectory=/opt/turbopi/current
-EnvironmentFile=/etc/turbopi/config.env
+Environment=JARVIS_CONFIG_FILE=/etc/jarvis/jarvis.env
+# Fail closed: a rejected config (duplicates, unknown keys, unsafe values) stops the start (#101).
+ExecStartPre=/usr/bin/env PYTHONPATH=/opt/turbopi/current/src /usr/bin/python3 -m config.check ${JARVIS_CONFIG_FILE}
 # Ensure state directory exists with correct permissions before service starts
 ExecStartPre=-/bin/mkdir -p /var/lib/turbopi
 ExecStartPre=/bin/chown turbopi:turbopi /var/lib/turbopi
@@ -25,7 +27,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/turbopi /var/log/turbopi /etc/turbopi/config.env
+ReadWritePaths=/var/lib/turbopi /var/log/turbopi
 StateDirectory=turbopi
 StateDirectoryMode=0750
 LogsDirectory=turbopi

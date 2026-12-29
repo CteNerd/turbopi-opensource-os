@@ -20,6 +20,8 @@ import urllib.request
 import urllib.error
 from datetime import datetime as _datetime, timezone as _timezone
 from typing import Optional
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from config import setting as _setting  # validated source in file mode (#101)
 
 # Import download and verification functionality
 try:
@@ -35,25 +37,61 @@ except ImportError:
     redact_url = lambda url: url  # Simple passthrough if import fails
 
 
+try:
+    import signed_gate
+except ImportError:
+    signed_gate = None   # fail closed: with signing required (default) no update is applied
+
+
+MAX_SIGNED_ASSET_BYTES = 1 << 20
+
+
+def _fetch_small_https(url: str) -> Optional[bytes]:
+    """Fetch a small signed-release asset over https only; None on any problem."""
+    if not isinstance(url, str) or not url.startswith('https://'):
+        return None
+    try:
+        req = urllib.request.Request(url)
+        req.add_header('User-Agent', 'TurboPi-UpdateChecker/1.0')
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = resp.read(MAX_SIGNED_ASSET_BYTES + 1)
+        return data if len(data) <= MAX_SIGNED_ASSET_BYTES else None
+    except Exception as exc:
+        logging.warning('Failed to fetch signed release asset: %s', type(exc).__name__)
+        return None
+
+
+def fetch_signed_bundle(meta: dict) -> Optional[dict]:
+    """Download the signed manifest and its signature named in release/trigger metadata, or None."""
+    manifest = _fetch_small_https((meta or {}).get('manifest_url'))
+    sig = _fetch_small_https((meta or {}).get('sig_url'))
+    if not manifest or not sig:
+        return None
+    try:
+        return {'manifest': manifest, 'sig': sig.decode('utf-8')}
+    except UnicodeDecodeError:
+        return None
+
+
 class UpdaterService:
     """Minimal updater service implementation"""
 
     def __init__(self):
         self.running = True
-        self.robot_name = os.environ.get('ROBOT_NAME', 'TurboPi')
-        self.auto_update = os.environ.get('AUTO_UPDATE', 'false').lower() == 'true'
+        self.robot_name = _setting('ROBOT_NAME', 'TurboPi')
+        self.auto_update = _setting('AUTO_UPDATE', 'false').lower() == 'true'
         self.auto_update_channel = self._validate_auto_update_channel(
-            os.environ.get('AUTO_UPDATE_CHANNEL', 'stable')
+            _setting('AUTO_UPDATE_CHANNEL', 'stable')
         )
         self.auto_update_schedule_utc = self._validate_schedule_utc(
-            os.environ.get('AUTO_UPDATE_SCHEDULE_UTC', '03:00')
+            _setting('AUTO_UPDATE_SCHEDULE_UTC', '03:00')
         )
-        self.download_dir = os.environ.get('DOWNLOAD_DIR', '/opt/turbopi/downloads')
-        self.trigger_dir = os.environ.get('TRIGGER_DIR', '/var/lib/turbopi')
+        self.download_dir = _setting('DOWNLOAD_DIR', '/opt/turbopi/downloads')
+        self.trigger_dir = _setting('TRIGGER_DIR', '/var/lib/turbopi')
         self.trigger_file = os.path.join(self.trigger_dir, 'update-trigger.json')
         
         # Configurable polling interval with validation
-        poll_interval_raw = os.environ.get('UPDATER_POLL_INTERVAL', '10')
+        poll_interval_raw = _setting('UPDATER_POLL_INTERVAL', '10')
         try:
             self.poll_interval = int(poll_interval_raw)
             if self.poll_interval < 1:
@@ -71,7 +109,7 @@ class UpdaterService:
 
         # Auto-update scheduler state
         self._last_auto_update_date = None  # UTC date of last auto-update check
-        self.github_api_url = os.environ.get(
+        self.github_api_url = _setting(
             'GITHUB_RELEASES_URL',
             'https://api.github.com/repos/CteNerd/turbopi-opensource-os/releases/latest',
         )
@@ -163,7 +201,8 @@ class UpdaterService:
         version: str,
         url: str,
         checksum: str,
-        requires_reboot: bool = False
+        requires_reboot: bool = False,
+        signed: Optional[dict] = None
     ) -> bool:
         """
         Apply a complete update to the system.
@@ -193,14 +232,48 @@ class UpdaterService:
         logging.info(f"Download URL: {redact_url(url)}")
         logging.info(f"Requires reboot: {requires_reboot}")
         
+        # Signed releases (E5.6): required unless UPDATER_REQUIRE_SIGNED is explicitly false. Fail closed.
+        pre_install = post_health = None
+        holder = {}
+        if signed_gate is None:
+            logging.error("Signed-release verification is unavailable; refusing the update")
+            return False
         try:
-            result = apply_update(
-                version=version,
-                download_url=url,
-                checksum=checksum,
-                download_dir=self.download_dir,
-                requires_reboot=requires_reboot
-            )
+            gate = signed_gate.from_settings(signed_gate.default_getter())
+        except Exception as exc:
+            logging.error("Signed-release configuration is invalid (%s); refusing the update", type(exc).__name__)
+            return False
+        if gate is not None:
+            if not signed or not signed.get('manifest') or not signed.get('sig'):
+                logging.error("Release %s has no signed manifest; unsigned releases are refused", version)
+                return False
+
+            def pre_install(path):
+                holder['auth'] = gate.authorize(
+                    signed['manifest'], signed['sig'], path, version,
+                    authorization=signed.get('authorization'), authorization_sig=signed.get('authorization_sig'),
+                    now=time.time())
+                if holder['auth'].incident:
+                    logging.warning("Authorized exceptional install: %s", holder['auth'].incident)
+                return holder['auth'].artifact_path
+
+            def post_health():
+                gate.commit(holder['auth'])
+
+        try:
+            try:
+                result = apply_update(
+                    version=version,
+                    download_url=url,
+                    checksum=checksum,
+                    download_dir=self.download_dir,
+                    requires_reboot=requires_reboot,
+                    pre_install=pre_install,
+                    post_health=post_health
+                )
+            finally:
+                if gate is not None and holder.get('auth') is not None:
+                    holder['auth'].cleanup()          # remove the verified private copy
             
             if result:
                 logging.info(f"Update to version {version} completed successfully")
@@ -268,8 +341,14 @@ class UpdaterService:
             expected_asset_name = f'turbopi-{version}.tar.gz'
             expected_checksum_name = f'{expected_asset_name}.sha256'
 
+            manifest_url = None
+            sig_url = None
             for asset in assets:
                 name = asset.get('name', '')
+                if name == 'manifest.json':
+                    manifest_url = asset.get('browser_download_url')
+                elif name == 'manifest.json.minisig':
+                    sig_url = asset.get('browser_download_url')
                 if name == expected_asset_name:
                     url = asset.get('browser_download_url')
                 elif name == expected_checksum_name:
@@ -303,7 +382,8 @@ class UpdaterService:
                 if m:
                     checksum = m.group(1).lower()
 
-            return {'version': version, 'url': url, 'checksum': checksum}
+            return {'version': version, 'url': url, 'checksum': checksum,
+                    'manifest_url': manifest_url, 'sig_url': sig_url}
 
         except urllib.error.HTTPError as exc:
             logging.error('HTTP error fetching latest release: %s %s', exc.code, exc.reason)
@@ -352,7 +432,7 @@ class UpdaterService:
             logging.warning('Auto-update scheduler: could not fetch release metadata')
             return
 
-        current = os.environ.get('VERSION', '0.1.17')
+        current = _setting('VERSION', '0.1.17')
         latest = release.get('version', '')
         if not self._is_newer_version(current, latest):
             logging.info(
@@ -370,7 +450,7 @@ class UpdaterService:
             return
 
         logging.info('Auto-update scheduler: upgrading %s -> %s', current, latest)
-        self.apply_update_to_system(version=latest, url=url, checksum=checksum)
+        self.apply_update_to_system(version=latest, url=url, checksum=checksum, signed=fetch_signed_bundle(release))
 
     # ------------------------------------------------------------------
 
@@ -427,7 +507,8 @@ class UpdaterService:
                 version=version,
                 url=url,
                 checksum=checksum,
-                requires_reboot=False  # Will be determined from release metadata
+                requires_reboot=False,  # Will be determined from release metadata
+                signed=fetch_signed_bundle(trigger_data)
             )
             
             return success
@@ -484,7 +565,7 @@ class UpdaterService:
 def main():
     """Main entry point for the updater service"""
     # Configure logging
-    log_level = os.environ.get('LOG_LEVEL', 'INFO')
+    log_level = _setting('LOG_LEVEL', 'INFO')
     logging.basicConfig(
         level=getattr(logging, log_level.upper(), logging.INFO),
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',

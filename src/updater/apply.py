@@ -421,7 +421,9 @@ def apply_update(
     releases_base: str = '/opt/turbopi/releases',
     turbopi_root: str = '/opt/turbopi',
     requires_reboot: bool = False,
-    skip_download: bool = False
+    skip_download: bool = False,
+    pre_install=None,
+    post_health=None
 ) -> bool:
     """
     Apply a complete update to the system.
@@ -443,6 +445,11 @@ def apply_update(
         turbopi_root: Root TurboPi directory (default: /opt/turbopi)
         requires_reboot: Whether this update requires a reboot
         skip_download: Skip download if tarball already exists
+        pre_install: Optional callable(tarball_path) run after download and before anything is extracted;
+            any exception aborts with no changes (the signed-release gate, E5.6). It may return the path of a
+            verified private copy, which is then the file that is extracted
+        post_health: Optional callable() run after the new release passed its health check;
+            an exception here is an update failure and rolls back (records the verified release)
         
     Returns:
         True if update succeeded, False if failed and rolled back
@@ -470,10 +477,20 @@ def apply_update(
             logger.info("Step 1: Download and verify")
             download_and_verify(download_url, tarball_path, checksum)
         
+        # Step 1b: authenticity gate (fail closed; nothing is extracted on refusal)
+        install_path = tarball_path
+        if pre_install is not None:
+            try:
+                verified = pre_install(tarball_path)
+            except Exception as exc:
+                raise InstallError(f"release verification refused the update: {exc}") from None
+            if isinstance(verified, str) and verified:
+                install_path = verified      # extract exactly the bytes that were verified (private copy)
+
         # Step 2: Install (extract)
         logger.info("Step 2: Install release")
         new_release_dir = install_release(
-            tarball_path,
+            install_path,
             version,
             releases_base,
             source_url=download_url,
@@ -504,6 +521,13 @@ def apply_update(
         if not verify_release_health(timeout=60):
             raise UpdateError("Health check failed")
         
+        # Step 6b: record the verified release now that it is running and healthy
+        if post_health is not None:
+            try:
+                post_health()
+            except Exception as exc:
+                raise UpdateError(f"could not record the verified release: {exc}") from None
+
         # Step 7: Update metadata with health status
         logger.info("Step 7: Update metadata")
         update_metadata_health_status(new_release_dir, passed=True)

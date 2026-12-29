@@ -14,6 +14,7 @@ import time
 from typing import Dict, Optional, Tuple
 
 from board.client import BoardClient, BoardLinkError, BoardRejected, load_grant_key
+from config.schema import LEASE_MAX_MS
 from config import get_config
 from hal.head import BaseHeadHAL, HeadCalibration, HeadSafetyError
 from hal.motor import BaseMotorHAL, MotorCalibration, MotorSafetyError, MotorState, VelocityCommand
@@ -38,7 +39,9 @@ def board_link(cfg, error_cls=MotorSafetyError) -> BoardClient:
         link = _links.get(path)
         if link is None:
             try:
-                link = BoardClient(path, load_grant_key(key_file))
+                expected = {'mode': cfg.mode, 'lease_ceiling_ms': LEASE_MAX_MS,
+                            'evidence_ids': [x.strip() for x in str(cfg.get('JARVIS_EVIDENCE_IDS', '')).split(',') if x.strip()]}
+                link = BoardClient(path, load_grant_key(key_file), expected=expected)
             except (OSError, ValueError) as exc:
                 raise error_cls(f'E_CONFIG: grant key unusable: {exc}') from exc
             _links[path] = link

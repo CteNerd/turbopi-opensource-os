@@ -165,3 +165,32 @@ def reload_error() -> Optional[str]:
 
 def config_file_mode() -> bool:
     return bool(os.environ.get(CONFIG_FILE_ENV))
+
+
+def _as_text(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (set, frozenset)):
+        return ",".join(str(v) for v in sorted(value))
+    return str(value)
+
+
+def setting(key: str, default: Optional[str] = None) -> Optional[str]:
+    """Read one service setting as text, from the validated source (#101).
+
+    In file mode (``JARVIS_CONFIG_FILE``) the value comes from the validated
+    snapshot, so services never see a raw, unvalidated environment. The process
+    environment is not consulted at all there, so a stale or injected variable
+    cannot shadow the file. Without a config file (legacy EnvironmentFile
+    deployments and tests) it reads ``os.environ``.
+
+    ``key`` must be a schema key. In file mode a key that is unset in the file
+    and has no schema default returns ``default``. Raises ConfigError only if no
+    valid configuration has ever been loaded (startup; fail closed).
+    """
+    if key not in SCHEMA:
+        raise KeyError(f"{key} is not a schema key")
+    if not config_file_mode():
+        return os.environ.get(key, default)
+    value = active_config().values.get(key)
+    return default if value is None else _as_text(value)
