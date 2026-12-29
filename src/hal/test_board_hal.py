@@ -153,7 +153,7 @@ class TestArbiterOverBoard(BoardRig):
 
 class TestClient(BoardRig):
     def client(self, key=KEY):
-        return BoardClient(self.sock, key)
+        return BoardClient(self.sock, key, allow_unchecked=True)
 
     def test_wrong_grant_key_cannot_arm(self):
         c = self.client(key=bytes(32))
@@ -250,7 +250,7 @@ class TestPolicyNegotiation(BoardRig):
         good = {'proto': 1, 'mode': 'SIM', 'backend': 'sim', 'limits': {'lease_max_ms': 200}, 'evidence_ids': []}
         exp = {'mode': 'SIM', 'lease_ceiling_ms': 500, 'evidence_ids': []}
         self.assertEqual(check_hello(good, exp), [])
-        self.assertEqual(check_hello(good, None), [])  # no expectation configured: legacy behaviour
+        self.assertTrue(check_hello(good, None))  # no expectation: refused (#146)
         for name, patch in [('proto', {'proto': 2}), ('backend', {'backend': 'native'}),
                             ('lease type', {'limits': {'lease_max_ms': 1.5}}), ('lease zero', {'limits': {'lease_max_ms': 0}}),
                             ('limits missing', {'limits': {}})]:
@@ -392,3 +392,38 @@ class TestBoardSnapshot(BoardRig):
         self.server.shutdown()
         hal._snapshot_at = 0.0                                    # cache expired and the link is gone
         self.assertIsNone(hal.board_snapshot())                   # a dead link is None, never a stale approval
+
+
+class TestPolicyIntegration146(BoardRig):
+    def test_direct_client_without_expectation_is_refused(self):
+        with self.assertRaises(BoardPolicyMismatch):
+            BoardClient(self.sock, KEY).connect()
+
+    def test_malformed_evidence_ids_fail_closed_in_config_and_hal(self):
+        from config.evidence import parse_evidence_ids
+        self.assertEqual(parse_evidence_ids(' a-1 , b:2'), ['a-1', 'b:2'])
+        self.assertEqual(parse_evidence_ids(''), [])
+        for bad in ('a,,b', 'a,a', 'a b', ',', 'x' * 129, 5):
+            with self.assertRaises(ValueError):
+                parse_evidence_ids(bad)
+        with self.assertRaises(Exception):
+            validate({'JARVIS_EVIDENCE_IDS': 'a,,b'})
+
+    def test_links_are_keyed_by_policy_not_just_path(self):
+        a = board_link(self.cfg)
+        self.assertIs(board_link(self.cfg), a)
+        other = validate({'HAL_MOTOR_BACKEND': 'board', 'HAL_HEAD_BACKEND': 'board', 'BOARD_SOCKET': self.sock,
+                          'BOARD_GRANT_KEY_FILE': self.keyfile, 'JARVIS_EVIDENCE_IDS': 'ev-1'})
+        from hal import board_hal
+        try:
+            b = board_link(other)
+        except MotorSafetyError:
+            b = None                                        # the sim board may refuse the differing expectation
+        self.assertEqual(len(board_hal._links), 2)           # either way it never reused the first link
+        self.assertIsNot(b, a)
+
+    def test_lease_follows_the_current_negotiated_limits(self):
+        hal = BoardMotorHAL(board_link(self.cfg), config=self.cfg)
+        before = hal.lease_ms
+        hal.client.limits = {**hal.client.limits, 'lease_max_ms': max(1, before // 2)}
+        self.assertEqual(hal.lease_ms, max(1, before // 2))

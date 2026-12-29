@@ -56,7 +56,7 @@ def check_hello(result: Any, expected: Optional[Dict[str, Any]]) -> list:
     Mismatch messages name keys and rule names, never configuration values.
     """
     if not expected:
-        return []
+        return ['no policy expectation configured']      # #146: negotiation is mandatory; only tests may opt out
     if not isinstance(result, dict):
         return ['hello result is not an object']
     problems = []
@@ -94,8 +94,10 @@ def load_grant_key(path: str) -> bytes:
 class BoardClient:
     def __init__(self, socket_path: str, grant_key: bytes, *, operator: str = 'operator',
                  client_name: str = 'jarvis-api', timeout_s: float = 1.0, grant_ttl_ms: int = 2000,
-                 clock=time.monotonic, expected: Optional[Dict[str, Any]] = None):
+                 clock=time.monotonic, expected: Optional[Dict[str, Any]] = None,
+                 allow_unchecked: bool = False):
         self.expected = expected
+        self.allow_unchecked = allow_unchecked
         self.socket_path = socket_path
         self._key = grant_key
         self.operator = operator
@@ -158,7 +160,7 @@ class BoardClient:
             raise BoardRejected(err.get('code', 'E_PROTO'), err.get('message', 'hello refused'))
         result = resp.get('result')
         try:
-            problems = check_hello(result, self.expected)
+            problems = [] if self.allow_unchecked and not self.expected else check_hello(result, self.expected)
         except Exception:                      # a hostile hello is a mismatch, never a half-open session
             problems = ['hello result is malformed']
         if not problems and (not isinstance(result, dict) or not isinstance(result.get('sid'), str)
