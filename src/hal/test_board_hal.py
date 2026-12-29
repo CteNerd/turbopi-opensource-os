@@ -376,3 +376,19 @@ class TestMirrorCacheAfterClear(BoardRig):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestBoardSnapshot(BoardRig):
+    def test_snapshot_forwards_the_boards_battery_report_and_is_rate_limited(self):
+        link = board_link(self.cfg)
+        hal = BoardMotorHAL(link, config=self.cfg)
+        snap = hal.board_snapshot()
+        self.assertIn('state', snap['battery'])
+        from control.board_battery import BoardBatteryMirror
+        m = BoardBatteryMirror(lambda: snap, stale_ms=1000)             # the simulated board's real report satisfies the contract
+        m.tick(False)
+        self.assertEqual(m.reason, 'board_report', m.snapshot())
+        self.assertIs(hal.board_snapshot(), snap)                 # cached inside the rate limit
+        self.server.shutdown()
+        hal._snapshot_at = 0.0                                    # cache expired and the link is gone
+        self.assertIsNone(hal.board_snapshot())                   # a dead link is None, never a stale approval
