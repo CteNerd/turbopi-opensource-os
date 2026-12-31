@@ -216,6 +216,9 @@ class StubBoardHAL(SimulatedMotorHAL):
     def backend_name(self):
         return self.backend
 
+    def refresh_board_state(self, max_age_s=0.25):
+        self.board_snapshot(max_age_s)
+
     def board_snapshot(self, max_age_s=0.25):
         self.fetches += 1
         if self.arb is not None:

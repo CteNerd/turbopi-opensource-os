@@ -3,6 +3,8 @@
 L1 SIMULATION ONLY. Logic verification against the sim board; not evidence of physical safety (ADR-0005).
 """
 import os
+import socket
+import threading
 import sys
 import tempfile
 import time
@@ -347,6 +349,7 @@ class TestMirrorCacheAfterClear(BoardRig):
         arb.motor_hal._clock = lambda: clock[0]
         arb.arm()
         self.core.key_event(self.core.estop_key_id, True)
+        clock[0] += 0.30                                             # arm's own read has aged out
         arb.check_safety()                                           # t=1000: positive read cached, mirrored
         self.assertTrue(arb.estop_latched)
         self.core.release_estop_key()
@@ -366,6 +369,7 @@ class TestMirrorCacheAfterClear(BoardRig):
         arb = self.arbiter()
         arb.arm()
         self.core.key_event(self.core.estop_key_id, True)
+        arb.motor_hal._snapshot_at = -1e9                            # the cache window has elapsed
         arb.check_safety()
         self.assertTrue(arb.estop_latched)
         self.server.stop()                                           # board gone: link errors during the poll
@@ -401,5 +405,79 @@ class TestBoardSnapshot(BoardRig):
         self.assertEqual(m.reason, 'board_report', m.snapshot())
         self.assertIs(hal.board_snapshot(), snap)                 # cached inside the rate limit
         self.server.shutdown()
-        hal._snapshot_at = 0.0                                    # cache expired and the link is gone
+        hal._snapshot_at = -1e9                                    # cache expired and the link is gone
         self.assertIsNone(hal.board_snapshot())                   # a dead link is None, never a stale approval
+
+
+class SlowSock:
+    """Simulated transport delay: while ``hold`` is set, replies to get_state are not delivered (everything else passes)."""
+    def __init__(self, sock):
+        self._s, self.hold, self.pending, self.in_flight = sock, False, False, threading.Event()
+
+    def sendall(self, data):
+        self.pending = self.hold and b'"op":"get_state"' in data
+        if self.pending:
+            self.in_flight.set()
+        return self._s.sendall(data)
+
+    def recv(self, n):
+        if self.pending and self.hold:
+            time.sleep(0.01)
+            raise socket.timeout()
+        self.pending = False
+        return self._s.recv(n)
+
+    def __getattr__(self, name):
+        return getattr(self._s, name)
+
+
+class TestSafetyCommandsOverSlowTelemetry(BoardRig):
+    def _rig(self):
+        arb = self.arbiter()
+        self.addCleanup(arb.shutdown)
+        self.assertEqual(arb.arm()['status'], 'armed')
+        link = arb.motor_hal.client
+        slow = SlowSock(link._sock)
+        link._sock = slow
+        return arb, link, slow
+
+    def _blocked_read(self, arb, slow):
+        arb.motor_hal._snapshot_at = -1e9                  # cache expired: the next outermost call fetches
+        slow.hold = True
+        t = threading.Thread(target=arb.check_safety)
+        t.start()
+        self.assertTrue(slow.in_flight.wait(2.0))
+        return t
+
+    def test_stop_and_estop_do_not_wait_for_a_delayed_state_read(self):
+        arb, link, slow = self._rig()
+        t = self._blocked_read(arb, slow)
+        t0 = time.monotonic()
+        arb.stop()
+        self.assertLess(time.monotonic() - t0, 0.4)          # not the 1 s client timeout
+        self.assertTrue(link.connected)                      # the telemetry read was abandoned, the session kept
+        self.assertTrue(self.core.armed)                     # STOP keeps ARMED: the epoch survived
+        t1 = time.monotonic()
+        arb.engage_estop()
+        self.assertLess(time.monotonic() - t1, 0.4)
+        self.assertTrue(self.core.estop)                     # board-side latch, not just the local one
+        slow.hold = False
+        t.join(3.0)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(self.duty(), (0.0, 0.0, 0.0, 0.0))
+
+    def test_nested_calls_never_fetch_inside_the_lock_and_estop_mirror_is_cache_only(self):
+        arb, link, slow = self._rig()
+        owned = []
+        real = arb.motor_hal.refresh_board_state
+        arb.motor_hal.refresh_board_state = lambda *a, **k: (owned.append(arb._lock._is_owned()), real(*a, **k))[1]
+        arb._prefetch = arb.motor_hal.refresh_board_state
+        arb.motor_hal._snapshot_at = -1e9
+        arb.disarm(); arb.arm(); arb.check_safety(); arb.on_disconnect()
+        self.assertTrue(owned)
+        self.assertFalse(any(owned))
+        # the physical-key E-stop is mirrored from the cache filled outside the lock
+        self.core.key_event('estop_key', True)
+        arb.motor_hal._snapshot_at = -1e9
+        arb.check_safety()
+        self.assertTrue(arb.estop_latched)

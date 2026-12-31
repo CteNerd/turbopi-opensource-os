@@ -40,10 +40,17 @@ def _locked(method=None, *, prefetch=True):
     def deco(fn):
         @functools.wraps(fn)
         def wrapper(self, *args, **kwargs):
-            if prefetch:
+            # Only the OUTERMOST call on this thread may fetch, and only before the lock is taken: a nested decorated
+            # call already holds the lock, so it must read the cache only.
+            depth = getattr(self._tl, 'depth', 0)
+            if prefetch and depth == 0:
                 self._prefetch_board_report()
-            with self._lock:
-                return fn(self, *args, **kwargs)
+            self._tl.depth = depth + 1
+            try:
+                with self._lock:
+                    return fn(self, *args, **kwargs)
+            finally:
+                self._tl.depth = depth
         return wrapper
 
     return deco(method) if method is not None else deco
@@ -131,6 +138,7 @@ class ControlArbiter:
         # synchronization of its own, so tests observe the production locking only.
         self._on_event = on_event
         self._battery_latch_seen = False
+        self._tl = threading.local()
         self._mirror_active = False
         self._prefetch = None
         # Optional callable returning a reason to refuse arming for configuration
@@ -166,7 +174,7 @@ class ControlArbiter:
         # E4.8: with a non-simulated board the board's own report is the only battery truth.
         # #155: selected by HAL type, never by the board-reported backend_name() string. Reads the cache only.
         _cached = getattr(self.motor_hal, 'board_snapshot_cached', None)
-        self._prefetch = getattr(self.motor_hal, 'board_snapshot', None)
+        self._prefetch = getattr(self.motor_hal, 'refresh_board_state', None)   # the ONLY telemetry I/O; outside the lock
         if (battery_monitor is None and not self._telemetry_only and callable(_cached) and callable(self._prefetch)
                 and self.config['HAL_MOTOR_BACKEND'] != 'sim'):
             self.battery = BoardBatteryMirror(_cached, stale_ms=int(self.config['BATTERY_STALE_MS']))
@@ -187,7 +195,7 @@ class ControlArbiter:
 
     def _prefetch_board_report(self) -> None:
         """Refresh the board's battery report outside the arbiter lock (rate-limited by the HAL; failures age out)."""
-        if self._mirror_active:
+        if callable(self._prefetch):
             try:
                 self._prefetch()
             except Exception:
@@ -667,7 +675,7 @@ class ControlArbiter:
     def _mirror_board_estop(self) -> None:
         """An E-stop the board latched on its own (physical key, E4.9) becomes the API's E-stop too, so the UI says
         E-STOP instead of a confusing refusal. Clearing still needs the board's grant and the key released."""
-        poll = getattr(self.motor_hal, 'board_estop_latched', None)
+        poll = getattr(self.motor_hal, 'board_estop_cached', None) or getattr(self.motor_hal, 'board_estop_latched', None)
         if poll is None or self.estop_latched or self._shutdown:
             return
         if poll():

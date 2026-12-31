@@ -70,7 +70,8 @@ class BoardMotorHAL(BaseMotorHAL):
         self.last_stop_failed = False
         self._last_vec = (0.0, 0.0, 0.0)
         self._last_sent = 0.0
-        self._estop_polled_at = 0.0
+        self._snapshot_at = -1e9
+        self._snapshot = None
         self._board_estop = False
         self._clock = time.monotonic             # injectable for deterministic tests
 
@@ -94,7 +95,8 @@ class BoardMotorHAL(BaseMotorHAL):
     def disarm(self) -> None:
         self._lost()
         try:
-            self.client.disarm()
+            with self.client.priority():
+                self.client.disarm()
         except (BoardLinkError, BoardRejected) as exc:
             raise MotorSafetyError(str(exc)) from exc
 
@@ -103,7 +105,8 @@ class BoardMotorHAL(BaseMotorHAL):
         self._last_vec = (0.0, 0.0, 0.0)
         if self._state.armed:
             try:
-                self.client.stop()
+                with self.client.priority():
+                    self.client.stop()
             except BoardRejected as exc:
                 if exc.code in ('E_STATE', 'E_ESTOP', 'E_FAULT', 'E_SESSION'):
                     self._lost()               # the board already left ARMED: output is zero
@@ -143,32 +146,36 @@ class BoardMotorHAL(BaseMotorHAL):
             self._lost()
             logger.error('Lease renewal failed: %s', exc)
 
+    def refresh_board_state(self, max_age_s: float = 0.25) -> None:
+        """ONE rate-limited, interruptible state read feeding both the battery report and the board E-stop flag. This is
+        the only telemetry I/O; the arbiter calls it OUTSIDE its lock (#155). A safety command abandons it at once."""
+        now = self._clock()
+        if now - getattr(self, '_snapshot_at', -1e9) < max_age_s:
+            return
+        self._snapshot_at = now
+        try:
+            snap = self.client.get_state(interruptible=True)
+        except (BoardLinkError, BoardRejected):
+            self._snapshot = None                  # a dead link ages out to STALE; lease expiry covers the board side
+            return
+        self._snapshot = snap
+        self._board_estop = bool(snap.get('estop')) if isinstance(snap, dict) else self._board_estop
+
+    def board_estop_cached(self) -> bool:
+        """The last read board E-stop flag; never performs I/O."""
+        return self._board_estop
+
     def board_estop_latched(self, max_age_s: float = 0.25) -> bool:
         """True when the BOARD holds an E-stop (e.g. the physical key), whatever the API believes. Rate-limited."""
-        now = self._clock()
-        if now - self._estop_polled_at < max_age_s:
-            return self._board_estop
-        self._estop_polled_at = now
-        try:
-            self._board_estop = bool(self.client.get_state().get('estop'))
-        except (BoardLinkError, BoardRejected):
-            pass                                   # a dead link is handled by lease expiry and the link-loss paths
+        self.refresh_board_state(max_age_s)
         return self._board_estop
 
     def board_snapshot(self, max_age_s: float = 0.25):
         """The board's own state snapshot (battery, faults), rate-limited. None when the link fails (E4.8 forwarding).
 
         The API never classifies board data itself: the board owns battery policy; this only carries its report."""
-        now = self._clock()
-        cached = getattr(self, '_snapshot', None)
-        if cached is not None and now - self._snapshot_at < max_age_s:
-            return cached
-        self._snapshot_at = now
-        try:
-            self._snapshot = self.client.get_state()
-        except (BoardLinkError, BoardRejected):
-            self._snapshot = None
-        return self._snapshot
+        self.refresh_board_state(max_age_s)
+        return getattr(self, '_snapshot', None)
 
     def board_snapshot_cached(self):
         """The last fetched report; never performs I/O (#155). Callers refresh via ``board_snapshot`` outside locks."""
@@ -177,18 +184,19 @@ class BoardMotorHAL(BaseMotorHAL):
     def estop(self) -> None:
         self._lost()
         try:
-            self.client.estop('api')
+            with self.client.priority():
+                self.client.estop('api')
         except (BoardLinkError, BoardRejected) as exc:
             raise MotorSafetyError(str(exc)) from exc
 
     def clear_estop(self) -> None:
         try:
             self.client.clear_estop()
-            self._board_estop, self._estop_polled_at = False, 0.0   # a cleared latch must never be re-read from a stale cache
+            self._board_estop, self._snapshot_at = False, -1e9   # a cleared latch must never be re-read from a stale cache
         except BoardRejected as exc:
             if exc.code != 'E_STATE':          # the board holds no E-stop latch: nothing to clear there
                 raise MotorSafetyError(str(exc)) from exc
-            self._board_estop, self._estop_polled_at = False, 0.0
+            self._board_estop, self._snapshot_at = False, -1e9
         except BoardLinkError as exc:
             raise MotorSafetyError(str(exc)) from exc
 
