@@ -246,6 +246,9 @@ class CharacterizationSession:
             if self.abort_reason is not None:
                 return
             now = self._clock()
+            if now >= self._deadline:
+                self.abort('session_expired')
+                return
             remaining = min(end - now, self._deadline - now)      # a slice never runs past the session deadline
             if remaining <= 0:
                 return

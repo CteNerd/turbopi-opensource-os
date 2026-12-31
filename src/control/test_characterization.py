@@ -301,6 +301,19 @@ class TestAbort(Rig):
         self.assertLessEqual(sum(slept), 0.05 + 1e-9)               # no slice outlived the deadline
         self.assertFalse(self.sink.active)
 
+    def test_deadline_crossed_after_poll_aborts_before_success(self):
+        s = self.live(session_ttl_s=1.0)
+        g = s.issue_grant(0, 'operator')
+        poll = s._poll_abort_conditions
+        def cross_deadline():
+            poll()
+            self.now[0] = s._deadline
+        s._poll_abort_conditions = cross_deadline
+        self.refused('E_ABORT', s.run_step, W1, g)
+        self.assertEqual(s.abort_reason, 'session_expired')
+        self.assertFalse(self.sink.active)
+        self.assertIsNone(self.arbiter._characterization)
+
     def test_expiry_inside_the_output_lock_calls_the_arbiter_only_after_releasing_it(self):
         s = self.live(session_ttl_s=1.0)
         g = s.issue_grant(0, 'operator')
