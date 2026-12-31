@@ -179,7 +179,7 @@ class BoardClient:
     # ------------------------------------------------------------------ framing
     @contextlib.contextmanager
     def priority(self):
-        """Take the link for a safety command (E-STOP, STOP, disarm). An in-flight *interruptible* telemetry read is
+        """Take the link for a command. An in-flight *interruptible* telemetry read is
         abandoned within one slice instead of making the safety command wait for its full timeout (#155)."""
         end = time.monotonic() + self.timeout_s + 1.0
         while not self._lock.acquire(timeout=0.02):
@@ -266,7 +266,7 @@ class BoardClient:
         return result.get('snapshot', result)
 
     def arm(self, lease_ms: int) -> int:
-        with self._lock:
+        with self.priority():
             snap = self.get_state()
             result = self.request('arm', grant=self._grant('arm', snap), lease_ms=lease_ms)
             self.arm_epoch = int(result['arm_epoch'])
@@ -278,36 +278,36 @@ class BoardClient:
         return self.arm_epoch
 
     def drive(self, vx: float, vy: float, wz: float, lease_ms: int, source: str = 'operator') -> None:
-        with self._lock:
+        with self.priority():
             self.request('drive', arm_epoch=self._epoch(), vx=vx, vy=vy, wz=wz, lease_ms=lease_ms, source=source)
 
     def hold(self, lease_ms: int) -> None:
-        with self._lock:
+        with self.priority():
             self.request('hold', arm_epoch=self._epoch(), lease_ms=lease_ms)
 
     def stop(self) -> None:
-        with self._lock:
+        with self.priority():
             self.request('stop', arm_epoch=self._epoch())
 
     def head(self, pan_deg: float, tilt_deg: float, duration_ms: int) -> None:
-        with self._lock:
+        with self.priority():
             self.request('head', arm_epoch=self._epoch(), pan_deg=pan_deg, tilt_deg=tilt_deg, duration_ms=duration_ms)
 
     def disarm(self) -> None:
-        with self._lock:
+        with self.priority():
             try:
                 self.request('disarm')
             finally:
                 self.arm_epoch = None
 
     def estop(self, source: str = 'api') -> None:
-        with self._lock:
+        with self.priority():
             try:
                 self.request('estop', source=source)
             finally:
                 self.arm_epoch = None
 
     def clear_estop(self) -> None:
-        with self._lock:
+        with self.priority():
             snap = self.get_state()
             self.request('clear_estop', grant=self._grant('clear_estop', snap))

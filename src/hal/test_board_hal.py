@@ -466,6 +466,21 @@ class TestSafetyCommandsOverSlowTelemetry(BoardRig):
         self.assertFalse(t.is_alive())
         self.assertEqual(self.duty(), (0.0, 0.0, 0.0, 0.0))
 
+    def test_heartbeat_under_arbiter_lock_does_not_wait_for_telemetry(self):
+        arb, link, slow = self._rig()
+        t = self._blocked_read(arb, slow)
+        try:
+            arb.motor_hal._last_sent = 0.0
+            t0 = time.monotonic()
+            arb.heartbeat()
+            self.assertLess(time.monotonic() - t0, 0.4)
+            arb.engage_estop()
+            self.assertTrue(self.core.estop)
+        finally:
+            slow.hold = False
+            t.join(3.0)
+        self.assertFalse(t.is_alive())
+
     def test_nested_calls_never_fetch_inside_the_lock_and_estop_mirror_is_cache_only(self):
         arb, link, slow = self._rig()
         owned = []
