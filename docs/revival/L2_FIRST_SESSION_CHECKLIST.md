@@ -6,18 +6,18 @@
 ## 1. Software prerequisites (Claude, L1)
 | Item | State |
 |---|---|
-| #155 battery mirror gates (PR #157), #146 negotiation (PR #160), #149 subset (PR #161) | Open; remediation verification and merge pending |
+| #155 battery mirror gates (PR #157), #146 negotiation (PR #160), #149 subset (PR #161) | Merged; final remediation and combined CI independently checked on main 4783669 |
 | Combined config/updater test (PR #156) | Merged |
 | D-A and P32 decision records (PR #158) | Merged; specification approval only, not L2 authorization |
-| E4.6 interface, loader, fake adapter (PR #159) | Open; remediation verification and merge pending |
-| Daemon integration: non-sim backend and BENCH mode in `hello`, telemetry-only entry, evidence IDs, `BackendOutput` wired into the board core | **Not started.** Begins after #157, #159, #160 and the #161 subset are remediated and merged (no stacking); remaining #149 gates must be satisfied before any hardware sink or API entry |
+| E4.6 interface, loader, fake adapter (PR #159) | Merged; final remediation and combined CI independently checked on main 4783669 |
+| Daemon integration: non-sim backend and BENCH mode in `hello`, telemetry-only entry, evidence IDs, `BackendOutput` wired into the board core | **L1 integration candidate:** in-process fake, boot-fixed BENCH wire policy, raw UNKNOWN telemetry, fail-closed zero and lock/close sequencing. CI and independent review pending. No real adapter or hardware startup is enabled. Still needs a separately reviewed real telemetry-only config/negotiation contract (including explicit boot attestation), private adapter lifecycle and bounded reads, and applicable #149 gates before any real hardware sink/API entry |
 | E4.4 OS-level exclusivity checks on the target; E4.9 physical E-stop key mapping *plan* (mapping itself is a hardware-evidence item) | Not started; after daemon integration |
 | E6.1 L2 protocol draft (stand, cutoff procedure, recording method, abort criteria, session time limit) | Claude drafts for your approval after daemon integration |
 
 ## 2. Owner actions, in order
 | # | Action | Who | Needed for | Evidence / output |
 |---|---|---|---|---|
-| 1 | Complete independent review and merge of remaining PRs #157 and #159–#161 (per-PR approval); #156 and #158 are merged | Owner | Everything below that is software | Merged PRs |
+| 1 | All #156–#162 merged; independent final remediation check complete (main 4783669; 1,245 passed, 1 skipped). Review and approve subsequent L1 integration PR after CI | Owner | Everything below that is software | Merged PRs; L1 integration review still pending |
 | 2 | **#108:** edit the battery-switch guardrail in `CLAUDE.md` and `AGENTS.md`. Recommended option B: the L0/L1 prohibition stays verbatim; a powered session is allowed only as an explicitly approved ADR-0012 L2/L3 session with entry conditions met, R18 plan in place and the owner at the cutoff; L3F, L4, L5 stay prohibited. Claude does not edit guardrails | Owner | Any powered session (A5 onward) | Committed guardrail text |
 | 3 | D-A and P32 records merged (#158); #106 specification acceptance recorded, no L2 approval | Owner | A5, A6 | Merged decision record |
 | 4 | **A1 battery triage (E1.1a), L0, no software:** identify the pack; physical and thermal inspection; per-cell meter readings; charger safety; record a **positive go** or no-go. A no-go ends all powered work. Pack disconnected or switch OFF throughout | Owner | L2 entry | Private record outside the repo |

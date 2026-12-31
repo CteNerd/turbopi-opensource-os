@@ -36,9 +36,7 @@ def main() -> None:
             raise SystemExit(f'unknown user {name!r}')
     server = BoardServer(core, args.socket, allowed_uids=allowed, socket_mode=int(args.socket_mode, 8))
     try:
-        server.claim()                  # a second instance stops here, before it reads or writes any shared state
-        core.start()
-        server.start()
+        server.boot()                   # claim before boot; no socket on failed initialization
     except exclusivity.ExclusivityError as exc:
         raise SystemExit(f'jarvis-board refuses to start: {exc}')   # EX: a second instance or an unsafe directory
     done = threading.Event()
