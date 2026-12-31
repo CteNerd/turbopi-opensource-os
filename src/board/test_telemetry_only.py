@@ -105,7 +105,7 @@ class TestTelemetryOnlyBoard(unittest.TestCase):
             board.start()
             server = BoardServer(board, path)
             server.start()
-            client = BoardClient(path, key)
+            client = BoardClient(path, key, allow_unchecked=True)
             try:
                 self.assertEqual(client.get_state()['mode'], 'SIM')
                 with self.assertRaises(BoardRejected) as ctx:

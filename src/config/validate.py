@@ -16,6 +16,7 @@ from types import MappingProxyType
 from typing import Dict, Iterable, List, Mapping, Optional
 
 from config.envfile import Violation
+from config.evidence import parse_evidence_ids
 from config.schema import (
     BATTERY_STALE_MAX_MS,
     COMPILED_CEILINGS,
@@ -250,6 +251,12 @@ def _contradictions(values: Dict[str, object], raw: Mapping[str, str], mode: str
     prov = values.get("JARVIS_CALIBRATION_PROVENANCE")
     if (hardware_backends or mode in HARDWARE_MODES) and (prov is None or prov == "synthetic"):
         out.append(Violation("E_CALIB", "JARVIS_CALIBRATION_PROVENANCE", "hardware requires bench-evidence calibration; synthetic or missing calibration is SIM-only"))
+
+    # Evidence ids use one shared format (#146).
+    try:
+        parse_evidence_ids(values.get("JARVIS_EVIDENCE_IDS"))
+    except ValueError as exc:
+        out.append(Violation("E_CONTRADICTION", "JARVIS_EVIDENCE_IDS", str(exc)))
 
     # NORMAL/AUTONOMY need evidence IDs (ADR-0005).
     if mode in EVIDENCE_REQUIRED_MODES and not str(values.get("JARVIS_EVIDENCE_IDS") or "").strip():

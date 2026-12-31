@@ -250,7 +250,8 @@ def from_settings(get) -> Optional[SignedUpdateGate]:
     """
     if not signing_required(get):
         return None
-    evidence = [x.strip() for x in str(get('JARVIS_EVIDENCE_IDS', '') or '').split(',') if x.strip()]
+    from config.evidence import parse_evidence_ids
+    evidence = parse_evidence_ids(get('JARVIS_EVIDENCE_IDS', '') or '')   # ValueError on a malformed list: fail closed
     return SignedUpdateGate(get('UPDATER_TRUST_DIR', '/etc/jarvis/trust'), get('UPDATER_STATE_FILE', '/var/lib/turbopi/update-state.json'),
                             device_id=get('JARVIS_DEVICE_ID', '') or '', os_version=get('UPDATER_OS_VERSION', '0.0.0') or '0.0.0',
                             provisioning_version=get('UPDATER_PROVISIONING_VERSION', '0.0.0') or '0.0.0',

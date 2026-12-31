@@ -17,7 +17,7 @@ from config import validate
 from control import ControlArbiter
 from hal.board_hal import BoardHeadHAL, BoardMotorHAL, board_link, reset_board_links
 from hal.head import create_head_hal_from_env
-from hal.motor import MotorSafetyError, create_motor_hal_from_env
+from hal.motor import MotorSafetyError, VelocityCommand, create_motor_hal_from_env
 
 KEY = bytes(range(32))
 
@@ -155,7 +155,7 @@ class TestArbiterOverBoard(BoardRig):
 
 class TestClient(BoardRig):
     def client(self, key=KEY):
-        return BoardClient(self.sock, key)
+        return BoardClient(self.sock, key, allow_unchecked=True)
 
     def test_wrong_grant_key_cannot_arm(self):
         c = self.client(key=bytes(32))
@@ -219,10 +219,10 @@ class TestPolicyNegotiation(BoardRig):
         self.assertFalse(self.core.armed)
 
     def test_mismatch_is_rechecked_on_every_reconnect(self):
-        c = self.client(mode='SIM', lease_ceiling_ms=500)
+        c = self.client(mode='SIM', lease_ceiling_ms=500, evidence_ids=[])
         c.connect()
         c.close()
-        c.expected = {'mode': 'BENCH', 'lease_ceiling_ms': 500}
+        c.expected = {'mode': 'BENCH', 'lease_ceiling_ms': 500, 'evidence_ids': []}
         with self.assertRaises(BoardPolicyMismatch):
             c.connect()
 
@@ -252,7 +252,7 @@ class TestPolicyNegotiation(BoardRig):
         good = {'proto': 1, 'mode': 'SIM', 'backend': 'sim', 'limits': {'lease_max_ms': 200}, 'evidence_ids': []}
         exp = {'mode': 'SIM', 'lease_ceiling_ms': 500, 'evidence_ids': []}
         self.assertEqual(check_hello(good, exp), [])
-        self.assertEqual(check_hello(good, None), [])  # no expectation configured: legacy behaviour
+        self.assertTrue(check_hello(good, None))  # no expectation: refused (#146)
         for name, patch in [('proto', {'proto': 2}), ('backend', {'backend': 'native'}),
                             ('lease type', {'limits': {'lease_max_ms': 1.5}}), ('lease zero', {'limits': {'lease_max_ms': 0}}),
                             ('limits missing', {'limits': {}})]:
@@ -282,7 +282,7 @@ class TestPolicyNegotiation(BoardRig):
                     mutate(out['result'])
                     return out
                 self.core.hello_result = tampered
-                c = self.client(mode='SIM', lease_ceiling_ms=500)
+                c = self.client(mode='SIM', lease_ceiling_ms=500, evidence_ids=[])
                 with self.assertRaises(BoardPolicyMismatch):
                     c.connect()
                 self.assertFalse(c.connected)
@@ -496,3 +496,77 @@ class TestSafetyCommandsOverSlowTelemetry(BoardRig):
         arb.motor_hal._snapshot_at = -1e9
         arb.check_safety()
         self.assertTrue(arb.estop_latched)
+
+
+class TestPolicyIntegration146(BoardRig):
+    def test_direct_client_without_expectation_is_refused(self):
+        with self.assertRaises(BoardPolicyMismatch):
+            BoardClient(self.sock, KEY).connect()
+
+    def test_malformed_evidence_ids_fail_closed_in_config_and_hal(self):
+        from config.evidence import parse_evidence_ids
+        self.assertEqual(parse_evidence_ids(' a-1 , b:2'), ['a-1', 'b:2'])
+        self.assertEqual(parse_evidence_ids(''), [])
+        for bad in ('a,,b', 'a,a', 'a b', ',', 'x' * 129, 5):
+            with self.assertRaises(ValueError):
+                parse_evidence_ids(bad)
+        with self.assertRaises(Exception):
+            validate({'JARVIS_EVIDENCE_IDS': 'a,,b'})
+
+    def test_links_are_keyed_by_policy_not_just_path(self):
+        a = board_link(self.cfg)
+        self.assertIs(board_link(self.cfg), a)
+        other = validate({'HAL_MOTOR_BACKEND': 'board', 'HAL_HEAD_BACKEND': 'board', 'BOARD_SOCKET': self.sock,
+                          'BOARD_GRANT_KEY_FILE': self.keyfile, 'JARVIS_EVIDENCE_IDS': 'ev-1'})
+        from hal import board_hal
+        try:
+            b = board_link(other)
+        except MotorSafetyError:
+            b = None                                        # the sim board may refuse the differing expectation
+        self.assertEqual(len(board_hal._links), 2)           # either way it never reused the first link
+        self.assertIsNot(b, a)
+
+    def test_incomplete_or_malformed_expectations_are_refused(self):
+        good = {'mode': 'SIM', 'lease_ceiling_ms': 500, 'evidence_ids': []}
+        for name, bad in [('no ids', {'mode': 'SIM', 'lease_ceiling_ms': 500}), ('no mode', {'lease_ceiling_ms': 500, 'evidence_ids': []}),
+                          ('bad mode', {**good, 'mode': 'WARP'}), ('no ceiling', {'mode': 'SIM', 'evidence_ids': []}),
+                          ('zero ceiling', {**good, 'lease_ceiling_ms': 0}), ('huge ceiling', {**good, 'lease_ceiling_ms': 10 ** 6}),
+                          ('bool ceiling', {**good, 'lease_ceiling_ms': True}), ('ids str', {**good, 'evidence_ids': 'a,b'}),
+                          ('ids bad entry', {**good, 'evidence_ids': ['a b']}), ('ids dup', {**good, 'evidence_ids': ['a', 'a']}),
+                          ('ids non-str', {**good, 'evidence_ids': [1]}),
+                          ('packed ids', {**good, 'evidence_ids': ['a,b']}), ('blank id', {**good, 'evidence_ids': ['']}),
+                          ('noncanonical id', {**good, 'evidence_ids': [' a ']}),
+                          ('normal without evidence', {**good, 'mode': 'NORMAL'}), ('not a dict', ['x'])]:
+            with self.subTest(name):
+                self.assertTrue(check_hello({'proto': 1}, bad))                       # direct path: refused
+                with self.assertRaises(ValueError):
+                    BoardClient(self.sock, KEY, expected=bad)                          # constructor path: refused
+        BoardClient(self.sock, KEY, expected=good)                                     # complete: accepted
+        BoardClient(self.sock, KEY, allow_unchecked=True)                              # the explicit test-only opt-out
+
+    def test_arm_after_reconnect_to_a_smaller_ceiling_uses_the_new_lease_and_no_old_epoch_resumes(self):
+        hal = BoardMotorHAL(board_link(self.cfg), config=self.cfg)
+        hal.arm()
+        old_epoch = hal.client.arm_epoch
+        self.assertIsNotNone(old_epoch)
+        sent = []
+        real_request = hal.client.request
+        hal.client.request = lambda op, **f: (sent.append((op, f.get('lease_ms'))), real_request(op, **f))[1]
+        hal.client.close()                                       # the link drops; the epoch is gone with the session
+        self.assertIsNone(hal.client.arm_epoch)
+        small = max(1, hal.lease_ms // 2)
+        self.core.lease_max_ms = lambda: small                   # the board comes back with a smaller ceiling
+        with self.assertRaises(MotorSafetyError):                # no old epoch resumes: driving needs a fresh arm
+            hal._state = type(hal._state)(armed=True)
+            hal.set_velocity(VelocityCommand(0.1, 0.0, 0.0))
+        sent.clear()
+        hal.arm()
+        arm_leases = [lease for op, lease in sent if op == 'arm']
+        self.assertEqual(arm_leases, [small])                    # computed AFTER the reconnect, within the new ceiling
+        self.assertNotEqual(hal.client.arm_epoch, old_epoch)
+
+    def test_lease_follows_the_current_negotiated_limits(self):
+        hal = BoardMotorHAL(board_link(self.cfg), config=self.cfg)
+        before = hal.lease_ms
+        hal.client.limits = {**hal.client.limits, 'lease_max_ms': max(1, before // 2)}
+        self.assertEqual(hal.lease_ms, max(1, before // 2))
