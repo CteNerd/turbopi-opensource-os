@@ -281,6 +281,66 @@ class TestAbort(Rig):
         self.assertEqual(s.abort_reason, 'session_expired')
         self.assertFalse(self.sink.active)
 
+    def test_invalid_ttl_is_refused(self):
+        for bad in (0, -1, float('nan'), float('inf'), None, True, '5'):
+            with self.subTest(ttl=bad):
+                self.refused('E_CONFIG', self.session, session_ttl_s=bad)
+
+    def test_expiry_exactly_at_the_deadline_aborts_and_a_hold_never_runs_past_it(self):
+        s = self.live(session_ttl_s=1.0)
+        g = s.issue_grant(0, 'operator')
+        self.now[0] += 1.0                                          # exactly at the deadline
+        self.refused('E_SESSION', s.run_step, W1, g)
+        self.assertEqual(s.abort_reason, 'session_expired')
+        s3 = self.session(limits=LIMITS, session_ttl_s=0.05)
+        s3.begin()
+        slept = []
+        s3._sleep = lambda dt: (slept.append(dt), self.sleep(dt))
+        self.refused('E_ABORT', s3.run_step, W1, s3.issue_grant(0, 'operator'))
+        self.assertEqual(s3.abort_reason, 'session_expired')
+        self.assertLessEqual(sum(slept), 0.05 + 1e-9)               # no slice outlived the deadline
+        self.assertFalse(self.sink.active)
+
+    def test_expiry_inside_the_output_lock_calls_the_arbiter_only_after_releasing_it(self):
+        s = self.live(session_ttl_s=1.0)
+        g = s.issue_grant(0, 'operator')
+        owned = []
+        real_end = self.arbiter.end_characterization
+        self.arbiter.end_characterization = lambda owner: (owned.append(s._out_lock._is_owned()), real_end(owner))[1]
+        real_static = s._check_static
+        s._check_static = lambda step: (self.now.__setitem__(0, self.now[0] + 5.0), real_static(step))[1]   # time passes before the apply
+        self.refused('E_SESSION', s.run_step, W1, g)
+        self.assertEqual(s.abort_reason, 'session_expired')
+        self.assertTrue(owned)
+        self.assertFalse(any(owned))
+
+    def test_concurrent_expiry_and_estop_both_complete_and_zero_is_attempted(self):
+        s = self.live(session_ttl_s=1.0)
+        g = s.issue_grant(0, 'operator')
+        at_hold, go = threading.Event(), threading.Event()
+        def hook():
+            at_hold.set()
+            go.wait(3)
+        self.hook = hook
+        result = {}
+        def run():
+            try:
+                s.run_step(W1, g)
+            except CharacterizationRefused as exc:
+                result['code'] = exc.code
+        t = threading.Thread(target=run)
+        t.start()
+        self.assertTrue(at_hold.wait(3))
+        e = threading.Thread(target=self.arbiter.engage_estop)
+        e.start()
+        self.now[0] += 5.0                                          # the TTL also expires
+        go.set()
+        t.join(5); e.join(5)
+        self.assertFalse(t.is_alive() or e.is_alive(), 'lock-order inversion: a thread is stuck')
+        self.assertIn(s.abort_reason, ('estop', 'session_expired'))
+        self.assertEqual(self.sink.log[-1][0], 'zero')
+        self.assertTrue(self.arbiter.get_state().estop_latched)
+
     def test_session_expiry_aborts(self):
         s = self.live(session_ttl_s=1.0)
         g = s.issue_grant(0, 'operator')
@@ -409,8 +469,8 @@ class TestAbortOutputOrdering(Rig):
         grant = s.issue_grant(0, 'operator')
         real = s._check_live
 
-        def check_then_abort():
-            real()                                   # the check passes ...
+        def check_then_abort(**kw):
+            real(**kw)                                 # the check passes ...
             s.abort('estop')                         # ... and the abort wins before the apply
         s._check_live = check_then_abort
         self.refused('E_SESSION', s.run_step, W1, grant)
