@@ -140,7 +140,11 @@ class BackendOutput:
             self._fail('E_TELEMETRY_ONLY: servo output rejected')
         if self.faulted:
             self._fail('E_BACKEND: sink is faulted (zero unconfirmed)')
-        if any(type(v) not in (int, float) or not math.isfinite(v) for v in (pan_deg, tilt_deg)):
+        try:
+            invalid = any(type(v) not in (int, float) or not math.isfinite(v) for v in (pan_deg, tilt_deg))
+        except (OverflowError, ValueError, TypeError):
+            invalid = True
+        if invalid:
             self._fail('E_BACKEND: invalid head command')
         try:
             self._backend.write_head(pan_deg, tilt_deg)

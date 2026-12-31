@@ -80,6 +80,8 @@ class TestFailClosedFromExistingOutput(unittest.TestCase):
     def test_head_failure_and_invalid_head_zero_the_wheels_and_raise(self):
         self.assertZeroedAndRaised(self.out.set_head, float('nan'), 0.0)
         self.out.set(2, (0.2, 0.2, 0.2, 0.2), 'again')
+        self.assertZeroedAndRaised(self.out.set_head, 10 ** 400, 0.0)
+        self.out.set(2, (0.2, 0.2, 0.2, 0.2), 'again')
         self.fake.write_head = lambda *a: (_ for _ in ()).throw(OSError('x'))
         err = self.assertZeroedAndRaised(self.out.set_head, 5.0, 5.0)
         self.assertTrue(err.zero_confirmed)
