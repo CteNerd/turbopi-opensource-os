@@ -263,17 +263,20 @@ class BoardCore(ReferenceChecker):
         except BackendError:
             # Never recurse through _latch_fault (it attempts another zero).
             # The failure is latched even if a later zero succeeds.
-            self._backend_failures += 1
-            self.faults['BACKEND_ZERO_UNCONFIRMED'] = None
-            self.armed = False
-            self.arm_epoch += 1
-            self.lease_deadline_ms = None
-            self.estop_epoch += 1
-            if self.on_void:
-                self.on_void()
-            self._persist()
-            self._sync_state('backend_zero_failed')
+            self._record_backend_zero_failure()
         self._last_output_ms = now
+
+    def _record_backend_zero_failure(self) -> None:
+        self._backend_failures += 1
+        self.faults['BACKEND_ZERO_UNCONFIRMED'] = None
+        self.armed = False
+        self.arm_epoch += 1
+        self.lease_deadline_ms = None
+        self.estop_epoch += 1
+        if self.on_void:
+            self.on_void()
+        self._persist()
+        self._sync_state('backend_zero_failed')
 
     def _head_at(self, now: int) -> Tuple[float, float]:
         if self._head_duration_ms <= 0 or now >= self._head_start_ms + self._head_duration_ms:
@@ -444,9 +447,19 @@ class BoardCore(ReferenceChecker):
             self._sync_state('shutdown')
             return {'ok': self._backend_failures == failures}
 
+    @property
+    def has_backend(self) -> bool:
+        return self._fake_bench is not None
+
     def close_backend(self) -> None:
-        if self._fake_bench is not None:
-            self.output.close()
+        if self.has_backend:
+            with self.lock:
+                try:
+                    self.output.close()
+                except Exception:
+                    # No more writes after close: persist refusal/fault directly.
+                    self._record_backend_zero_failure()
+                    raise
 
     def telemetry_event(self, now: int) -> Dict[str, Any]:
         with self.lock:
@@ -497,11 +510,14 @@ class BoardCore(ReferenceChecker):
     # ------------------------------------------------------------------ op semantics
     def apply(self, req: Dict[str, Any], now_ms: int) -> Dict[str, Any]:
         op = req['op']
+        failures = self._backend_failures
         # Positive allowlist: future actuator operations default to refusal too.
         # Protocol/session/grant checks have already run. No lease can be minted.
         if self._telemetry_only:
             if op == 'stop':
                 self._leave_armed('telemetry_only_stop')
+                if self._backend_failures != failures:
+                    raise ProtocolError('E_FAULT', 'backend zero NOT confirmed')
                 return {'ok': True}
             if op not in ('get_state', 'subscribe', 'disarm', 'estop'):
                 raise ProtocolError('E_MODE', 'boot-fixed telemetry-only policy refuses this operation')
@@ -514,6 +530,8 @@ class BoardCore(ReferenceChecker):
             if received + lease <= now_ms:          # protocol checks have passed: now the queued-expiry check
                 raise ProtocolError('E_LEASE', 'lease deadline passed while queued')
         result = handler(req, now_ms)
+        if self._backend_failures != failures:
+            raise ProtocolError('E_FAULT', 'backend zero NOT confirmed')
         if (received is not None and isinstance(lease, int) and not isinstance(lease, bool)
                 and self.lease_deadline_ms is not None):
             self.lease_deadline_ms = min(self.lease_deadline_ms, received + lease)   # §3.1: from receipt

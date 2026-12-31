@@ -10,6 +10,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import stat
@@ -106,8 +107,9 @@ def check_hello(result: Any, expected: Optional[Dict[str, Any]]) -> list:
     if expected.get('mode') != 'SIM':
         board_ids = result.get('evidence_ids')
         try:
-            if not isinstance(board_ids, list) or not all(isinstance(i, str) for i in board_ids):
-                raise ValueError('evidence ids must be a list of strings')
+            if (not isinstance(board_ids, list) or len(board_ids) > 32
+                    or not all(isinstance(i, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', i) for i in board_ids)):
+                raise ValueError('evidence ids must comply with the v1 HELLO wire schema')
             parsed = parse_evidence_ids(','.join(board_ids))
             if parsed != board_ids or set(parsed) != set(expected['evidence_ids']):
                 raise ValueError('evidence ids do not match')
