@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -124,7 +125,13 @@ class CharacterizationSession:
         self._out_lock = threading.RLock()
         self._next = 0
         self._used: set = set()
-        self._deadline = clock() + session_ttl_s
+        if type(session_ttl_s) not in (int, float) or not math.isfinite(session_ttl_s) or session_ttl_s <= 0:
+            raise CharacterizationRefused('E_CONFIG', 'session TTL must be a finite positive number of seconds')
+        start = clock()
+        if not math.isfinite(start):
+            raise CharacterizationRefused('E_CONFIG', 'clock is not finite')
+        self._deadline = start + session_ttl_s
+        self._latching = False
         self._reserved = False
         self._ended = False
         self.abort_reason: Optional[str] = None
@@ -175,6 +182,13 @@ class CharacterizationSession:
             if self.abort_reason is None:
                 self.abort_reason = 'zero_failed'
             self._ended = True                      # zero not confirmed: the session can never continue
+            # #149: an unconfirmed zero is a safety failure of the sink: latch E-stop (once; the latch re-enters abort()).
+            if not self._latching:
+                self._latching = True
+                try:
+                    self._arbiter.engage_estop()
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------ grants (operator action)
     def issue_grant(self, index: int, source: str) -> Dict[str, Any]:
@@ -208,10 +222,12 @@ class CharacterizationSession:
             self._check_dynamic(step)
             try:
                 with self._out_lock:                # abort() sets _ended first, then zeroes under this same lock, so
-                    self._check_live()              # either apply finishes before that zero, or it never happens
+                    self._check_live(under_out_lock=True)   # either apply finishes before that zero, or it never happens
                     self._sink.apply(step)
                 self._hold(step.duration_ms)
-            except CharacterizationRefused:
+            except CharacterizationRefused as exc:
+                if getattr(exc, 'expired', False):
+                    self.abort('session_expired')       # outside the output lock: the arbiter is called from here
                 raise
             except Exception:
                 self.abort('sink_failure')
@@ -229,7 +245,11 @@ class CharacterizationSession:
             self._poll_abort_conditions()
             if self.abort_reason is not None:
                 return
-            remaining = end - self._clock()
+            now = self._clock()
+            if now >= self._deadline:
+                self.abort('session_expired')
+                return
+            remaining = min(end - now, self._deadline - now)      # a slice never runs past the session deadline
             if remaining <= 0:
                 return
             self._sleep(min(0.01, remaining))
@@ -240,16 +260,23 @@ class CharacterizationSession:
             self.abort('estop')
         elif (state.battery or {}).get('state') != 'OK':
             self.abort('battery')
+        elif self._clock() >= self._deadline:         # #149: the TTL also bounds a step in progress, not only its start
+            self.abort('session_expired')
 
     # ------------------------------------------------------------------ checks
-    def _check_live(self) -> None:
+    def _check_live(self, under_out_lock: bool = False) -> None:
+        """``under_out_lock``: the caller holds the sink output lock (a leaf lock). Expiry is then only REPORTED
+        (``expired = True``); the caller aborts after releasing that lock, so no arbiter call ever happens inside it."""
         if not self._reserved or self._ended:
             raise CharacterizationRefused('E_SESSION', 'session is not live')
         if self.abort_reason is not None:
             raise CharacterizationRefused('E_ABORT', f'session aborted: {self.abort_reason}')
-        if self._clock() > self._deadline:
-            self.abort('session_expired')
-            raise CharacterizationRefused('E_SESSION', 'session expired')
+        if self._clock() >= self._deadline:
+            exc = CharacterizationRefused('E_SESSION', 'session expired')
+            exc.expired = True
+            if not under_out_lock:
+                self.abort('session_expired')
+            raise exc
 
     def _check_grant(self, grant: Any, index: int, step: Step) -> None:
         if not isinstance(grant, dict) or set(grant) != {'sid', 'index', 'step', 'exp_ms', 'mac'}:
