@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional
 
 from board.contract import grant_mac
 from config.evidence import parse_evidence_ids
-from config.schema import LEASE_MAX_MS, MODES
+from config.schema import EVIDENCE_REQUIRED_MODES, LEASE_MAX_MS, MODES
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +62,11 @@ def expectation_problems(expected: Any) -> list:
         problems.append('expectation lacks an evidence id list')
     else:
         try:
-            parse_evidence_ids(','.join(ids) if all(isinstance(i, str) for i in ids) else 5)
+            parsed = parse_evidence_ids(','.join(ids) if all(isinstance(i, str) for i in ids) else 5)
+            if parsed != list(ids):
+                raise ValueError('evidence list entries must be canonical individual ids')
+            if expected.get('mode') in tuple(EVIDENCE_REQUIRED_MODES) and not parsed:
+                raise ValueError('operational modes require evidence ids')
         except ValueError:
             problems.append('expectation evidence ids are malformed')
     ceiling = expected.get('lease_ceiling_ms')
