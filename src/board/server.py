@@ -218,6 +218,12 @@ class BoardServer:
             self.stop(_close_backend=True)
 
     def stop(self, *, _close_backend: bool = False) -> None:
+        if self.core.has_backend and not _close_backend:
+            # A boot-managed sink cannot be abandoned via the lower-level
+            # socket teardown API. A failed claimant must not touch the sink.
+            if self._instance._fd is not None:
+                self.shutdown()
+            return
         self._stop.set()
         self.paused.clear()
         for conn in list(self._conns.values()):

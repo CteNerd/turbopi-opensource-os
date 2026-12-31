@@ -80,6 +80,7 @@ class TestFakeBenchDaemon(unittest.TestCase):
             client = Cli(core)
             fake.fail_next_duty = True
             self.assertEqual(client.send('estop', source='operator')['error'], 'E_FAULT')
+            self.assertEqual(core.sessions[client.sid]['last_seq'], 0)
             self.assertEqual(core.state, 'ESTOP')
             self.assertIn('BACKEND_ZERO_UNCONFIRMED', core.fault_codes())
             self.assertFalse(core.armed)
@@ -136,6 +137,27 @@ class TestFakeBenchDaemon(unittest.TestCase):
             self.assertIn('BACKEND_ZERO_UNCONFIRMED', next_server.core.fault_codes())
             next_server.shutdown()
 
+    def test_direct_stop_zeroes_closes_and_latches_final_close_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'board.sock')
+            fake = FakeBackend()
+            server = BoardServer(self.make_core(fake, state_dir=directory), path)
+            server.boot()
+            original = fake.write_duty
+            # First write (shutdown) succeeds; final close zero raises.
+            fake.write_duty = Mock(side_effect=[None, OSError('synthetic final zero failure')])
+            with self.assertRaises(BackendError):
+                server.stop()
+            self.assertEqual(fake.write_duty.call_count, 2)
+            self.assertTrue(fake.closed)
+            self.assertFalse(os.path.exists(path))
+            fake.write_duty = original
+            replacement = BoardServer(self.make_core(FakeBackend(), state_dir=directory), path)
+            replacement.boot()
+            self.assertIn('BACKEND_ZERO_UNCONFIRMED', replacement.core.fault_codes())
+            self.assertEqual(replacement.core.state, 'FAULT')
+            replacement.shutdown()
+
     def test_non_sim_negotiation_refuses_duplicate_malformed_and_wrong_backend(self):
         hello = {'mode': 'BENCH', 'backend': 'vendor-private', 'proto': 1,
                  'limits': {'lease_max_ms': 500}, 'evidence_ids': ['synthetic-test']}
@@ -143,5 +165,7 @@ class TestFakeBenchDaemon(unittest.TestCase):
         self.assertEqual(check_hello(hello, expected), [])
         for ids in (['synthetic-test'] * 2, ['synthetic-test '], ['synthetic-test,other'], ['other']):
             self.assertTrue(check_hello(dict(hello, evidence_ids=ids), expected))
+        for invalid in ('a:' + 'b', 'a' * 65):
+            self.assertTrue(check_hello(dict(hello, evidence_ids=[invalid]), dict(EXPECTED, evidence_ids=[invalid])))
         self.assertTrue(check_hello(dict(hello, backend='unknown'), expected))
         self.assertTrue(check_hello(dict(hello, mode='NORMAL'), dict(expected, mode='NORMAL')))
