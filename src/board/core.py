@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from board.backend import BackendError, BackendOutput, FakeBackend
 from board.calibration import (SYNTHETIC_CALIBRATION, calibration_hash, open_fault_channels, validate_calibration)
-from board.contract import ProtocolError, ReferenceChecker, grant_mac
+from board.contract import FAKE_BENCH_BOARD_ID, FAKE_BENCH_TEST_CLIENT, ProtocolError, ReferenceChecker, grant_mac
 from control.battery import BatteryAction, BatteryMonitor, BatteryState, BatteryThresholds, SimulatedBatterySource
 from control.telemetry_only import UncalibratedTelemetryMonitor
 
@@ -88,6 +88,7 @@ class BoardCore(ReferenceChecker):
             raise ValueError('E_MODE: fake BENCH requires boot-fixed SIM telemetry-only configuration')
         self._fake_bench = fake_bench_backend
         self._backend_failures = 0
+        self._persistence_failures = 0
         self._last_backend_sample_ms = None
         self._clock = clock
         super().__init__(boot_id or secrets.token_hex(16),
@@ -171,7 +172,7 @@ class BoardCore(ReferenceChecker):
                 # zero. No socket is exposed and the next boot restores the latch.
                 self._restore_latches()
                 self.faults['BACKEND_ZERO_UNCONFIRMED'] = None
-                self._persist()
+                self._persist_safety_latch()
                 raise
             if self.config is not None:
                 thresholds = BatteryThresholds.from_config(self.config)
@@ -226,6 +227,28 @@ class BoardCore(ReferenceChecker):
             os.fsync(fh.fileno())
         os.replace(tmp, path)
 
+    def _persist_safety_latch(self) -> None:
+        """Keep the in-memory safety latch even if durable storage is unavailable."""
+        try:
+            self._persist()
+        except OSError:
+            self._persistence_failures += 1
+            self.faults['PERSISTENCE_UNCONFIRMED'] = None
+
+    def _safety_failure_counts(self):
+        return self._backend_failures, self._persistence_failures
+
+    def _safety_failure_message(self, before):
+        zero_failed = self._backend_failures != before[0]
+        persist_failed = self._persistence_failures != before[1]
+        if zero_failed and persist_failed:
+            return 'backend zero and latch persistence NOT confirmed'
+        if zero_failed:
+            return 'backend zero NOT confirmed'
+        if persist_failed:
+            return 'latch persistence NOT confirmed'
+        return None
+
     # ------------------------------------------------------------------ derived state
     def _battery_codes(self) -> List[str]:
         if self.battery is not None and self.battery.latched is not None:
@@ -275,7 +298,7 @@ class BoardCore(ReferenceChecker):
         self.estop_epoch += 1
         if self.on_void:
             self.on_void()
-        self._persist()
+        self._persist_safety_latch()
         self._sync_state('backend_zero_failed')
 
     def _head_at(self, now: int) -> Tuple[float, float]:
@@ -425,15 +448,15 @@ class BoardCore(ReferenceChecker):
                 return {'ok': False, 'error': 'E_STATE', 'message': 'board is shutting down'}
             if admitted_epoch is not None and admitted_epoch != self.estop_epoch and op in ESTOP_VOIDED_OPS:
                 return {'ok': False, 'error': 'E_SESSION', 'message': 'request predates an E-stop'}
-            failures = self._backend_failures
+            failures = self._safety_failure_counts()
             self._received_ms = received_ms     # consumed by apply(), after session/seq/grant validation
             try:
                 out = super().handle(obj, now)
             finally:
                 self._received_ms = None
             self._sync_state('request')
-            if self._backend_failures != failures:
-                return {'ok': False, 'error': 'E_FAULT', 'message': 'backend zero NOT confirmed'}
+            if message := self._safety_failure_message(failures):
+                return {'ok': False, 'error': 'E_FAULT', 'message': message}
             if not out.get('ok'):
                 out['message'] = self.last_error_message[:200] or out['error']
             return out
@@ -442,10 +465,10 @@ class BoardCore(ReferenceChecker):
         """Zero-first shutdown (interface 2): refuse further commands and zero and disarm atomically."""
         with self.lock:
             self.shutting_down = True
-            failures = self._backend_failures
+            failures = self._safety_failure_counts()
             self._leave_armed('shutdown')
             self._sync_state('shutdown')
-            return {'ok': self._backend_failures == failures}
+            return {'ok': self._safety_failure_counts() == failures}
 
     @property
     def has_backend(self) -> bool:
@@ -492,10 +515,17 @@ class BoardCore(ReferenceChecker):
         self._emit('session_ended', sid=sid, reason=reason)
         self._sync_state('session_end')
 
+    def _hello(self, req):
+        # The BENCH-shaped fake wire endpoint is a test fixture, not a board
+        # that an API/HAL/evidence collector may negotiate with.
+        if self.has_backend and req['client'] != FAKE_BENCH_TEST_CLIENT:
+            raise ProtocolError('E_MODE', 'synthetic BENCH fixture is test-only')
+        return super()._hello(req)
+
     def hello_result(self, sid: str, role: str) -> Dict[str, Any]:
         self.sessions[sid]['subs'] = None
         return {'ok': True, 'sid': sid, 'result': {
-            'sid': sid, 'role': role, 'proto': 1, 'board_id': 'synthetic-fake-bench' if self._fake_bench is not None else 'synthetic-sim-board', 'hw_rev': None,
+            'sid': sid, 'role': role, 'proto': 1, 'board_id': FAKE_BENCH_BOARD_ID if self._fake_bench is not None else 'synthetic-sim-board', 'hw_rev': None,
             'backend': self.backend, 'mode': self.mode, 'policy_profile': self.policy_profile,
             'limits': {'lease_max_ms': self.lease_max_ms(), 'hold_period_ms': self.hold_period_ms},
             'config_hash': self._config_hash(), 'calibration_hash': calibration_hash(self.calibration),
@@ -510,14 +540,14 @@ class BoardCore(ReferenceChecker):
     # ------------------------------------------------------------------ op semantics
     def apply(self, req: Dict[str, Any], now_ms: int) -> Dict[str, Any]:
         op = req['op']
-        failures = self._backend_failures
+        failures = self._safety_failure_counts()
         # Positive allowlist: future actuator operations default to refusal too.
         # Protocol/session/grant checks have already run. No lease can be minted.
         if self._telemetry_only:
             if op == 'stop':
                 self._leave_armed('telemetry_only_stop')
-                if self._backend_failures != failures:
-                    raise ProtocolError('E_FAULT', 'backend zero NOT confirmed')
+                if message := self._safety_failure_message(failures):
+                    raise ProtocolError('E_FAULT', message)
                 return {'ok': True}
             if op not in ('get_state', 'subscribe', 'disarm', 'estop'):
                 raise ProtocolError('E_MODE', 'boot-fixed telemetry-only policy refuses this operation')
@@ -530,8 +560,8 @@ class BoardCore(ReferenceChecker):
             if received + lease <= now_ms:          # protocol checks have passed: now the queued-expiry check
                 raise ProtocolError('E_LEASE', 'lease deadline passed while queued')
         result = handler(req, now_ms)
-        if self._backend_failures != failures:
-            raise ProtocolError('E_FAULT', 'backend zero NOT confirmed')
+        if message := self._safety_failure_message(failures):
+            raise ProtocolError('E_FAULT', message)
         if (received is not None and isinstance(lease, int) and not isinstance(lease, bool)
                 and self.lease_deadline_ms is not None):
             self.lease_deadline_ms = min(self.lease_deadline_ms, received + lease)   # §3.1: from receipt
@@ -601,8 +631,9 @@ class BoardCore(ReferenceChecker):
         newly = not self.estop
         self.estop = True
         self.estop_epoch += 1
+        if newly or 'PERSISTENCE_UNCONFIRMED' in self.faults:
+            self._persist_safety_latch()
         if newly:
-            self._persist()
             self._emit('estop_latched', source=source)
         self._sync_state('estop')
 

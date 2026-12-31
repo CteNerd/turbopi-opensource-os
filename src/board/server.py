@@ -17,6 +17,7 @@ import json
 import os
 import queue
 import socket
+import stat
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -143,40 +144,82 @@ class BoardServer:
         self._conns: Dict[int, _Conn] = {}
         self._threads: List[threading.Thread] = []
         self._listener: Optional[socket.socket] = None
-        core.on_flush = self._flush_motion
-        core.on_void = self._void_queued
-        core.listeners.append(self._on_event)
+        self._lifecycle_lock = threading.RLock()
+        self._backend_owned = False
+        self._callbacks_attached = False
+        self._socket_identity = None
 
     # ------------------------------------------------------------------ lifecycle
+    def _attach_callbacks(self) -> None:
+        if not self._callbacks_attached:
+            self.core.on_flush = self._flush_motion
+            self.core.on_void = self._void_queued
+            self.core.listeners.append(self._on_event)
+            self._callbacks_attached = True
+
+    def _detach_callbacks(self) -> None:
+        if self._callbacks_attached:
+            if self.core.on_flush == self._flush_motion:
+                self.core.on_flush = None
+            if self.core.on_void == self._void_queued:
+                self.core.on_void = None
+            self.core.listeners.remove(self._on_event)
+            self._callbacks_attached = False
+
     def boot(self) -> None:
-        """Claim exclusive ownership before core initialization, then expose the socket.
+        """Claim both locks before initializing the core or exposing the socket."""
+        with self._lifecycle_lock:
+            if self._listener is not None or (self.core.has_backend and self.core.started):
+                raise RuntimeError('E_STATE: board already initialized')
+            self.claim()                     # failed claim must not enter cleanup
+            self._backend_owned = self.core.has_backend
+            try:
+                self._attach_callbacks()
+                self.core.start()
+                self._start_owned()
+            except BaseException as original:
+                self._cleanup_after_failure(original)
+                raise
 
-        If boot fails after claiming, close the sink and release ownership.
-        A refused claim must never touch the sink or a live instance.
-        """
-        self.claim()
-        try:
-            self.core.start()
-            self.start(_boot_managed=True)
-        except BaseException:
-            self.stop(_close_backend=True)
-            raise
+    def start(self) -> None:
+        """Expose an already initialized SIM core. A backend requires boot()."""
+        with self._lifecycle_lock:
+            if self.core.has_backend or not self.core.started or self._listener is not None:
+                raise RuntimeError('E_STATE: backend requires exclusive boot; SIM must be initialized')
+            self.claim()
+            try:
+                self._attach_callbacks()
+                self._start_owned()
+            except BaseException as original:
+                self._cleanup_after_failure(original)
+                raise
 
-    def start(self, *, _boot_managed: bool = False) -> None:
-        """Refuses to start (E4.4) if the directory is open to others or another instance is running; a live
-        instance's socket is never unlinked, only a stale one after the instance lock is held."""
-        self.claim()
+    def _remember_bound_socket(self) -> None:
+        st = os.lstat(self.path)
+        if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.geteuid():
+            raise exclusivity.ExclusivityError('bound endpoint identity unavailable')
+        self._socket_identity = (st.st_dev, st.st_ino)
+
+    def _remove_owned_socket(self) -> None:
+        if self._socket_identity is None:
+            return
         try:
-            exclusivity.remove_stale_socket(self.path)
-            self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            exclusivity.bind_unix_socket(self._listener, self.path, self.socket_mode)
-        except BaseException:
-            if self._listener is not None:
-                self._listener.close()
-                self._listener = None
-            if not _boot_managed:
-                self._release_locks()
-            raise
+            st = os.lstat(self.path)
+            if (st.st_dev, st.st_ino) == self._socket_identity and stat.S_ISSOCK(st.st_mode):
+                os.unlink(self.path)
+        except FileNotFoundError:
+            pass
+        finally:
+            self._socket_identity = None
+
+    def _start_owned(self) -> None:
+        if (self._instance._fd is None or not self.core.started
+                or (self.core.has_backend and not self._backend_owned)):
+            raise RuntimeError('E_STATE: exclusive initialized owner required')
+        exclusivity.remove_stale_socket(self.path)
+        self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        exclusivity.bind_unix_socket(self._listener, self.path, self.socket_mode,
+                                     on_bound=self._remember_bound_socket)
         self._listener.listen(8)
         self._listener.settimeout(0.1)
         targets = [self._accept_loop, self._worker]
@@ -186,21 +229,26 @@ class BoardServer:
             self._spawn(target)
 
     def claim(self) -> None:
-        """Directory check and instance lock; idempotent. The daemon calls it BEFORE touching shared state."""
-        if self._instance._fd is None:
-            exclusivity.check_socket_dir(self.path)
-            self._instance.acquire()
-            if self._state_lock is not None:
-                try:
-                    self._state_lock.acquire()
-                except BaseException:
-                    self._instance.release()
-                    raise
+        """Directory check and instance lock; idempotent before teardown."""
+        with self._lifecycle_lock:
+            if self._stop.is_set():
+                raise RuntimeError('E_STATE: server has been stopped')
+            if self._instance._fd is None:
+                exclusivity.check_socket_dir(self.path)
+                self._instance.acquire()
+                if self._state_lock is not None:
+                    try:
+                        self._state_lock.acquire()
+                    except BaseException:
+                        self._instance.release()
+                        raise
 
     def _release_locks(self) -> None:
-        self._instance.release()
-        if self._state_lock is not None:
-            self._state_lock.release()
+        try:
+            self._instance.release()
+        finally:
+            if self._state_lock is not None:
+                self._state_lock.release()
 
     def _spawn(self, target, *args) -> threading.Thread:
         thread = threading.Thread(target=target, args=args, daemon=True)
@@ -209,39 +257,69 @@ class BoardServer:
         return thread
 
     def shutdown(self) -> None:
-        """Zero first: refuse further commands and disarm atomically, then close sockets and join threads."""
-        try:
-            result = self.core.shutdown()
-            if not result['ok']:
-                raise RuntimeError('E_FAULT: zero on shutdown not confirmed')
-        finally:
+        """Zero first if initialized and owned; no effect on a refused claimant."""
+        with self._lifecycle_lock:
+            if self._instance._fd is None:
+                return
+            if not self.core.started or (self.core.has_backend and not self._backend_owned):
+                self._teardown()
+                return
+            try:
+                result = self.core.shutdown()
+                if not result['ok']:
+                    raise RuntimeError('E_FAULT: shutdown safety confirmation failed')
+            except BaseException as original:
+                self._cleanup_after_failure(original)
+                raise
             if self.core.has_backend:
-                self.stop(_close_backend=True)
+                self._teardown()
             else:
-                self.stop()  # Preserve the existing SIM teardown call contract.
+                self.stop()  # Preserve existing SIM teardown call contract.
 
-    def stop(self, *, _close_backend: bool = False) -> None:
-        if self.core.has_backend and not _close_backend:
-            # A boot-managed sink cannot be abandoned via the lower-level
-            # socket teardown API. A failed claimant must not touch the sink.
-            if self._instance._fd is not None:
+    def stop(self) -> None:
+        with self._lifecycle_lock:
+            if self._instance._fd is None:
+                return
+            if self._backend_owned:
                 self.shutdown()
+            else:
+                self._teardown()
+
+    def _cleanup_after_failure(self, original: BaseException) -> None:
+        try:
+            self._teardown()
+        except BaseException as cleanup:
+            original.add_note(f'additional board cleanup failure: {type(cleanup).__name__}')
+
+    def _teardown(self) -> None:
+        """Attempt every cleanup, including lock release, even if unlink/close fails."""
+        if self._instance._fd is None:
             return
+        failures = []
+        def attempt(action):
+            try:
+                action()
+            except BaseException as exc:
+                failures.append(exc)
         self._stop.set()
         self.paused.clear()
         for conn in list(self._conns.values()):
-            conn.kill()
-        if self._listener:
-            self._listener.close()
+            attempt(conn.kill)
+        if self._listener is not None:
+            attempt(self._listener.close)
         for thread in self._threads:
-            thread.join(timeout=2)
-        if self._listener is not None and self._instance._fd is not None and os.path.lexists(self.path):
-            os.unlink(self.path)                  # only the lock holder that bound it ever removes the socket
-        try:
-            if _close_backend:
-                self.core.close_backend()
-        finally:
-            self._release_locks()
+            attempt(lambda thread=thread: thread.join(timeout=2))
+        self._listener = None
+        attempt(self._remove_owned_socket)
+        if self._backend_owned:
+            self._backend_owned = False      # close exactly once, including if close raises
+            attempt(self.core.close_backend)
+        attempt(self._detach_callbacks)
+        attempt(self._release_locks)
+        if failures:
+            for extra in failures[1:]:
+                failures[0].add_note(f'additional board cleanup failure: {type(extra).__name__}')
+            raise failures[0]
 
     # ------------------------------------------------------------------ loops
     def _accept_loop(self) -> None:

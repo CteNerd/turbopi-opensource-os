@@ -15,7 +15,7 @@ import socket
 import stat
 import struct
 import sys
-from typing import Optional, Set
+from typing import Callable, Optional, Set
 
 try:
     import termios
@@ -55,8 +55,12 @@ class InstanceLock:
         except OSError:
             os.close(fd)
             raise BoardBusy(f'another jarvis-board instance holds {self.path}') from None
-        os.ftruncate(fd, 0)
-        os.write(fd, f'{os.getpid()}\n'.encode())
+        try:
+            os.ftruncate(fd, 0)
+            os.write(fd, f'{os.getpid()}\n'.encode())
+        except BaseException:
+            os.close(fd)
+            raise
         self._fd = fd
 
     def release(self) -> None:
@@ -101,7 +105,8 @@ def check_socket_dir(path: str, uid: Optional[int] = None) -> None:
         raise InsecureSocketDir(f'{d} is accessible to other users (mode {stat.S_IMODE(st.st_mode):04o})')
 
 
-def bind_unix_socket(listener: socket.socket, path: str, mode: int = 0o600) -> None:
+def bind_unix_socket(listener: socket.socket, path: str, mode: int = 0o600, *,
+                     on_bound: Optional[Callable[[], None]] = None) -> None:
     """Bind with a umask that makes the socket exactly ``mode`` from creation (no chmod-after-bind window)."""
     if mode not in ALLOWED_SOCKET_MODES:
         raise ValueError(f'socket mode must be one of {[oct(m) for m in ALLOWED_SOCKET_MODES]}')
@@ -110,6 +115,8 @@ def bind_unix_socket(listener: socket.socket, path: str, mode: int = 0o600) -> N
         listener.bind(path)
     finally:
         os.umask(old)
+    if on_bound is not None:
+        on_bound()  # record ownership before any post-bind permission check can fail
     if stat.S_IMODE(os.stat(path).st_mode) != mode:      # umask cannot add bits it does not have
         os.chmod(path, mode)
 

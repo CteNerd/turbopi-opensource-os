@@ -54,10 +54,10 @@ class Cli:
     """A protocol client against a core, with a fresh grant per call."""
     _nonce = 0
 
-    def __init__(self, core, role='control'):
+    def __init__(self, core, role='control', client_name='synthetic-client'):
         self.core = core
         self.seq = 1
-        out = core.handle({'v': 1, 'seq': 1, 'op': 'hello', 'client': 'synthetic-client', 'proto': [1], 'role': role})
+        out = core.handle({'v': 1, 'seq': 1, 'op': 'hello', 'client': client_name, 'proto': [1], 'role': role})
         assert out['ok'], out
         self.sid = out['sid']
         self.epoch = None
