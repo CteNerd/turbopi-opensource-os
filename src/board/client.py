@@ -6,6 +6,7 @@ Speaks the S1-5 wire contract v1 over the board's Unix socket: one control sessi
 Fail-closed rules: any transport error or timeout drops the session (the board then zeroes output and
 DISARMS), forgets the arm epoch, and never reconnects into an armed state. A new session must arm again.
 """
+import contextlib
 import json
 import logging
 import os
@@ -119,6 +120,11 @@ def load_grant_key(path: str) -> bytes:
     return key
 
 
+class BoardReadAbandoned(BoardLinkError):
+    """An interruptible telemetry read was abandoned so a safety command could take the link. The session is NOT dropped:
+    the late reply is discarded by sequence number."""
+
+
 class BoardClient:
     def __init__(self, socket_path: str, grant_key: bytes, *, operator: str = 'operator',
                  client_name: str = 'jarvis-api', timeout_s: float = 1.0, grant_ttl_ms: int = 2000,
@@ -138,6 +144,7 @@ class BoardClient:
         self.grant_ttl_ms = grant_ttl_ms
         self._clock = clock
         self._lock = threading.RLock()
+        self._interrupt = threading.Event()
         self._sock: Optional[socket.socket] = None
         self._buf = b''
         self._seq = 1
@@ -204,7 +211,23 @@ class BoardClient:
         self.sid, self.backend, self.limits = result['sid'], result['backend'], result.get('limits') or {}
 
     # ------------------------------------------------------------------ framing
-    def _roundtrip_locked(self, msg: Dict[str, Any]) -> Dict[str, Any]:
+    @contextlib.contextmanager
+    def priority(self):
+        """Take the link for a command. An in-flight *interruptible* telemetry read is
+        abandoned within one slice instead of making the safety command wait for its full timeout (#155)."""
+        end = time.monotonic() + self.timeout_s + 1.0
+        while not self._lock.acquire(timeout=0.02):
+            self._interrupt.set()
+            if time.monotonic() > end:
+                self._lock.acquire()
+                break
+        try:
+            self._interrupt.clear()
+            yield
+        finally:
+            self._lock.release()
+
+    def _roundtrip_locked(self, msg: Dict[str, Any], interruptible: bool = False) -> Dict[str, Any]:
         data = (json.dumps(msg, separators=(',', ':')) + '\n').encode()
         deadline = time.monotonic() + self.timeout_s
         try:
@@ -227,23 +250,34 @@ class BoardClient:
                     raise socket.timeout()
                 if len(self._buf) > MAX_LINE_BYTES:
                     raise ValueError('frame too large')
-                self._sock.settimeout(left)
-                chunk = self._sock.recv(4096)
+                if interruptible:
+                    if self._interrupt.is_set():
+                        raise BoardReadAbandoned('E_LINK: telemetry read abandoned for a safety command')
+                    self._sock.settimeout(min(left, 0.02))
+                    try:
+                        chunk = self._sock.recv(4096)
+                    except socket.timeout:
+                        continue
+                else:
+                    self._sock.settimeout(left)
+                    chunk = self._sock.recv(4096)
                 if not chunk:
                     raise ConnectionError('board closed the connection')
                 self._buf += chunk
+        except BoardReadAbandoned:
+            raise
         except (OSError, ValueError) as exc:           # includes timeout, EOF and JSON errors
             self._drop_locked()
             raise BoardLinkError(f'E_LINK: board link failed: {exc}') from exc
 
-    def request(self, op: str, **fields) -> Dict[str, Any]:
+    def request(self, op: str, *, _interruptible: bool = False, **fields) -> Dict[str, Any]:
         with self._lock:
             if self._sock is None:
                 self._connect_locked()
             self._seq += 1
             msg = {'v': 1, 'sid': self.sid, 'seq': self._seq, 'op': op}
             msg.update(fields)
-            resp = self._roundtrip_locked(msg)
+            resp = self._roundtrip_locked(msg, _interruptible)
             if not resp.get('ok'):
                 err = resp.get('error', {})
                 if err.get('code') == 'E_SESSION':
@@ -261,8 +295,8 @@ class BoardClient:
         return grant
 
     # ------------------------------------------------------------------ operations
-    def get_state(self) -> Dict[str, Any]:
-        result = self.request('get_state')
+    def get_state(self, interruptible: bool = False) -> Dict[str, Any]:
+        result = self.request('get_state', _interruptible=interruptible)
         return result.get('snapshot', result)
 
     @staticmethod
@@ -272,7 +306,7 @@ class BoardClient:
     def arm(self, lease_ms) -> int:
         """``lease_ms`` may be a callable: it is evaluated AFTER the session is (re)negotiated, so the arm request carries
         a lease computed from the CURRENT board limits (#146)."""
-        with self._lock:
+        with self.priority():
             snap = self.get_state()                 # connects (and re-negotiates) first when the link was dropped
             result = self.request('arm', grant=self._grant('arm', snap), lease_ms=self._lease(lease_ms))
             self.arm_epoch = int(result['arm_epoch'])
@@ -284,38 +318,38 @@ class BoardClient:
         return self.arm_epoch
 
     def drive(self, vx: float, vy: float, wz: float, lease_ms, source: str = 'operator') -> None:
-        with self._lock:
+        with self.priority():
             epoch = self._epoch()                   # a dropped session has no epoch: nothing resumes on a new session
             self.request('drive', arm_epoch=epoch, vx=vx, vy=vy, wz=wz, lease_ms=self._lease(lease_ms), source=source)
 
     def hold(self, lease_ms) -> None:
-        with self._lock:
+        with self.priority():
             epoch = self._epoch()
             self.request('hold', arm_epoch=epoch, lease_ms=self._lease(lease_ms))
 
     def stop(self) -> None:
-        with self._lock:
+        with self.priority():
             self.request('stop', arm_epoch=self._epoch())
 
     def head(self, pan_deg: float, tilt_deg: float, duration_ms: int) -> None:
-        with self._lock:
+        with self.priority():
             self.request('head', arm_epoch=self._epoch(), pan_deg=pan_deg, tilt_deg=tilt_deg, duration_ms=duration_ms)
 
     def disarm(self) -> None:
-        with self._lock:
+        with self.priority():
             try:
                 self.request('disarm')
             finally:
                 self.arm_epoch = None
 
     def estop(self, source: str = 'api') -> None:
-        with self._lock:
+        with self.priority():
             try:
                 self.request('estop', source=source)
             finally:
                 self.arm_epoch = None
 
     def clear_estop(self) -> None:
-        with self._lock:
+        with self.priority():
             snap = self.get_state()
             self.request('clear_estop', grant=self._grant('clear_estop', snap))

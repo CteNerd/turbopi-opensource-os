@@ -30,15 +30,30 @@ from hal.motor import MotorSafetyError, VelocityCommand, create_motor_hal_from_e
 logger = logging.getLogger(__name__)
 
 
-def _locked(method):
-    """Run an arbiter method as one critical section under the arbiter lock."""
+def _locked(method=None, *, prefetch=True):
+    """Run an arbiter method as one critical section under the arbiter lock.
 
-    @functools.wraps(method)
-    def wrapper(self, *args, **kwargs):
-        with self._lock:
-            return method(self, *args, **kwargs)
+    #155: the board battery report is fetched BEFORE the lock is taken (network I/O never runs inside the critical
+    section), and the mirror only reads the cached copy. Safety-stop paths (``prefetch=False``) never touch the
+    network here, so E-stop cannot queue behind a slow telemetry read on this lock."""
 
-    return wrapper
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(self, *args, **kwargs):
+            # Only the OUTERMOST call on this thread may fetch, and only before the lock is taken: a nested decorated
+            # call already holds the lock, so it must read the cache only.
+            depth = getattr(self._tl, 'depth', 0)
+            if prefetch and depth == 0:
+                self._prefetch_board_report()
+            self._tl.depth = depth + 1
+            try:
+                with self._lock:
+                    return fn(self, *args, **kwargs)
+            finally:
+                self._tl.depth = depth
+        return wrapper
+
+    return deco(method) if method is not None else deco
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
@@ -123,6 +138,9 @@ class ControlArbiter:
         # synchronization of its own, so tests observe the production locking only.
         self._on_event = on_event
         self._battery_latch_seen = False
+        self._tl = threading.local()
+        self._mirror_active = False
+        self._prefetch = None
         # Optional callable returning a reason to refuse arming for configuration
         # reasons (CR-03: reload failed, or a restart-required change is pending).
         # Only arm consults it; STOP, E-STOP and disarm never depend on configuration.
@@ -154,10 +172,13 @@ class ControlArbiter:
         self.battery = battery_monitor or (UncalibratedTelemetryMonitor() if self._telemetry_only
                                           else BatteryMonitor(thresholds))
         # E4.8: with a non-simulated board the board's own report is the only battery truth.
-        _snapshot = getattr(self.motor_hal, 'board_snapshot', None)
-        if (battery_monitor is None and not self._telemetry_only and callable(_snapshot)
-                and self.motor_hal.backend_name() != 'sim'):
-            self.battery = BoardBatteryMirror(_snapshot, stale_ms=int(self.config['BATTERY_STALE_MS']))
+        # #155: selected by HAL type, never by the board-reported backend_name() string. Reads the cache only.
+        _cached = getattr(self.motor_hal, 'board_snapshot_cached', None)
+        self._prefetch = getattr(self.motor_hal, 'refresh_board_state', None)   # the ONLY telemetry I/O; outside the lock
+        if (battery_monitor is None and not self._telemetry_only and callable(_cached) and callable(self._prefetch)
+                and self.config['HAL_MOTOR_BACKEND'] != 'sim'):
+            self.battery = BoardBatteryMirror(_cached, stale_ms=int(self.config['BATTERY_STALE_MS']))
+            self._mirror_active = True
         # A board-backed P32 API must not fabricate a second battery source.
         # Its actual board samples will be forwarded by the E4.8 telemetry integration.
         local_sim_source = not self._telemetry_only or self.config['HAL_MOTOR_BACKEND'] == 'sim'
@@ -171,6 +192,14 @@ class ControlArbiter:
         self.battery_source = battery_source
         self.battery_alarm = False
         self.battery_events = []
+
+    def _prefetch_board_report(self) -> None:
+        """Refresh the board's battery report outside the arbiter lock (rate-limited by the HAL; failures age out)."""
+        if callable(self._prefetch):
+            try:
+                self._prefetch()
+            except Exception:
+                logger.warning('board report prefetch failed', exc_info=True)
 
     def _poll_battery(self) -> None:
         """Feed due telemetry, detect staleness and apply the battery policy.
@@ -268,7 +297,7 @@ class ControlArbiter:
                 self._emit('battery_clear')
         return {'status': 'cleared' if ok else 'blocked', 'message': reason}
 
-    @_locked
+    @_locked(prefetch=False)
     def shutdown(self) -> Dict[str, object]:
         """Terminal stop for process exit: latch SHUTDOWN, then zero output and disarm.
 
@@ -308,7 +337,7 @@ class ControlArbiter:
         self._characterization = owner
         return {'status': 'ok'}
 
-    @_locked
+    @_locked(prefetch=False)
     def end_characterization(self, owner) -> None:
         if self._characterization is owner:
             self._characterization = None
@@ -416,7 +445,7 @@ class ControlArbiter:
         self.last_manual_input = 0.0
         return {'status': 'armed', 'arm_epoch': self.arm_epoch}
 
-    @_locked
+    @_locked(prefetch=False)
     def disarm(self) -> Dict[str, object]:
         """Disarm control path and stop all motion."""
         self._abort_characterization('disarm')
@@ -433,7 +462,7 @@ class ControlArbiter:
             self._leave_armed()
         return {'status': 'disarmed'}
 
-    @_locked
+    @_locked(prefetch=False)
     def engage_estop(self) -> Dict[str, object]:
         """Latch E-Stop and force immediate stop/disarm."""
         self.estop_latched = True
@@ -616,7 +645,7 @@ class ControlArbiter:
             'tilt_deg': position.tilt_deg,
         }
 
-    @_locked
+    @_locked(prefetch=False)
     def stop(self) -> Dict[str, object]:
         """Stop motion while preserving arm state."""
         self._abort_characterization('stop')
@@ -630,7 +659,7 @@ class ControlArbiter:
         self.autonomy_command = None
         return {'status': 'stopped'}
 
-    @_locked
+    @_locked(prefetch=False)
     def on_disconnect(self) -> Dict[str, object]:
         """Safety behavior when the control channel disconnects or is taken over.
 
@@ -646,7 +675,7 @@ class ControlArbiter:
     def _mirror_board_estop(self) -> None:
         """An E-stop the board latched on its own (physical key, E4.9) becomes the API's E-stop too, so the UI says
         E-STOP instead of a confusing refusal. Clearing still needs the board's grant and the key released."""
-        poll = getattr(self.motor_hal, 'board_estop_latched', None)
+        poll = getattr(self.motor_hal, 'board_estop_cached', None) or getattr(self.motor_hal, 'board_estop_latched', None)
         if poll is None or self.estop_latched or self._shutdown:
             return
         if poll():
