@@ -17,6 +17,8 @@ import time
 from typing import Any, Dict, Optional
 
 from board.contract import grant_mac
+from config.evidence import parse_evidence_ids
+from config.schema import LEASE_MAX_MS, MODES
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,27 @@ class BoardPolicyMismatch(BoardRejected):
         self.problems = list(problems)
 
 
+def expectation_problems(expected: Any) -> list:
+    """A usable expectation names the mode, the evidence policy (a list of valid ids) and the compiled lease ceiling."""
+    if not isinstance(expected, dict) or not expected:
+        return ['no policy expectation configured']
+    problems = []
+    if expected.get('mode') not in MODES:
+        problems.append('expectation lacks a valid mode')
+    ids = expected.get('evidence_ids')
+    if not isinstance(ids, (list, tuple)):
+        problems.append('expectation lacks an evidence id list')
+    else:
+        try:
+            parse_evidence_ids(','.join(ids) if all(isinstance(i, str) for i in ids) else 5)
+        except ValueError:
+            problems.append('expectation evidence ids are malformed')
+    ceiling = expected.get('lease_ceiling_ms')
+    if type(ceiling) is not int or not 1 <= ceiling <= LEASE_MAX_MS:
+        problems.append('expectation lacks a valid lease ceiling')
+    return problems
+
+
 def check_hello(result: Any, expected: Optional[Dict[str, Any]]) -> list:
     """Return mismatches between a ``hello`` result and what this client was configured to expect.
 
@@ -55,8 +78,9 @@ def check_hello(result: Any, expected: Optional[Dict[str, Any]]) -> list:
     ids; compared as sets and only outside SIM), ``lease_ceiling_ms`` (the compiled lease ceiling).
     Mismatch messages name keys and rule names, never configuration values.
     """
-    if not expected:
-        return ['no policy expectation configured']      # #146: negotiation is mandatory; only tests may opt out
+    bad = expectation_problems(expected)
+    if bad:
+        return bad                                        # #146: negotiation is mandatory and the expectation complete
     if not isinstance(result, dict):
         return ['hello result is not an object']
     problems = []
@@ -96,6 +120,10 @@ class BoardClient:
                  client_name: str = 'jarvis-api', timeout_s: float = 1.0, grant_ttl_ms: int = 2000,
                  clock=time.monotonic, expected: Optional[Dict[str, Any]] = None,
                  allow_unchecked: bool = False):
+        if expected and not allow_unchecked:
+            bad = expectation_problems(expected)
+            if bad:
+                raise ValueError('E_CONFIG: ' + '; '.join(bad))
         self.expected = expected
         self.allow_unchecked = allow_unchecked
         self.socket_path = socket_path
@@ -233,10 +261,16 @@ class BoardClient:
         result = self.request('get_state')
         return result.get('snapshot', result)
 
-    def arm(self, lease_ms: int) -> int:
+    @staticmethod
+    def _lease(value) -> int:
+        return value() if callable(value) else value
+
+    def arm(self, lease_ms) -> int:
+        """``lease_ms`` may be a callable: it is evaluated AFTER the session is (re)negotiated, so the arm request carries
+        a lease computed from the CURRENT board limits (#146)."""
         with self._lock:
-            snap = self.get_state()
-            result = self.request('arm', grant=self._grant('arm', snap), lease_ms=lease_ms)
+            snap = self.get_state()                 # connects (and re-negotiates) first when the link was dropped
+            result = self.request('arm', grant=self._grant('arm', snap), lease_ms=self._lease(lease_ms))
             self.arm_epoch = int(result['arm_epoch'])
             return self.arm_epoch
 
@@ -245,13 +279,15 @@ class BoardClient:
             raise BoardRejected('E_STATE', 'not armed on this session')
         return self.arm_epoch
 
-    def drive(self, vx: float, vy: float, wz: float, lease_ms: int, source: str = 'operator') -> None:
+    def drive(self, vx: float, vy: float, wz: float, lease_ms, source: str = 'operator') -> None:
         with self._lock:
-            self.request('drive', arm_epoch=self._epoch(), vx=vx, vy=vy, wz=wz, lease_ms=lease_ms, source=source)
+            epoch = self._epoch()                   # a dropped session has no epoch: nothing resumes on a new session
+            self.request('drive', arm_epoch=epoch, vx=vx, vy=vy, wz=wz, lease_ms=self._lease(lease_ms), source=source)
 
-    def hold(self, lease_ms: int) -> None:
+    def hold(self, lease_ms) -> None:
         with self._lock:
-            self.request('hold', arm_epoch=self._epoch(), lease_ms=lease_ms)
+            epoch = self._epoch()
+            self.request('hold', arm_epoch=epoch, lease_ms=self._lease(lease_ms))
 
     def stop(self) -> None:
         with self._lock:

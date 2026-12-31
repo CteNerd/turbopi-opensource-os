@@ -95,7 +95,7 @@ class BoardMotorHAL(BaseMotorHAL):
 
     def arm(self) -> None:
         try:
-            self.client.arm(self.lease_ms)
+            self.client.arm(lambda: self.lease_ms)
         except (BoardLinkError, BoardRejected) as exc:
             self._lost()
             raise MotorSafetyError(str(exc)) from exc
@@ -135,7 +135,7 @@ class BoardMotorHAL(BaseMotorHAL):
         vy = _clamp(command.lateral_mps / self.calibration.max_linear_speed, -1.0, 1.0)
         wz = -_clamp(command.angular_rps / self.calibration.max_angular_speed, -1.0, 1.0)
         try:
-            self.client.drive(vx, vy, wz, self.lease_ms)
+            self.client.drive(vx, vy, wz, lambda: self.lease_ms)
         except (BoardLinkError, BoardRejected) as exc:
             self._lost()
             raise MotorSafetyError(str(exc)) from exc
@@ -149,7 +149,7 @@ class BoardMotorHAL(BaseMotorHAL):
         if not self._state.armed or (time.monotonic() - self._last_sent) * 1000 < self.lease_ms / 4:
             return
         try:
-            self.client.drive(*self._last_vec, self.lease_ms)
+            self.client.drive(*self._last_vec, lambda: self.lease_ms)
             self._last_sent = time.monotonic()
         except (BoardLinkError, BoardRejected) as exc:
             self._lost()
