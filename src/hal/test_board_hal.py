@@ -429,7 +429,10 @@ class TestPolicyIntegration146(BoardRig):
                           ('zero ceiling', {**good, 'lease_ceiling_ms': 0}), ('huge ceiling', {**good, 'lease_ceiling_ms': 10 ** 6}),
                           ('bool ceiling', {**good, 'lease_ceiling_ms': True}), ('ids str', {**good, 'evidence_ids': 'a,b'}),
                           ('ids bad entry', {**good, 'evidence_ids': ['a b']}), ('ids dup', {**good, 'evidence_ids': ['a', 'a']}),
-                          ('ids non-str', {**good, 'evidence_ids': [1]}), ('not a dict', ['x'])]:
+                          ('ids non-str', {**good, 'evidence_ids': [1]}),
+                          ('packed ids', {**good, 'evidence_ids': ['a,b']}), ('blank id', {**good, 'evidence_ids': ['']}),
+                          ('noncanonical id', {**good, 'evidence_ids': [' a ']}),
+                          ('normal without evidence', {**good, 'mode': 'NORMAL'}), ('not a dict', ['x'])]:
             with self.subTest(name):
                 self.assertTrue(check_hello({'proto': 1}, bad))                       # direct path: refused
                 with self.assertRaises(ValueError):
