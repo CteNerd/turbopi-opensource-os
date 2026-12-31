@@ -215,7 +215,10 @@ class BoardServer:
             if not result['ok']:
                 raise RuntimeError('E_FAULT: zero on shutdown not confirmed')
         finally:
-            self.stop(_close_backend=True)
+            if self.core.has_backend:
+                self.stop(_close_backend=True)
+            else:
+                self.stop()  # Preserve the existing SIM teardown call contract.
 
     def stop(self, *, _close_backend: bool = False) -> None:
         if self.core.has_backend and not _close_backend:
