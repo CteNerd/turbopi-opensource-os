@@ -18,7 +18,7 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
-from board.contract import grant_mac
+from board.contract import FAKE_BENCH_BOARD_ID, grant_mac
 from config.evidence import parse_evidence_ids
 from config.schema import EVIDENCE_REQUIRED_MODES, LEASE_MAX_MS, MODES
 
@@ -90,6 +90,8 @@ def check_hello(result: Any, expected: Optional[Dict[str, Any]]) -> list:
     if not isinstance(result, dict):
         return ['hello result is not an object']
     problems = []
+    if result.get('board_id') == FAKE_BENCH_BOARD_ID:
+        problems.append('synthetic BENCH fixture cannot be used by a board client')
     if type(result.get('proto')) is not int or result.get('proto') != 1:
         problems.append('proto is not 1')
     mode, backend = result.get('mode'), result.get('backend')
@@ -211,6 +213,8 @@ class BoardClient:
             problems = [] if self.allow_unchecked and not self.expected else check_hello(result, self.expected)
         except Exception:                      # a hostile hello is a mismatch, never a half-open session
             problems = ['hello result is malformed']
+        if isinstance(result, dict) and result.get('board_id') == FAKE_BENCH_BOARD_ID:
+            problems = ['synthetic BENCH fixture cannot be used by a board client']
         if not problems and (not isinstance(result, dict) or not isinstance(result.get('sid'), str)
                              or not isinstance(result.get('backend'), str)):
             problems = ['hello result lacks a string sid and backend']

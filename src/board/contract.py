@@ -19,6 +19,9 @@ from board.schema_check import SchemaStore, validate
 
 MAX_FRAME_BYTES = 4096
 PROTOCOL_VERSION = 1
+# Reserved L1 fixture identities. Ordinary clients must never connect to this endpoint.
+FAKE_BENCH_TEST_CLIENT = "synthetic-fake-bench-test"
+FAKE_BENCH_BOARD_ID = "synthetic-fake-bench"
 SCHEMA_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'schema', 'board', 'v1'))
 SCHEMA_BASE = 'https://jarvis.invalid/schema/board/v1/'
 

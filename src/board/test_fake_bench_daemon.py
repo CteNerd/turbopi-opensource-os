@@ -3,14 +3,17 @@ import os
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from board.backend import BackendError, FakeBackend, ZERO
-from board.client import BoardClient, BoardPolicyMismatch, BoardRejected, check_hello
+from board.client import BoardClient, BoardRejected, check_hello
 from board.core import BoardCore
+from board.contract import FAKE_BENCH_BOARD_ID, FAKE_BENCH_TEST_CLIENT
 from board.exclusivity import ExclusivityError
 from board.server import BoardServer
-from board.test_sim_board import Cli, FakeClock
+from board.test_sim_board import Cli, FakeClock, SockClient
+from hal.board_hal import board_link, reset_board_links
+from hal.motor import MotorSafetyError
 from config import validate
 
 FLAG = {'JARVIS_SIM_TELEMETRY_ONLY': 'true'}
@@ -27,7 +30,7 @@ class TestFakeBenchDaemon(unittest.TestCase):
         clock = FakeClock()
         core = self.make_core(fake, clock)
         core.start()
-        client = Cli(core)
+        client = Cli(core, client_name=FAKE_BENCH_TEST_CLIENT)
         self.assertEqual(core.snapshot()['backend'], 'vendor-private')
         self.assertEqual(core.snapshot()['mode'], 'BENCH')
         self.assertEqual(core.snapshot()['battery']['mv'], fake.battery_mv)
@@ -77,7 +80,7 @@ class TestFakeBenchDaemon(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             core = self.make_core(fake, state_dir=directory)
             core.start()
-            client = Cli(core)
+            client = Cli(core, client_name=FAKE_BENCH_TEST_CLIENT)
             fake.fail_next_duty = True
             self.assertEqual(client.send('estop', source='operator')['error'], 'E_FAULT')
             self.assertEqual(core.sessions[client.sid]['last_seq'], 0)
@@ -89,6 +92,16 @@ class TestFakeBenchDaemon(unittest.TestCase):
             self.assertEqual(replacement.state, 'ESTOP')
             self.assertIn('BACKEND_ZERO_UNCONFIRMED', replacement.fault_codes())
 
+    def fixture_socket(self, path):
+        sock = SockClient(path)
+        self.addCleanup(sock.close)
+        sock.send({'v': 1, 'seq': 1, 'op': 'hello', 'client': FAKE_BENCH_TEST_CLIENT,
+                   'proto': [1], 'role': 'control'})
+        hello = sock.recv()
+        self.assertTrue(hello['ok'], hello)
+        self.assertEqual(hello['result']['board_id'], FAKE_BENCH_BOARD_ID)
+        return sock, hello['result']['sid']
+
     def test_boot_claim_socket_negotiation_and_close(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, 'board.sock')
@@ -97,29 +110,199 @@ class TestFakeBenchDaemon(unittest.TestCase):
             core = self.make_core(fake, time.monotonic, state_dir=directory, grant_key=key)
             server = BoardServer(core, path)
             server.boot()
-            matching = BoardClient(path, key, expected=EXPECTED)
-            mismatched = BoardClient(path, key, expected=dict(EXPECTED, mode='SIM'))
+            self.addCleanup(server.shutdown)
+            # Normal checked BENCH and SIM clients cannot negotiate, even if
+            # someone supplies the fixture's special name or unchecked mode.
+            for expected, name, unchecked in (
+                    (EXPECTED, 'jarvis-api', False),
+                    (dict(EXPECTED, mode='SIM'), 'jarvis-api', False),
+                    (EXPECTED, FAKE_BENCH_TEST_CLIENT, False),
+                    (None, FAKE_BENCH_TEST_CLIENT, True)):
+                client = BoardClient(path, key, expected=expected, client_name=name, allow_unchecked=unchecked)
+                try:
+                    with self.assertRaises(BoardRejected):
+                        client.get_state()
+                    self.assertFalse(client.connected)
+                    self.assertIsNone(client.backend)
+                finally:
+                    client.close()
+
+            # The actual HAL factory cannot supply the fixture name. This
+            # deliberately synthetic config object tests downstream exclusion
+            # without enabling real non-SIM configuration.
+            keyfile = os.path.join(directory, 'synthetic-key')
+            with os.fdopen(os.open(keyfile, os.O_WRONLY | os.O_CREAT, 0o600), 'w') as fh:
+                fh.write(key.hex())
+            class BenchExpectation(dict):
+                mode = 'BENCH'
+            try:
+                with self.assertRaises(MotorSafetyError):
+                    board_link(BenchExpectation(BOARD_SOCKET=path, BOARD_GRANT_KEY_FILE=keyfile))
+            finally:
+                reset_board_links()
+
+            # Only the explicit raw test fixture can exercise BENCH-shaped
+            # messages. No ordinary BoardClient returns its samples.
+            sock, sid = self.fixture_socket(path)
+            sock.send({'v': 1, 'seq': 2, 'op': 'get_state', 'sid': sid})
+            snap = sock.recv()['result']['snapshot']
+            self.assertEqual(snap['mode'], 'BENCH')
+            self.assertEqual(snap['battery']['state'], 'UNKNOWN')
+            self.assertEqual(snap['battery']['thresholds_provenance'], 'null')
+            sock.send({'v': 1, 'seq': 3, 'op': 'estop', 'source': 'operator', 'sid': sid})
+            self.assertTrue(sock.recv()['ok'])
+            sock.close()
+            latch = os.path.join(directory, 'latched')
+            with open(latch, 'rb') as fh:
+                owner_latch = fh.read()
+
             second = FakeBackend()
             other = BoardServer(self.make_core(second, state_dir=directory), path)
-            try:
-                self.assertEqual(matching.get_state()['mode'], 'BENCH')
-                with self.assertRaises(BoardRejected) as refused:
-                    matching.arm(100)
-                self.assertEqual(refused.exception.code, 'E_MODE')
-                with self.assertRaises(BoardPolicyMismatch):
-                    mismatched.get_state()
-                with self.assertRaises(ExclusivityError):
-                    other.boot()
-                self.assertEqual(second.duty_log, [])
-                self.assertFalse(second.closed)
-            finally:
-                matching.close()
-                mismatched.close()
-                server.shutdown()
+            with self.assertRaises(ExclusivityError):
+                other.boot()
+            other.shutdown()
+            other.stop()
+            self.assertEqual(second.duty_log, [])
+            self.assertFalse(second.closed)
+            self.assertFalse(other.core.started)
+            self.assertFalse(other.core.shutting_down)
+            self.assertFalse(core.shutting_down)
+            self.assertEqual(core.state, 'ESTOP')
+            with open(latch, 'rb') as fh:
+                self.assertEqual(fh.read(), owner_latch)
+            self.assertTrue(os.path.exists(path))
+            server.shutdown()
+            writes = list(fake.duty_log)
+            server.shutdown()
+            server.stop()
+            self.assertEqual(fake.duty_log, writes)
             self.assertTrue(fake.closed)
             self.assertTrue(all(d == ZERO for d in fake.duty_log))
             self.assertEqual(fake.head_log, [])
             self.assertFalse(os.path.exists(path))
+
+    def test_backend_public_start_cannot_bypass_exclusive_boot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'board.sock')
+            fake = FakeBackend()
+            server = BoardServer(self.make_core(fake, state_dir=directory), path)
+            with self.assertRaises(RuntimeError):
+                server.start()
+            server.shutdown()
+            self.assertFalse(os.path.exists(path))
+            self.assertEqual(fake.duty_log, [])
+            self.assertFalse(fake.closed)
+            server.claim()
+            server.shutdown()  # mere claim is not initialized backend ownership
+            self.assertEqual(fake.duty_log, [])
+            self.assertFalse(fake.closed)
+            replacement = BoardServer(self.make_core(FakeBackend(), state_dir=directory), path)
+            replacement.boot()
+            replacement.shutdown()
+
+    def test_unlink_failure_still_closes_sink_and_releases_both_locks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'board.sock')
+            fake = FakeBackend()
+            server = BoardServer(self.make_core(fake, state_dir=directory), path)
+            server.boot()
+            real_unlink = os.unlink
+            def fail_endpoint(p, *args, **kwargs):
+                if p == path:
+                    raise PermissionError('synthetic unlink refusal')
+                return real_unlink(p, *args, **kwargs)
+            with patch('board.server.os.unlink', side_effect=fail_endpoint):
+                with self.assertRaisesRegex(PermissionError, 'synthetic unlink refusal'):
+                    server.shutdown()
+            self.assertTrue(fake.closed)
+            self.assertTrue(os.path.exists(path))  # stale, never still listening
+            server.shutdown()  # repeated teardown cannot close twice
+            replacement = BoardServer(self.make_core(FakeBackend(), state_dir=directory), path)
+            replacement.boot()
+            replacement.shutdown()
+            self.assertFalse(os.path.exists(path))
+
+    def test_post_bind_failure_removes_owned_socket_and_preserves_original(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'board.sock')
+            fake = FakeBackend()
+            server = BoardServer(self.make_core(fake, state_dir=directory), path)
+            real_stat = os.stat
+            def fail_endpoint(p, *args, **kwargs):
+                if p == path:
+                    raise PermissionError('synthetic post-bind refusal')
+                return real_stat(p, *args, **kwargs)
+            with patch('board.exclusivity.os.stat', side_effect=fail_endpoint):
+                with self.assertRaisesRegex(PermissionError, 'synthetic post-bind refusal'):
+                    server.boot()
+            self.assertTrue(fake.closed)
+            self.assertFalse(os.path.exists(path))
+            replacement = BoardServer(self.make_core(FakeBackend(), state_dir=directory), path)
+            replacement.boot()
+            replacement.shutdown()
+
+    def test_failed_lock_metadata_write_does_not_leak_claim(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'board.sock')
+            fake = FakeBackend()
+            server = BoardServer(self.make_core(fake, state_dir=directory), path)
+            with patch('board.exclusivity.os.ftruncate', side_effect=OSError('synthetic lock write failure')):
+                with self.assertRaisesRegex(OSError, 'synthetic lock write failure'):
+                    server.boot()
+            self.assertEqual(fake.duty_log, [])
+            self.assertFalse(fake.closed)
+            replacement = BoardServer(self.make_core(FakeBackend(), state_dir=directory), path)
+            replacement.boot()
+            replacement.shutdown()
+
+    def test_original_boot_failure_not_masked_by_backend_close_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'board.sock')
+            fake = FakeBackend()
+            original_close = fake.close
+            def fail_close():
+                original_close()
+                raise OSError('synthetic close failure')
+            fake.close = fail_close
+            server = BoardServer(self.make_core(fake, state_dir=directory), path)
+            with patch('board.exclusivity.remove_stale_socket', side_effect=PermissionError('synthetic startup failure')):
+                with self.assertRaisesRegex(PermissionError, 'synthetic startup failure') as failure:
+                    server.boot()
+            self.assertTrue(fake.closed)
+            self.assertTrue(failure.exception.__notes__)
+            self.assertFalse(os.path.exists(path))
+            replacement = BoardServer(self.make_core(FakeBackend(), state_dir=directory), path)
+            replacement.boot()
+            self.assertIn('BACKEND_ZERO_UNCONFIRMED', replacement.core.fault_codes())
+            replacement.shutdown()
+
+    def test_combined_zero_persistence_failure_keeps_estop_and_transport_alive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'board.sock')
+            fake = FakeBackend()
+            core = self.make_core(fake, time.monotonic, state_dir=directory)
+            server = BoardServer(core, path)
+            server.boot()
+            self.addCleanup(server.shutdown)
+            sock, sid = self.fixture_socket(path)
+            with patch.object(core, '_persist', side_effect=OSError('synthetic persistence failure')):
+                fake.fail_next_duty = True
+                sock.send({'v': 1, 'seq': 2, 'op': 'estop', 'source': 'operator', 'sid': sid})
+                denied = sock.recv()
+                self.assertFalse(denied['ok'])
+                self.assertEqual(denied['error']['code'], 'E_FAULT')
+                self.assertIn('persistence NOT confirmed', denied['error']['message'])
+                self.assertEqual(core.sessions[sid]['last_seq'], 0)
+                sock.send({'v': 1, 'seq': 3, 'op': 'get_state', 'sid': sid})
+                snap = sock.recv()['result']['snapshot']
+                self.assertEqual(snap['state'], 'ESTOP')
+                self.assertIn('BACKEND_ZERO_UNCONFIRMED', snap['faults'])
+                self.assertIn('PERSISTENCE_UNCONFIRMED', snap['faults'])
+                self.assertFalse(core.armed)
+                self.assertIsNone(core.lease_deadline_ms)
+                self.assertFalse(os.path.exists(os.path.join(directory, 'latched')))
+            sock.close()
+            server.shutdown()
 
     def test_boot_zero_failure_never_exposes_socket_and_releases_claim(self):
         with tempfile.TemporaryDirectory() as directory:
