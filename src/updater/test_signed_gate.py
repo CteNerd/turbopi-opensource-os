@@ -279,3 +279,41 @@ class TestApplyHooks(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestCombinedWithValidatedConfig(unittest.TestCase):
+    """#138 x #150: in file mode the gate reads the validated snapshot, never os.environ, and the policy follows the mode."""
+
+    def gate_from_file(self, text, env=None):
+        from config import runtime
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'jarvis.env')
+            with open(path, 'w') as fh:
+                fh.write(text.replace('{dir}', d))
+            fresh = {"fingerprint": None, "config": None, "error": None, "startup": None, "restart": ()}
+            with patch.dict(os.environ, {'JARVIS_CONFIG_FILE': path, **(env or {})}), patch.dict(runtime._active, fresh, clear=True):
+                return sg.from_settings(sg.default_getter())
+
+    def test_file_values_reach_the_gate_and_the_environment_cannot_override_them(self):
+        gate = self.gate_from_file('UPDATER_REQUIRE_SIGNED=true\nJARVIS_DEVICE_ID=dev-sim-1\nUPDATER_TRUST_DIR={dir}\n',
+                                   {'UPDATER_REQUIRE_SIGNED': 'false', 'JARVIS_DEVICE_ID': 'evil'})
+        self.assertIsNotNone(gate)
+        self.assertEqual(gate.device_id, 'dev-sim-1')
+
+    def test_unsigned_exception_is_honoured_only_in_sim_mode(self):
+        self.assertIsNone(self.gate_from_file('UPDATER_REQUIRE_SIGNED=false\nJARVIS_MODE=SIM\n'))
+        # A BENCH file without its safety-critical evidence is refused by the validated config itself (fail closed);
+        # were it accepted, the gate would still require signing (mode-policy unit tests cover that directly).
+        from config.runtime import ConfigError
+        try:
+            gate = self.gate_from_file('UPDATER_REQUIRE_SIGNED=false\nJARVIS_MODE=BENCH\nJARVIS_DEVICE_ID=d\n')
+        except ConfigError:
+            return
+        self.assertIsNotNone(gate)
+
+    def test_a_bad_value_in_the_file_does_not_silently_disable_signing(self):
+        try:
+            gate = self.gate_from_file('UPDATER_REQUIRE_SIGNED=maybe\n')
+        except Exception:
+            return                                       # refusing the config outright is also fail-closed
+        self.assertIsNotNone(gate)
