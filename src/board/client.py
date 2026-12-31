@@ -94,8 +94,10 @@ def check_hello(result: Any, expected: Optional[Dict[str, Any]]) -> list:
     mode, backend = result.get('mode'), result.get('backend')
     if mode != expected.get('mode'):
         problems.append('mode differs from the API configuration')
-    if (mode == 'SIM') != (backend == 'sim'):
+    if backend not in ('sim', 'vendor-private', 'native') or (mode == 'SIM') != (backend == 'sim'):
         problems.append('mode and backend violate the capability rule (SIM iff sim)')
+    if backend == 'vendor-private' and mode != 'BENCH':
+        problems.append('private backend is BENCH only')
     limits = result.get('limits')
     lease = limits.get('lease_max_ms') if isinstance(limits, dict) else None
     ceiling = expected.get('lease_ceiling_ms')
@@ -103,9 +105,14 @@ def check_hello(result: Any, expected: Optional[Dict[str, Any]]) -> list:
         problems.append('lease_max_ms is missing or outside 1..compiled ceiling')
     if expected.get('mode') != 'SIM':
         board_ids = result.get('evidence_ids')
-        if (not isinstance(board_ids, list) or not all(isinstance(i, str) for i in board_ids)
-                or set(board_ids) != set(expected.get('evidence_ids') or ())):
-            problems.append('evidence_ids differ from the API configuration')
+        try:
+            if not isinstance(board_ids, list) or not all(isinstance(i, str) for i in board_ids):
+                raise ValueError('evidence ids must be a list of strings')
+            parsed = parse_evidence_ids(','.join(board_ids))
+            if parsed != board_ids or set(parsed) != set(expected['evidence_ids']):
+                raise ValueError('evidence ids do not match')
+        except ValueError:
+            problems.append('evidence_ids differ from the API configuration or are malformed')
     return problems
 
 

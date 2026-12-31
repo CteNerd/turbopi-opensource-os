@@ -18,6 +18,7 @@ import secrets
 import threading
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+from board.backend import BackendError, BackendOutput, FakeBackend
 from board.calibration import (SYNTHETIC_CALIBRATION, calibration_hash, open_fault_channels, validate_calibration)
 from board.contract import ProtocolError, ReferenceChecker, grant_mac
 from control.battery import BatteryAction, BatteryMonitor, BatteryState, BatteryThresholds, SimulatedBatterySource
@@ -75,10 +76,24 @@ class BoardCore(ReferenceChecker):
                  calibration: Optional[Dict[str, Any]] = None, state_dir: Optional[str] = None,
                  boot_id: Optional[str] = None, sid_source: Optional[Iterator[str]] = None,
                  battery_profile: Optional[str] = None, grant_key: Optional[bytes] = None,
-                 estop_key_id: str = ESTOP_KEY_SIM_ID, key_release_debounce_ms: int = KEY_RELEASE_DEBOUNCE_MS):
+                 estop_key_id: str = ESTOP_KEY_SIM_ID, key_release_debounce_ms: int = KEY_RELEASE_DEBOUNCE_MS,
+                 fake_bench_backend: Optional[FakeBackend] = None):
+        # L1-only injection seam: exercise the actual non-SIM wire policy on
+        # an in-process fake. No CLI/config selector or real adapter is enabled.
+        if fake_bench_backend is not None and (
+                type(fake_bench_backend) is not FakeBackend or config is None
+                or config.get('JARVIS_MODE') != 'SIM'
+                or config.get('JARVIS_SIM_TELEMETRY_ONLY') is not True
+                or calibration is not None):
+            raise ValueError('E_MODE: fake BENCH requires boot-fixed SIM telemetry-only configuration')
+        self._fake_bench = fake_bench_backend
+        self._backend_failures = 0
+        self._last_backend_sample_ms = None
         self._clock = clock
         super().__init__(boot_id or secrets.token_hex(16),
-                         sid_source or iter(lambda: secrets.token_hex(16), None), backend='sim', mode='SIM')
+                         sid_source or iter(lambda: secrets.token_hex(16), None),
+                         backend='vendor-private' if fake_bench_backend is not None else 'sim',
+                         mode='BENCH' if fake_bench_backend is not None else 'SIM')
         self.lock = threading.RLock()
         #: Shared secret for arm-class grants. In the sim it is injected or random per process (never real).
         self.grant_key = grant_key if grant_key is not None else secrets.token_bytes(32)
@@ -90,7 +105,8 @@ class BoardCore(ReferenceChecker):
         self.config_error = config_error
         self.calibration = SYNTHETIC_CALIBRATION if calibration is None else calibration
         self.state_dir = state_dir
-        self.output = SimOutput()
+        self.output = (BackendOutput(fake_bench_backend, telemetry_only=True)
+                       if fake_bench_backend is not None else SimOutput())
         self.events: List[Dict[str, Any]] = []
         self.listeners: List[Callable[[Dict[str, Any]], None]] = []
         self.on_flush: Optional[Callable[[], None]] = None
@@ -148,12 +164,20 @@ class BoardCore(ReferenceChecker):
                 problems.append(self.config_error or 'E_CONFIG: no configuration')
             problems += [f'E_CONFIG: {e}' for e in validate_calibration(self.calibration)]
             self.config_errors = problems
-            self.output.zero(now, 'boot')                      # step 3: all-zero output; step 4: no servo output
+            try:
+                self.output.zero(now, 'boot')                  # step 3: all-zero output; step 4: no servo output
+            except BackendError:
+                # Preserve existing E-stop/faults even when boot cannot confirm
+                # zero. No socket is exposed and the next boot restores the latch.
+                self._restore_latches()
+                self.faults['BACKEND_ZERO_UNCONFIRMED'] = None
+                self._persist()
+                raise
             if self.config is not None:
                 thresholds = BatteryThresholds.from_config(self.config)
                 self.battery = (UncalibratedTelemetryMonitor(clock=self._clock) if self._telemetry_only
                                 else BatteryMonitor(thresholds, clock=self._clock))
-                if thresholds is not None and not problems:
+                if thresholds is not None and not problems and self._fake_bench is None:
                     self.battery_source = SimulatedBatterySource(
                         thresholds, profile=self.battery_profile or self.config['BATTERY_SIM_PROFILE'], clock=self._clock)
             if problems:
@@ -234,7 +258,21 @@ class BoardCore(ReferenceChecker):
     def _zero(self, tag: str) -> None:
         now = self.now_ms()
         self.target_duty = (0.0, 0.0, 0.0, 0.0)
-        self.output.zero(now, tag)
+        try:
+            self.output.zero(now, tag)
+        except BackendError:
+            # Never recurse through _latch_fault (it attempts another zero).
+            # The failure is latched even if a later zero succeeds.
+            self._backend_failures += 1
+            self.faults['BACKEND_ZERO_UNCONFIRMED'] = None
+            self.armed = False
+            self.arm_epoch += 1
+            self.lease_deadline_ms = None
+            self.estop_epoch += 1
+            if self.on_void:
+                self.on_void()
+            self._persist()
+            self._sync_state('backend_zero_failed')
         self._last_output_ms = now
 
     def _head_at(self, now: int) -> Tuple[float, float]:
@@ -286,7 +324,7 @@ class BoardCore(ReferenceChecker):
     def tick(self) -> None:
         """One control-loop period: battery, lease expiry, fault dwell, output re-send while leased."""
         with self.lock:
-            if not self.started:
+            if not self.started or self.shutting_down:
                 return
             now = self.now_ms()
             self._housekeeping(now)
@@ -313,6 +351,14 @@ class BoardCore(ReferenceChecker):
     def _poll_battery(self, now: int) -> None:
         if self.battery is None:
             return
+        if self._fake_bench is not None and (self._last_backend_sample_ms is None or now > self._last_backend_sample_ms):
+            self._last_backend_sample_ms = now
+            try:
+                mv = self._fake_bench.read_battery_mv()
+            except Exception:
+                self.battery.on_sample(None, now, error=True)
+            else:
+                self.battery.on_sample(mv, now)
         if self.battery_source is not None:
             for t_ms, mv in self.battery_source.poll(now):
                 self.battery.on_sample(mv, t_ms, armed=self.armed)
@@ -368,19 +414,23 @@ class BoardCore(ReferenceChecker):
             if not self.started:
                 raise RuntimeError('BoardCore.start() has not completed')
             now = self.now_ms() if now_ms is None else now_ms
-            self._housekeeping(now)
+            if not self.shutting_down:
+                self._housekeeping(now)
             self.last_error_message = ''
             op = obj.get('op') if isinstance(obj, dict) else None
             if self.shutting_down and op != 'estop':
                 return {'ok': False, 'error': 'E_STATE', 'message': 'board is shutting down'}
             if admitted_epoch is not None and admitted_epoch != self.estop_epoch and op in ESTOP_VOIDED_OPS:
                 return {'ok': False, 'error': 'E_SESSION', 'message': 'request predates an E-stop'}
+            failures = self._backend_failures
             self._received_ms = received_ms     # consumed by apply(), after session/seq/grant validation
             try:
                 out = super().handle(obj, now)
             finally:
                 self._received_ms = None
             self._sync_state('request')
+            if self._backend_failures != failures:
+                return {'ok': False, 'error': 'E_FAULT', 'message': 'backend zero NOT confirmed'}
             if not out.get('ok'):
                 out['message'] = self.last_error_message[:200] or out['error']
             return out
@@ -389,9 +439,14 @@ class BoardCore(ReferenceChecker):
         """Zero-first shutdown (interface 2): refuse further commands and zero and disarm atomically."""
         with self.lock:
             self.shutting_down = True
+            failures = self._backend_failures
             self._leave_armed('shutdown')
             self._sync_state('shutdown')
-        return {'ok': True}
+            return {'ok': self._backend_failures == failures}
+
+    def close_backend(self) -> None:
+        if self._fake_bench is not None:
+            self.output.close()
 
     def telemetry_event(self, now: int) -> Dict[str, Any]:
         with self.lock:
@@ -427,8 +482,8 @@ class BoardCore(ReferenceChecker):
     def hello_result(self, sid: str, role: str) -> Dict[str, Any]:
         self.sessions[sid]['subs'] = None
         return {'ok': True, 'sid': sid, 'result': {
-            'sid': sid, 'role': role, 'proto': 1, 'board_id': 'synthetic-sim-board', 'hw_rev': None,
-            'backend': 'sim', 'mode': self.mode, 'policy_profile': self.policy_profile,
+            'sid': sid, 'role': role, 'proto': 1, 'board_id': 'synthetic-fake-bench' if self._fake_bench is not None else 'synthetic-sim-board', 'hw_rev': None,
+            'backend': self.backend, 'mode': self.mode, 'policy_profile': self.policy_profile,
             'limits': {'lease_max_ms': self.lease_max_ms(), 'hold_period_ms': self.hold_period_ms},
             'config_hash': self._config_hash(), 'calibration_hash': calibration_hash(self.calibration),
             'evidence_ids': []}}
@@ -449,7 +504,7 @@ class BoardCore(ReferenceChecker):
                 self._leave_armed('telemetry_only_stop')
                 return {'ok': True}
             if op not in ('get_state', 'subscribe', 'disarm', 'estop'):
-                raise ProtocolError('E_MODE', 'SIM telemetry-only policy refuses this operation')
+                raise ProtocolError('E_MODE', 'boot-fixed telemetry-only policy refuses this operation')
         handler = getattr(self, '_op_' + op)
         received = self._received_ms
         lease = req.get('lease_ms') if op in LEASE_OPS else None
@@ -675,7 +730,7 @@ class BoardCore(ReferenceChecker):
                      'crc_errors': self.crc_errors},
             'duty': list(self.output.duty), 'head': {'pan_deg': self._head_at(now)[0], 'tilt_deg': self._head_at(now)[1]},
             'config_hash': self._config_hash(), 'calibration_hash': calibration_hash(self.calibration),
-            'backend': 'sim'}
+            'backend': self.backend}
 
     # ------------------------------------------------------------------ sim fault injection (SIM only)
     def inject_link_loss(self) -> None:

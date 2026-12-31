@@ -148,7 +148,21 @@ class BoardServer:
         core.listeners.append(self._on_event)
 
     # ------------------------------------------------------------------ lifecycle
-    def start(self) -> None:
+    def boot(self) -> None:
+        """Claim exclusive ownership before core initialization, then expose the socket.
+
+        If boot fails after claiming, close the sink and release ownership.
+        A refused claim must never touch the sink or a live instance.
+        """
+        self.claim()
+        try:
+            self.core.start()
+            self.start(_boot_managed=True)
+        except BaseException:
+            self.stop(_close_backend=True)
+            raise
+
+    def start(self, *, _boot_managed: bool = False) -> None:
         """Refuses to start (E4.4) if the directory is open to others or another instance is running; a live
         instance's socket is never unlinked, only a stale one after the instance lock is held."""
         self.claim()
@@ -160,7 +174,8 @@ class BoardServer:
             if self._listener is not None:
                 self._listener.close()
                 self._listener = None
-            self._release_locks()
+            if not _boot_managed:
+                self._release_locks()
             raise
         self._listener.listen(8)
         self._listener.settimeout(0.1)
@@ -195,10 +210,14 @@ class BoardServer:
 
     def shutdown(self) -> None:
         """Zero first: refuse further commands and disarm atomically, then close sockets and join threads."""
-        self.core.shutdown()
-        self.stop()
+        try:
+            result = self.core.shutdown()
+            if not result['ok']:
+                raise RuntimeError('E_FAULT: zero on shutdown not confirmed')
+        finally:
+            self.stop(_close_backend=True)
 
-    def stop(self) -> None:
+    def stop(self, *, _close_backend: bool = False) -> None:
         self._stop.set()
         self.paused.clear()
         for conn in list(self._conns.values()):
@@ -209,7 +228,11 @@ class BoardServer:
             thread.join(timeout=2)
         if self._listener is not None and self._instance._fd is not None and os.path.lexists(self.path):
             os.unlink(self.path)                  # only the lock holder that bound it ever removes the socket
-        self._release_locks()
+        try:
+            if _close_backend:
+                self.core.close_backend()
+        finally:
+            self._release_locks()
 
     # ------------------------------------------------------------------ loops
     def _accept_loop(self) -> None:

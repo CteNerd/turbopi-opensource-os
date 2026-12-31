@@ -451,18 +451,27 @@ class TestSafetyCommandsOverSlowTelemetry(BoardRig):
 
     def test_stop_and_estop_do_not_wait_for_a_delayed_state_read(self):
         arb, link, slow = self._rig()
+        self.assertEqual(arb.apply_drive(0.25, 0.0)['status'], 'ok')
+        deadline = time.monotonic() + 0.2
+        while not any(self.duty()) and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertTrue(any(self.duty()), 'test must start with nonzero SIM output')
         t = self._blocked_read(arb, slow)
-        t0 = time.monotonic()
-        arb.stop()
-        self.assertLess(time.monotonic() - t0, 0.4)          # not the 1 s client timeout
-        self.assertTrue(link.connected)                      # the telemetry read was abandoned, the session kept
-        self.assertTrue(self.core.armed)                     # STOP keeps ARMED: the epoch survived
-        t1 = time.monotonic()
-        arb.engage_estop()
-        self.assertLess(time.monotonic() - t1, 0.4)
-        self.assertTrue(self.core.estop)                     # board-side latch, not just the local one
-        slow.hold = False
-        t.join(3.0)
+        try:
+            self.assertTrue(any(self.duty()), 'lease must still be driving when STOP is issued')
+            t0 = time.monotonic()
+            arb.stop()
+            self.assertLess(time.monotonic() - t0, 0.4)          # not the 1 s client timeout
+            self.assertTrue(link.connected)                      # the telemetry read was abandoned, the session kept
+            self.assertTrue(self.core.armed)                     # STOP keeps ARMED: the epoch survived
+            self.assertEqual(self.duty(), (0.0, 0.0, 0.0, 0.0))   # before delayed telemetry is released
+            t1 = time.monotonic()
+            arb.engage_estop()
+            self.assertLess(time.monotonic() - t1, 0.4)
+            self.assertTrue(self.core.estop)                     # board-side latch, not just the local one
+        finally:
+            slow.hold = False
+            t.join(3.0)
         self.assertFalse(t.is_alive())
         self.assertEqual(self.duty(), (0.0, 0.0, 0.0, 0.0))
 
