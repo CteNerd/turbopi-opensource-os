@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from board.contract import MAX_FRAME_BYTES, ProtocolError, check_request, decode_frame
 from board.core import BoardCore
+from board.l2_startup import require_private_dir
 from board import exclusivity
 
 MOTION_OPS = ('drive', 'hold', 'head', 'stop')
@@ -136,6 +137,13 @@ class BoardServer:
         # ADR-0004: ownership is bound to the STATE as well as the endpoint, so a second daemon on a different socket
         # path but the same state directory is refused before it reads or writes that state.
         self._state_lock = exclusivity.InstanceLock(os.path.join(core.state_dir, '.jarvis-board.lock')) if core.state_dir else None
+        self._device_lock = None
+        if core.fake_l2_startup is not None:
+            if self.allowed_uids != {os.geteuid()} or self.socket_mode != 0o600:
+                raise ValueError('E_CONFIG: synthetic L2 socket must be owner-only')
+            require_private_dir(core.state_dir)
+            require_private_dir(os.path.dirname(socket_path))
+            self._device_lock = core.fake_l2_startup.device_claim()
         self.paused = threading.Event()          # test hook: hold the worker so the queue can fill
         self.queue = ControlQueue(queue_size, gate=self.paused)
         self.loop_period_s = loop_period_ms / 1000.0
@@ -167,13 +175,16 @@ class BoardServer:
             self._callbacks_attached = False
 
     def boot(self) -> None:
-        """Claim both locks before initializing the core or exposing the socket."""
+        """Claim socket, state and applicable fixture-device locks before initialization."""
         with self._lifecycle_lock:
             if self._listener is not None or (self.core.has_backend and self.core.started):
                 raise RuntimeError('E_STATE: board already initialized')
             self.claim()                     # failed claim must not enter cleanup
-            self._backend_owned = self.core.has_backend
+            self._backend_owned = self.core.has_backend and self.core.fake_l2_startup is None
             try:
+                if self._device_lock is not None:
+                    self.core._initialize_fake_l2_backend()
+                    self._backend_owned = True
                 self._attach_callbacks()
                 self.core.start()
                 self._start_owned()
@@ -235,6 +246,10 @@ class BoardServer:
                 raise RuntimeError('E_STATE: server has been stopped')
             if self._instance._fd is None:
                 exclusivity.check_socket_dir(self.path)
+                if self._device_lock is not None:
+                    require_private_dir(self.core.state_dir)
+                    require_private_dir(os.path.dirname(self.path))
+                    require_private_dir(self.core.fake_l2_startup.device_lock_dir)
                 self._instance.acquire()
                 if self._state_lock is not None:
                     try:
@@ -242,13 +257,23 @@ class BoardServer:
                     except BaseException:
                         self._instance.release()
                         raise
+                if self._device_lock is not None:
+                    try:
+                        self._device_lock.acquire()
+                    except BaseException:
+                        self._release_locks()
+                        raise
 
     def _release_locks(self) -> None:
         try:
-            self._instance.release()
+            if self._device_lock is not None:
+                self._device_lock.release()
         finally:
-            if self._state_lock is not None:
-                self._state_lock.release()
+            try:
+                self._instance.release()
+            finally:
+                if self._state_lock is not None:
+                    self._state_lock.release()
 
     def _spawn(self, target, *args) -> threading.Thread:
         thread = threading.Thread(target=target, args=args, daemon=True)
