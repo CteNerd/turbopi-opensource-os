@@ -25,6 +25,15 @@ REAP_TIMEOUT_S = 1.0
 MAX_REPLY = 512
 
 
+#: How long a wait may go without rereading the clock: bounds what a resumed adapter can still do after a suspend.
+WAIT_SLICE_S = 0.05
+
+
+def _now() -> float:
+    """The authorization's clock. CLOCK_MONOTONIC stops during suspend, so a deadline on it could outlive the session."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 class ProcessBackend(BoardBackend):
     def __init__(self, source: bytes, device_fd: int, *, io_deadline_ms: int, init_deadline_ms: int):
         for value in (io_deadline_ms, init_deadline_ms):
@@ -49,7 +58,7 @@ class ProcessBackend(BoardBackend):
         finally:
             child.close()
         try:
-            reply = self._receive(0, time.monotonic() + init_deadline_ms / 1000.0)
+            reply = self._receive(0, _now() + init_deadline_ms / 1000.0)
             if not reply['ok']:
                 raise BackendError('E_BACKEND: adapter initialization failed (%s)' % reply['err'])
         except BaseException:
@@ -73,15 +82,23 @@ class ProcessBackend(BoardBackend):
         self._sock.close()
 
     def _receive(self, ident: int, deadline: float) -> Dict[str, Any]:
-        left = deadline - time.monotonic()
-        if left <= 0:
+        data = None
+        while data is None:
+            left = deadline - _now()
+            if left <= 0:
+                raise BackendError('E_BACKEND: adapter deadline exceeded')
+            self._sock.settimeout(min(left, WAIT_SLICE_S))
+            try:
+                data = self._sock.recv(MAX_REPLY)
+            except socket.timeout:
+                continue
+            except OSError:
+                raise BackendError('E_BACKEND: adapter process failed') from None
+        if _now() > deadline:                                   # it arrived, but only after a suspend outlasted the deadline
             raise BackendError('E_BACKEND: adapter deadline exceeded')
-        self._sock.settimeout(left)
         try:
-            reply = json.loads(self._sock.recv(MAX_REPLY))
-        except socket.timeout:
-            raise BackendError('E_BACKEND: adapter deadline exceeded') from None
-        except (OSError, ValueError):
+            reply = json.loads(data)
+        except ValueError:
             raise BackendError('E_BACKEND: adapter process failed') from None
         if (not isinstance(reply, dict) or type(reply.get('id')) is not int or reply['id'] != ident
                 or type(reply.get('ok')) is not bool or (not reply['ok'] and not isinstance(reply.get('err'), str))):
@@ -92,7 +109,7 @@ class ProcessBackend(BoardBackend):
         if self.lost or self._closed:
             raise BackendError('E_BACKEND: adapter process is gone')
         self._ident += 1
-        deadline = time.monotonic() + self._io_s
+        deadline = _now() + self._io_s
         try:
             self._sock.settimeout(self._io_s)
             try:
