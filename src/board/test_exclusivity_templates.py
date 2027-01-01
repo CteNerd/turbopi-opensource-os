@@ -84,3 +84,16 @@ def test_ipc_templates_are_mutually_consistent():
     # start order, and the device stays owner-only (the shared group never grants device access)
     assert 'After=jarvis-board.service' in read('jarvis-api.service.d-board.conf')
     assert 'GROUP="jarvis-board"' in read('99-jarvis-board.rules.in') and 'MODE="0600"' in read('99-jarvis-board.rules.in')
+
+
+def test_l2_unit_is_attended_single_shot_and_confined():
+    text = read('jarvis-board-l2.service.in')
+    unit = _kv(text)
+    for key, value in (('Restart', 'no'), ('KillMode', 'mixed'), ('User', 'jarvis-board'), ('DevicePolicy', 'closed'),
+                       ('DeviceAllow', '@BOARD_DEVICE_NODE@ rw'), ('PrivateNetwork', 'yes'), ('RestrictAddressFamilies', 'AF_UNIX'),
+                       ('NoNewPrivileges', 'yes'), ('RuntimeDirectoryMode', '0700'), ('StateDirectoryMode', '0700'),
+                       ('Conflicts', 'jarvis-board.service')):
+        assert unit[key] == [value], key
+    assert '[Install]' not in [line.strip() for line in text.splitlines()]      # nothing can enable it at boot
+    start = unit['ExecStart'][0]
+    assert '--l2-authorization' in start and '--l2-adapter' in start and '--allow-user' not in start and '0660' not in start

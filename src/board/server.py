@@ -138,12 +138,12 @@ class BoardServer:
         # path but the same state directory is refused before it reads or writes that state.
         self._state_lock = exclusivity.InstanceLock(os.path.join(core.state_dir, '.jarvis-board.lock')) if core.state_dir else None
         self._device_lock = None
-        if core.fake_l2_startup is not None:
+        if core.l2_startup is not None:
             if self.allowed_uids != {os.geteuid()} or self.socket_mode != 0o600:
-                raise ValueError('E_CONFIG: synthetic L2 socket must be owner-only')
+                raise ValueError('E_CONFIG: L2 socket must be owner-only')
             require_private_dir(core.state_dir)
             require_private_dir(os.path.dirname(socket_path))
-            self._device_lock = core.fake_l2_startup.device_claim()
+            self._device_lock = core.l2_startup.device_claim()
         self.paused = threading.Event()          # test hook: hold the worker so the queue can fill
         self.queue = ControlQueue(queue_size, gate=self.paused)
         self.loop_period_s = loop_period_ms / 1000.0
@@ -175,15 +175,15 @@ class BoardServer:
             self._callbacks_attached = False
 
     def boot(self) -> None:
-        """Claim socket, state and applicable fixture-device locks before initialization."""
+        """Claim socket, state and the applicable device before initialization."""
         with self._lifecycle_lock:
             if self._listener is not None or (self.core.has_backend and self.core.started):
                 raise RuntimeError('E_STATE: board already initialized')
             self.claim()                     # failed claim must not enter cleanup
-            self._backend_owned = self.core.has_backend and self.core.fake_l2_startup is None
+            self._backend_owned = self.core.has_backend and self.core.l2_startup is None
             try:
                 if self._device_lock is not None:
-                    self.core._initialize_fake_l2_backend()
+                    self.core._initialize_l2_backend()
                     self._backend_owned = True
                 self._attach_callbacks()
                 self.core.start()
@@ -249,7 +249,7 @@ class BoardServer:
                 if self._device_lock is not None:
                     require_private_dir(self.core.state_dir)
                     require_private_dir(os.path.dirname(self.path))
-                    require_private_dir(self.core.fake_l2_startup.device_lock_dir)
+                    self.core.l2_startup.check_claimable()
                 self._instance.acquire()
                 if self._state_lock is not None:
                     try:

@@ -42,6 +42,10 @@
         "telemetry"
       ],
       "$comment": "default control; telemetry sessions never take control and may only get_state, subscribe, estop, disarm"
+    },
+    "attest": {
+      "const": "l2-telemetry-only",
+      "$comment": "optional; demands an attested L2 telemetry-only board. A board without such a session refuses it"
     }
   }
 }

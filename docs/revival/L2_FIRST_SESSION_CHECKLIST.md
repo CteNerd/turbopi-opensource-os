@@ -12,16 +12,38 @@
 | E4.6 interface, loader, fake adapter (PR #159) | Merged; final remediation and combined CI independently checked on main 4783669 |
 | Daemon integration (#163) | Merged at main c167bc3; combined CI 1,259 passed, 1 skipped. Fake BENCH wire restricted to the raw fixture; normal client/HAL cannot consume synthetic hardware-shaped samples. |
 | Explicit L2 startup rehearsal | L1 candidate: immutable BENCH/telemetry-only/synthetic-only contract; owner-only socket/state; shared synthetic device claim precedes the fake adapter factory; zero and valid raw sample required before exposure. Tests exercise the existing loader with a private synthetic plugin. Candidate CI and independent review pending. **Not a real startup selector.** |
+| Physical L2 startup: signed session, bounded adapter process, HELLO attestation, recorder, unit template | Implemented at L1 (section 1a); review pending |
+| Private adapter | **Not written.** Needs the owner's private SDK material; requirements in section 1a |
 | E4.4 OS-level exclusivity checks on the target; E4.9 physical E-stop key mapping *plan* (mapping itself is a hardware-evidence item) | Not started; after daemon integration |
 | E6.1 L2 protocol draft (stand, cutoff procedure, recording method, abort criteria, session time limit) | Claude drafts for your approval after daemon integration |
 
-## 1a. Explicit startup contract (P32/E4.6, L1 rehearsal only)
+## 1a. Explicit startup contract (P32/E4.6)
 
 The L2 mode is BENCH with an immutable telemetry-only policy, not a SIM policy profile or a socket role. Production startup must refuse absent, false, unknown or inconsistent policy/authorization; no runtime mode change or arm/lease, head, indicator, fault/E-stop clear, or other actuator operation. Stop/disarm/E-stop remain available and must not acknowledge an unconfirmed zero. No synthetic limits, calibration, hardware identity or evidence may cross into the physical negotiation path.
 
-The future physical startup must additionally bind the approved session and target to a reviewed adapter and the exact boot configuration (including explicit telemetry-only attestation in negotiated HELLO); verify ADR-0012 entry gates, a verified owner authorization channel, owner-only adapter provenance and OS device exclusivity; acquire resources before factory execution, then confirm zero, restore safety latches, obtain a valid fresh raw observation and only then expose the owner-restricted endpoint. Failure at any stage refuses startup; cleanup zeroes/closes before releasing claims. The existing v1 HELLO is unchanged, so physical boot attestation and authenticated negotiation remain open, not silently inferred from BENCH or a role. No physical configuration exception is enabled.
+**Physical startup path (implemented and tested at L1 with a pty and a synthetic adapter; never run on hardware).** `python -m board --l2-authorization FILE --l2-adapter FILE` is the only non-simulated start. It authorizes nothing: it refuses unless the owner signed a session document.
 
-Uncalibrated battery observations remain UNKNOWN with null threshold provenance; a malformed or missing first observation refuses the rehearsal startup and later missing/invalid samples do not refresh age. The adapter must supply fresh samples with finite reviewed transport deadlines (including failure/close behavior); a delayed result must not masquerade as a newly sampled value. No numerical physical deadlines or thresholds are invented. The in-process fake proves ordering, not bounded I/O or actual cutoff/device exclusivity. The real private adapter's implementation/provenance, bounded I/O and device-specific exclusion proof need the owner-approved target and independent review. L3 motion-grant, calibration and characterization gates (#149) are deferred; no API/physical sink is opened by this rehearsal.
+| Step | Enforced by |
+|---|---|
+| Owner signature (minisign) by the key pinned in the root-owned `/etc/jarvis/l2-owner.pub`, which no repository step installs | `board/l2_session.py` |
+| Bound to this kernel boot, device node, adapter SHA-256, time limit and deadlines; one record ID for every ADR-0012 L2 entry condition; single use | `board/l2_session.py` |
+| Claims socket, state, then the device (`flock` + `TIOCEXCL`), all before adapter code runs | `board/server.py`, `board/exclusivity.py` |
+| Adapter runs in its own process, which has only `zero`, `read` and `close`; a missed deadline kills it and latches `BACKEND_ZERO_UNCONFIRMED` | `board/process_backend.py`, `board/adapter_worker.py` |
+| Zero, latch restore and a valid first sample before the owner-only socket exists; no SIM configuration, calibration or threshold is accepted | `board/core.py` |
+| HELLO attests the session only to a telemetry client that demands it; control sessions and the API client are refused | `board/core.py`, contract v1 `attest` / `attestation` |
+| Zero, close and exit at the signed time limit | `board/__main__.py` |
+| Recorder that aborts on any fault, E-stop, non-zero output, stale sample or wrong session | `board/l2_read.py` |
+| Single-device, no-network, never-enabled unit template | `system/board/jarvis-board-l2.service.in` |
+
+**What the private adapter must do** (kept outside the repository, D-A):
+- Define `create_backend(device_fd)` returning a `BoardBackend`, and use that descriptor. Opening the node again by path fails, because the daemon holds it exclusively. An SDK that only accepts a path needs a wrapper, or the adapter cannot run.
+- Construction must not actuate, and must wait (within the signed init deadline) until a first battery sample can be read.
+- `read_battery_mv` returns a fresh integer millivolt value, or `None`. Never return a cached value as new.
+- `write_duty` is only ever called with zero. `write_head` is never called and may raise.
+
+**Not established by this software:** that the signed entry records are true, that output is physically zero, that the deadlines suit the real link, or that merely opening the real device node has no side effect (some serial boards react to control lines). The last one must be settled in the device-exclusivity record before the first session.
+
+**Open owner decision, latch recovery:** an E-stop or unconfirmed zero persists in the state directory, and P32 forbids clearing latches in telemetry-only mode, so every later L2 session is refused. If operating the cutoff also drops the board link, A5 itself will cause this. A reviewed recovery step is needed before A5; do not delete the latch file by hand.
 
 ## 2. Owner actions, in order
 | # | Action | Who | Needed for | Evidence / output |

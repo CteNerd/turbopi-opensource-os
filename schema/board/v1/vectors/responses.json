@@ -760,6 +760,141 @@
     "ok": true,
     "result": {}
    }
+  },
+  {
+   "name": "hello: L2 attestation",
+   "schema": "hello",
+   "valid": true,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "ok": true,
+    "result": {
+     "sid": "00000000000000000000000000000001",
+     "role": "telemetry",
+     "proto": 1,
+     "board_id": "synthetic-board",
+     "hw_rev": null,
+     "backend": "vendor-private",
+     "mode": "BENCH",
+     "policy_profile": "none",
+     "limits": {
+      "lease_max_ms": 500,
+      "hold_period_ms": 100
+     },
+     "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+     "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "evidence_ids": [],
+     "attestation": {
+      "kind": "l2-telemetry-only",
+      "session_id": "synthetic-session",
+      "authorization_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "adapter_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "expires_in_ms": 1000
+     }
+    }
+   }
+  },
+  {
+   "name": "hello: attestation from a sim board",
+   "schema": "hello",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "ok": true,
+    "result": {
+     "sid": "00000000000000000000000000000001",
+     "role": "telemetry",
+     "proto": 1,
+     "board_id": "synthetic-board",
+     "hw_rev": null,
+     "backend": "sim",
+     "mode": "SIM",
+     "policy_profile": "none",
+     "limits": {
+      "lease_max_ms": 500,
+      "hold_period_ms": 100
+     },
+     "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+     "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "evidence_ids": [],
+     "attestation": {
+      "kind": "l2-telemetry-only",
+      "session_id": "synthetic-session",
+      "authorization_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "adapter_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "expires_in_ms": 1000
+     }
+    }
+   }
+  },
+  {
+   "name": "hello: attestation on a control session",
+   "schema": "hello",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "ok": true,
+    "result": {
+     "sid": "00000000000000000000000000000001",
+     "role": "control",
+     "proto": 1,
+     "board_id": "synthetic-board",
+     "hw_rev": null,
+     "backend": "vendor-private",
+     "mode": "BENCH",
+     "policy_profile": "none",
+     "limits": {
+      "lease_max_ms": 500,
+      "hold_period_ms": 100
+     },
+     "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+     "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "evidence_ids": [],
+     "attestation": {
+      "kind": "l2-telemetry-only",
+      "session_id": "synthetic-session",
+      "authorization_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "adapter_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "expires_in_ms": 1000
+     }
+    }
+   }
+  },
+  {
+   "name": "hello: attestation without an authorization digest",
+   "schema": "hello",
+   "valid": false,
+   "message": {
+    "v": 1,
+    "seq": 1,
+    "ok": true,
+    "result": {
+     "sid": "00000000000000000000000000000001",
+     "role": "telemetry",
+     "proto": 1,
+     "board_id": "synthetic-board",
+     "hw_rev": null,
+     "backend": "vendor-private",
+     "mode": "BENCH",
+     "policy_profile": "none",
+     "limits": {
+      "lease_max_ms": 500,
+      "hold_period_ms": 100
+     },
+     "config_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+     "calibration_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "evidence_ids": [],
+     "attestation": {
+      "kind": "l2-telemetry-only",
+      "session_id": "synthetic-session",
+      "adapter_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "expires_in_ms": 1000
+     }
+    }
+   }
   }
  ]
 }

@@ -42,6 +42,9 @@ class FakeL2Startup:
         if not isinstance(self.device_lock_dir, str) or not os.path.isabs(self.device_lock_dir):
             raise ValueError('E_CONFIG: synthetic device lock directory must be absolute')
 
+    def check_claimable(self) -> None:
+        require_private_dir(self.device_lock_dir)
+
     def device_claim(self) -> InstanceLock:
         # Never open a hardware node: a shared owner-only fixture directory
         # stands in for the physical resource, independently of socket/state.

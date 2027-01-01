@@ -1,0 +1,34 @@
+# Template (ADR-0012 L2, P32). Not installed by this repository, never enabled: no [Install] section, and started by hand once
+# per owner-signed session. The daemon refuses to start without that authorization, and a restart needs a new one.
+[Unit]
+Description=JARVIS board, attended L2 telemetry-only session
+Conflicts=jarvis-board.service
+After=local-fs.target
+
+[Service]
+Type=simple
+User=jarvis-board
+Group=jarvis-board
+SupplementaryGroups=
+ExecStart=/opt/jarvis/current/bin/jarvis-board --socket /run/jarvis-board-l2/control.sock --state-dir /var/lib/jarvis-board-l2 --l2-authorization /var/lib/jarvis-board-l2/session.json --l2-adapter /var/lib/jarvis-board-l2/adapter/adapter.py
+Restart=no
+# The daemon zeroes and closes the adapter itself; only leftovers are killed after it exits.
+KillMode=mixed
+RuntimeDirectory=jarvis-board-l2
+RuntimeDirectoryMode=0700
+StateDirectory=jarvis-board-l2
+StateDirectoryMode=0700
+UMask=0077
+DevicePolicy=closed
+DeviceAllow=@BOARD_DEVICE_NODE@ rw
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
