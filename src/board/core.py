@@ -118,6 +118,7 @@ class BoardCore(ReferenceChecker):
         self._persistence_failures = 0
         self._last_backend_sample_ms = None
         self._clock = clock if l2_session is None else l2_session.clock
+        self._latch_unreadable = False                         # the file itself, not a LATCH_STATE_INVALID restored from a good one
         super().__init__(boot_id or secrets.token_hex(16),
                          sid_source or iter(lambda: secrets.token_hex(16), None),
                          backend='vendor-private' if self.has_backend else 'sim',
@@ -271,6 +272,7 @@ class BoardCore(ReferenceChecker):
             with open(path, encoding='utf-8') as fh:
                 data = checked_latches(json.load(fh))
         except (OSError, ValueError, KeyError, TypeError):
+            self._latch_unreadable = True
             self.faults['LATCH_STATE_INVALID'] = None          # fail closed on an unreadable or malformed file
             return
         self.estop = data['estop']
@@ -282,6 +284,8 @@ class BoardCore(ReferenceChecker):
         path = self._latch_path()
         if not path:
             return
+        if self._l2_session is not None and self._latch_unreadable:
+            return                                             # keep the malformed evidence: it refuses every session as it is
         codes = sorted((set(self.faults) | set(self._battery_codes())) - set(RECOMPUTED_FAULTS))
         tmp = path + '.tmp'
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -290,6 +294,11 @@ class BoardCore(ReferenceChecker):
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
+        dir_fd = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(dir_fd)                                   # or a power loss could bring the previous latch file back
+        finally:
+            os.close(dir_fd)
 
     def _persist_safety_latch(self) -> None:
         """Keep the in-memory safety latch even if durable storage is unavailable."""

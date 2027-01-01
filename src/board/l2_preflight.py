@@ -49,8 +49,7 @@ def check_adapter(path: str) -> str:
 
 def check_state(state_dir: str) -> str:
     require_private_dir(state_dir)
-    if os.path.lexists(os.path.join(state_dir, l2_session.OPEN_MARKER)):
-        raise ValueError('an earlier session did not end with a confirmed zero (#165)')
+    l2_session.check_unblocked(state_dir)                        # the same records the real start refuses on (#165)
     try:
         latched = checked_latches(json.loads(l2_session._read_small(os.path.join(state_dir, 'latched')).decode('utf-8')))
     except FileNotFoundError:

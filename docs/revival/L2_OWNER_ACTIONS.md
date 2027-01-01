@@ -30,7 +30,7 @@ An offline command, separate from any session, that retires a latched state afte
 | Bound and single use | This kernel boot, an expiry, a record ID for the physical check and a reason. The use is recorded durably before anything changes |
 | Exclusive | Takes the same state lock as the daemon; refuses while one runs |
 | Touches no hardware | Opens no device, loads no adapter, starts no session, has no socket operation |
-| Keeps the evidence | The latch is archived, never deleted. `l2-open` is retired last, so an interrupted recovery still refuses the next session |
+| Keeps the evidence | The latch, the signed document and its signature are archived, never deleted. A pending record refuses every session until the whole recovery is confirmed on disk |
 | Malformed latch file | Refused, and the L2 daemon never overwrites it. Needs its own decision; no procedure exists yet |
 | Afterwards | The next session still needs its own authorization and must confirm zero and a valid first sample itself |
 | P32 unchanged | No clear operation exists in telemetry-only mode |
