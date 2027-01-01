@@ -1,0 +1,104 @@
+"""L2 preflight: metadata checks only, against a pty stand-in. L1; no hardware."""
+import os
+import sys
+from unittest.mock import patch
+
+from board import l2_preflight, l2_session
+from board.exclusivity import acquire_device
+from board.test_l2_session import Base
+
+
+class TestPreflight(Base):
+    def setUp(self):
+        super().setUp()
+
+    def report(self, doc=None, **kw):
+        kw = {'state_dir': str(self.state), 'owner_key_path': str(self.pub), '_key_owner_uid': os.geteuid(), **kw}
+        rows = l2_preflight.report(str(self.adapter), kw.pop('device', self.device.path), doc, **kw)
+        return {name: (status, detail) for name, status, detail in rows}
+
+    def test_ready_target_passes_without_opening_the_device_or_running_the_adapter(self):
+        self.write_adapter('raise SystemExit("adapter code must not run")')
+        doc = str(self.sign(self.document()))
+        real, real_open, opened = os.open, open, []
+
+        def spy(path, *a, **kw):
+            opened.append(path)
+            return real(path, *a, **kw)
+
+        def spy_open(path, *a, **kw):
+            opened.append(path)
+            return real_open(path, *a, **kw)
+        before = sorted(os.listdir(self.state))
+        with patch.object(os, 'open', spy), patch('builtins.open', spy_open):
+            out = self.report(doc)
+        holders = out.pop('device holders')                                    # the rig itself holds the pty open
+        self.assertIn(holders[0], ('FAIL', 'OWNER'))
+        self.assertEqual({s for s, _d in out.values()}, {'PASS'}, out)
+        self.assertIn(l2_preflight.TTY_DRIVERS, opened)                        # the spy does see plain open()
+        self.assertNotIn(self.device.path, opened)
+        self.assertEqual(self.device.seen, b'')
+        self.assertEqual(sorted(os.listdir(self.state)), before)               # the authorization was not used up
+        (self.state / ('l2-used-' + l2_session.hashlib.sha256(open(doc, 'rb').read()).hexdigest())).touch()
+        self.assertEqual(self.report(doc)['authorization'], ('FAIL', 'already used'))
+
+    def test_authorization_must_match_the_node_and_leave_time_to_start(self):
+        doc = str(self.sign(self.document()))
+        self.assertIn('different device', self.report(doc, device='/dev/null')['authorization'][1])
+        doc = str(self.sign(self.document(expires_boottime_ms=l2_session.boottime_ms() + 900, init_deadline_ms=5000)))
+        self.assertIn('too little time', self.report(doc)['authorization'][1])
+
+    def test_adapter_entry_point_is_checked_from_source(self):
+        for source, ok in (('def create_backend(fd): pass', True), ('def create_backend(fd, x=1): pass', True),
+                           ('def create_backend(*a): pass', True), ('def create_backend(): pass', False),
+                           ('def create_backend(a, b): pass', False), ('def create_backend(fd, *, k): pass', False),
+                           ('x = 1', False), ('def create_backend(f): pass\nreturn', False),
+                           ('def create_backend(f, f): pass', False), ('x = ' + '(' * 5000 + ')' * 5000, False), ('def (', False), ('def create_backend(f): pass\n' * 2, False)):
+            self.adapter.write_text(source)
+            self.assertEqual(self.report()['adapter'][0], 'PASS' if ok else 'FAIL', source)
+        self.adapter.chmod(0o644)
+        self.assertEqual(self.report()['adapter'][0], 'FAIL')
+
+    def test_earlier_faults_and_unsafe_state_are_reported(self):
+        latch = self.state / 'latched'
+        for text, ok in (('{"estop": false, "faults": []}', True), ('{"estop": true, "faults": []}', False),
+                         ('{"estop": false, "faults": ["X"]}', False), ('{"estop": false, "faults": [], "x": 1}', False), ('{}', False), ('[]', False), ('nonsense', False)):
+            latch.write_text(text)
+            self.assertEqual(self.report()['state directory'][0], 'PASS' if ok else 'FAIL', text)
+        latch.unlink()
+        (self.state / 'l2-open').touch()
+        self.assertIn('confirmed zero', self.report()['state directory'][1])
+        (self.state / 'l2-open').unlink()
+        self.state.chmod(0o755)
+        self.assertEqual(self.report()['state directory'][0], 'FAIL')
+
+    def test_device_metadata(self):
+        os.chmod(self.device.path, 0o660)
+        self.assertEqual(self.report()['device node'][0], 'FAIL')
+        link = self.root / 'node'
+        link.symlink_to(self.device.path)
+        for path in (str(link), str(self.adapter), 'relative', str(self.root / 'absent')):
+            self.assertEqual(self.report(device=path)['device node'][0], 'FAIL', path)
+
+    def test_only_serial_devices_pass(self):
+        rdev = os.lstat(self.device.path).st_rdev
+        self.assertTrue(l2_preflight._is_tty(rdev))
+        self.assertFalse(l2_preflight._is_tty(os.stat('/dev/null').st_rdev))
+        with patch.object(l2_preflight, 'TTY_DRIVERS', str(self.root / 'absent')):
+            self.assertEqual(self.report()['device node'][0], 'OWNER')
+
+    def test_holders_fail_when_seen_and_are_never_claimed_absent(self):
+        fd = acquire_device(self.device.path)
+        self.assertEqual(self.report()['device holders'], ('FAIL', 'another process holds the device'))
+        os.close(fd)
+        with patch.object(os, 'listdir', return_value=['self']):               # hidepid: other processes are simply missing
+            self.assertEqual(self.report()['device holders'][0], 'OWNER')
+        link = self.root / 'held'
+        link.symlink_to(self.device.path)
+        self.assertEqual(self.report(device=str(link))['device holders'][0], 'FAIL')
+
+    def test_command_exits_nonzero_on_any_failure(self):
+        argv = ['l2_preflight', '--adapter', str(self.adapter), '--device', self.device.path]
+        with patch.object(sys, 'argv', argv), patch('builtins.print'), self.assertRaises(SystemExit) as ctx:
+            l2_preflight.main()                                                # no owner key or pinned state directory here
+        self.assertEqual(ctx.exception.code, 1)

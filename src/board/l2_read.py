@@ -62,6 +62,7 @@ class _Link:
 def check_attestation(hello: Dict[str, Any], authorization_sha256: str) -> None:
     att = hello.get('attestation')
     if (not isinstance(att, dict) or att.get('kind') != L2_ATTEST or att.get('authorization_sha256') != authorization_sha256
+            or type(att.get('expires_in_ms')) is not int
             or hello.get('mode') != 'BENCH' or hello.get('backend') != 'vendor-private' or hello.get('role') != 'telemetry'):
         raise Abort('the daemon does not attest the authorized telemetry-only session')
 
@@ -84,8 +85,11 @@ def observe(path: str, authorization_sha256: str, *, count: int, period_s: float
             timeout_s: float = 3.0) -> Iterator[Dict[str, Any]]:
     link = _Link(path, timeout_s)
     try:
+        started = boottime_s()
         hello = link.request('hello', client='l2-reader', proto=[1], role='telemetry', attest=L2_ATTEST)
         check_attestation(hello, authorization_sha256)
+        # Counted from before the request, less the millisecond lost to rounding, so it is never after the signed expiry.
+        ends = started + (hello['attestation']['expires_in_ms'] - 1) / 1000.0
         boot_id = None
         for n in range(count):
             if n:
@@ -96,6 +100,8 @@ def observe(path: str, authorization_sha256: str, *, count: int, period_s: float
                 snap['battery']['age_ms'] += math.ceil((boottime_s() - asked) * 1000)
             boot_id = boot_id or snap['boot_id']
             check_snapshot(snap, boot_id, max_age_ms)
+            if boottime_s() >= ends:                            # last, so nothing but handing over the row comes after it
+                raise Abort('the authorized session has ended')
             yield {'n': n, 'session_id': hello['attestation']['session_id'], 'mv_raw': snap['battery']['mv'],
                    'age_ms': snap['battery']['age_ms'], 'state': snap['state'], 'duty': snap['duty']}
     except (KeyError, TypeError):
