@@ -45,6 +45,43 @@ class TestL2Startup(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.server()
 
+    def test_unsafe_ancestors_refused_for_each_directory_before_claim(self):
+        # Each leaf stays owner-only; only its parent is changed.
+        for role in ('state', 'socket', 'device'):
+            for mode in (0o770, 0o707):
+                with self.subTest(role=role, mode=oct(mode)):
+                    parent = self.root / role
+                    parent.mkdir(mode=0o700, exist_ok=True)
+                    directories = {}
+                    for name in ('state', 'socket', 'device'):
+                        base = parent if role == name else self.root
+                        leaf = base / (role + '-' + name)
+                        leaf.mkdir(mode=0o700, exist_ok=True)
+                        directories[name] = leaf
+                    startup = FakeL2Startup('BENCH', True, True, str(directories['device']))
+                    core = BoardCore(clock=FakeClock(),
+                                     config=validate({'JARVIS_SIM_TELEMETRY_ONLY': 'true'}),
+                                     state_dir=str(directories['state']), fake_l2_startup=startup)
+                    path = str(directories['socket'] / 'board.sock')
+                    server = BoardServer(core, path, run_loop=False)
+                    parent.chmod(mode)
+                    try:
+                        with patch.object(FakeL2Startup, 'create_backend') as create:
+                            with self.assertRaisesRegex(ValueError, 'unsafe ancestor'):
+                                BoardServer(core, path, run_loop=False)
+                            with self.assertRaisesRegex(ValueError, 'unsafe ancestor'):
+                                server.boot()
+                            create.assert_not_called()
+                        self.assertFalse(os.path.exists(path))
+                        self.assertIsNone(server._instance._fd)
+                        self.assertIsNone(server._state_lock._fd)
+                        self.assertIsNone(server._device_lock._fd)
+                    finally:
+                        parent.chmod(0o700)
+                    # The same server can boot after the unsafe parent is fixed.
+                    server.boot()
+                    server.shutdown()
+
     def test_no_direct_start_and_all_claims_before_private_loader(self):
         one, two = self.server(), self.server('second')
         with self.assertRaises(BackendError):
