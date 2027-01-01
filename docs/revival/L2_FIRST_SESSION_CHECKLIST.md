@@ -27,11 +27,12 @@ The L2 mode is BENCH with an immutable telemetry-only policy, not a SIM policy p
 |---|---|
 | Owner signature (minisign) by the key pinned in the root-owned `/etc/jarvis/l2-owner.pub`, which no repository step installs | `board/l2_session.py` |
 | Bound to this kernel boot, device node, adapter SHA-256, time limit and deadlines; one record ID for every ADR-0012 L2 entry condition; single use | `board/l2_session.py` |
+| State directory pinned to `/var/lib/jarvis-board-l2`, so another directory can neither reuse a document nor drop a latch | `board/l2_session.py` |
 | Claims socket, state, then the device (`flock` + `TIOCEXCL`), all before adapter code runs | `board/server.py`, `board/exclusivity.py` |
 | Adapter runs in its own process, which has only `zero`, `read` and `close`; a missed deadline kills it and latches `BACKEND_ZERO_UNCONFIRMED` | `board/process_backend.py`, `board/adapter_worker.py` |
 | Zero, latch restore and a valid first sample before the owner-only socket exists; no SIM configuration, calibration or threshold is accepted | `board/core.py` |
 | HELLO attests the session only to a telemetry client that demands it; control sessions and the API client are refused | `board/core.py`, contract v1 `attest` / `attestation` |
-| Zero, close and exit at the signed time limit | `board/__main__.py` |
+| Startup counts against the signed time limit; zero, close and exit when it is reached | `board/core.py`, `board/__main__.py` |
 | Recorder that aborts on any fault, E-stop, non-zero output, stale sample or wrong session | `board/l2_read.py` |
 | Single-device, no-network, never-enabled unit template | `system/board/jarvis-board-l2.service.in` |
 
@@ -43,7 +44,7 @@ The L2 mode is BENCH with an immutable telemetry-only policy, not a SIM policy p
 
 **Not established by this software:** that the signed entry records are true, that output is physically zero, that the deadlines suit the real link, or that merely opening the real device node has no side effect (some serial boards react to control lines). The last one must be settled in the device-exclusivity record before the first session.
 
-**Open owner decision, latch recovery:** an E-stop or unconfirmed zero persists in the state directory, and P32 forbids clearing latches in telemetry-only mode, so every later L2 session is refused. If operating the cutoff also drops the board link, A5 itself will cause this. A reviewed recovery step is needed before A5; do not delete the latch file by hand.
+**Open owner decision, latch recovery (#165):** an E-stop, an unconfirmed zero or a failed adapter start persists in the state directory, and P32 forbids clearing latches in telemetry-only mode, so every later L2 session is refused. If operating the cutoff also drops the board link, A5 itself will cause this. A reviewed recovery step is needed before A5; do not delete the latch file by hand.
 
 ## 2. Owner actions, in order
 | # | Action | Who | Needed for | Evidence / output |

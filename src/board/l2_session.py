@@ -26,6 +26,8 @@ from board.process_backend import ProcessBackend
 from security.release_verify import VerifyError, parse_public_key, verify_minisign
 
 OWNER_KEY_PATH = '/etc/jarvis/l2-owner.pub'
+#: Single use and safety latches live here. Pinned, so choosing another directory can neither reuse a document nor drop a latch.
+STATE_DIR = '/var/lib/jarvis-board-l2'
 KERNEL_BOOT_ID = '/proc/sys/kernel/random/boot_id'
 DOC_TYPE = 'jarvis-l2-session'
 #: The owner names a private record for each of these. ADR-0012 L2 entry conditions plus the packet's A5 entry row.
@@ -136,8 +138,11 @@ class L2Session:
 
     @classmethod
     def load(cls, doc_path: str, sig_path: str, adapter_path: str, state_dir: str, *,
-             owner_key_path: str = OWNER_KEY_PATH, _key_owner_uid: int = 0) -> 'L2Session':
+             owner_key_path: str = OWNER_KEY_PATH, _key_owner_uid: int = 0,
+             _pinned_state_dir: str = STATE_DIR) -> 'L2Session':
         """Signature first, then the document, then the adapter bytes. Opens no device and runs no adapter code."""
+        if state_dir != _pinned_state_dir:
+            raise _bad('the state directory must be ' + _pinned_state_dir)
         try:
             kid, pub = parse_public_key(_read_owner_key(owner_key_path, _key_owner_uid))
             raw = _read_small(doc_path)
@@ -201,7 +206,7 @@ class L2Session:
         if self._device_fd is None:
             raise BackendError('E_STATE: the device must be claimed before the adapter runs')
         return ProcessBackend(self.adapter_source, self._device_fd, io_deadline_ms=self.doc['io_deadline_ms'],
-                              init_deadline_ms=self.doc['init_deadline_ms'])
+                              init_deadline_ms=max(1, min(self.doc['init_deadline_ms'], self.remaining_ms())))
 
     def attestation(self) -> Dict[str, Any]:
         return {'kind': L2_ATTEST, 'session_id': self.doc['session_id'], 'authorization_sha256': self.digest,

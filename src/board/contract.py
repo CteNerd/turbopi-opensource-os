@@ -121,6 +121,7 @@ class ReferenceChecker:
         self.policy_profile = 'none'
         self._sids = sid_source
         self.sessions: Dict[str, Dict[str, Any]] = {}
+        self.telemetry_ops = TELEMETRY_OPS
         self.control_sid: Optional[str] = None
         self.seen_nonces: Set[str] = set()
         self.replays_logged: List[Tuple[str, int]] = []
@@ -149,7 +150,7 @@ class ReferenceChecker:
         session = self.sessions.get(req['sid'])
         if session is None or session['ended']:
             raise ProtocolError('E_SESSION', 'unknown or ended session')
-        if session['role'] == 'telemetry' and op not in TELEMETRY_OPS:  # step 4, before ordering
+        if session['role'] == 'telemetry' and op not in self.telemetry_ops:  # step 4, before ordering
             raise ProtocolError('E_SESSION', 'telemetry-only session')
         if req['seq'] <= session['last_seq']:  # step 5
             self.replays_logged.append((req['sid'], req['seq']))
