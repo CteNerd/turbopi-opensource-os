@@ -19,7 +19,7 @@ import secrets
 import threading
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-from board.backend import BackendError, BackendOutput, FakeBackend
+from board.backend import BackendError, BackendOutput, FakeBackend, create_or_open_regular, open_regular
 from board.calibration import (SYNTHETIC_CALIBRATION, calibration_hash, open_fault_channels, validate_calibration)
 from board.contract import FAKE_BENCH_BOARD_ID, FAKE_BENCH_TEST_CLIENT, L2_ATTEST, ProtocolError, ReferenceChecker, grant_mac
 from board.l2_session import L2Session
@@ -266,12 +266,14 @@ class BoardCore(ReferenceChecker):
 
     def _restore_latches(self) -> None:
         path = self._latch_path()
-        if not path or not os.path.exists(path):
+        if not path:
             return
         try:
-            with open(path, encoding='utf-8') as fh:
+            with os.fdopen(open_regular(path), encoding='utf-8') as fh:
                 data = checked_latches(json.load(fh))
-        except (OSError, ValueError, KeyError, TypeError):
+        except FileNotFoundError:
+            return                                             # nothing was ever latched (a dangling symlink is not this case)
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             self._latch_unreadable = True
             self.faults['LATCH_STATE_INVALID'] = None          # fail closed on an unreadable or malformed file
             return
@@ -288,8 +290,12 @@ class BoardCore(ReferenceChecker):
             return                                             # keep the malformed evidence: it refuses every session as it is
         codes = sorted((set(self.faults) | set(self._battery_codes())) - set(RECOMPUTED_FAULTS))
         tmp = path + '.tmp'
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = create_or_open_regular(tmp, os.O_WRONLY)
         with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            st = os.fstat(fd)
+            if st.st_uid != os.geteuid() or st.st_nlink != 1:
+                raise OSError('the latch save file is not ours alone')
+            os.ftruncate(fd, 0)                                # a leftover of an interrupted save
             json.dump({'estop': self.estop, 'faults': codes}, fh)
             fh.flush()
             os.fsync(fh.fileno())

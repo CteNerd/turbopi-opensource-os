@@ -17,6 +17,8 @@ import struct
 import sys
 from typing import Callable, Optional, Set
 
+from board.backend import create_or_open_regular
+
 try:
     import termios
 except ImportError:                                    # pragma: no cover
@@ -49,7 +51,10 @@ class InstanceLock:
         self._fd: Optional[int] = None
 
     def acquire(self) -> None:
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            fd = create_or_open_regular(self.path, os.O_RDWR)
+        except OSError as exc:
+            raise ExclusivityError('instance lock is unavailable or not a regular file') from exc
         try:
             st = os.fstat(fd)
             if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
