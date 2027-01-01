@@ -4,7 +4,10 @@ An E-stop, a fault, or a session that did not end with a confirmed zero refuses 
 then signs a document naming exactly what was found. This retires that state and nothing else: it opens no device, runs no
 adapter, starts no session and has no socket operation (P32 is unchanged). It is not evidence that the robot is safe.
 
-Order: take the daemon's state lock, compare, record the use, archive the latch, archive the open-session marker. Each step is
+The document also names the session history, so a signature for one incident can never clear a later one that looks the same.
+
+Order: take the daemon's state lock, compare, record the use, archive the latch, then any incompletely saved latch, then the
+open-session marker. Each step is
 durable before the next, so an interruption leaves a state that still refuses a session and needs a new document.
 """
 import argparse
@@ -13,7 +16,6 @@ import json
 import os
 import re
 import stat
-from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from board import l2_session
@@ -24,8 +26,11 @@ from board.l2_startup import require_private_dir
 DOC_TYPE = 'jarvis-l2-recovery'
 LATCH = 'latched'
 STATE_LOCK = '.jarvis-board.lock'                                # the lock BoardServer holds for its whole life
-_FIELDS = {'type', 'recovery_id', 'kernel_boot_id', 'expires_boottime_ms', 'latch_sha256', 'estop', 'faults', 'open_marker',
-           'physical_check', 'reason'}
+_FIELDS = {'type', 'recovery_id', 'kernel_boot_id', 'expires_boottime_ms', 'history_sha256', 'latch_sha256', 'estop', 'faults',
+           'unsaved_latch', 'open_marker', 'physical_check', 'reason'}
+_STATE_FIELDS = ('history_sha256', 'latch_sha256', 'estop', 'faults', 'unsaved_latch', 'open_marker')
+#: One record per session start and per recovery, never removed: together they identify the incident.
+_HISTORY = ('l2-used-', 'l2-recovery-used-')
 _CODE = re.compile(r'[A-Z0-9_]{1,32}')
 MAX_LATCH = 4096
 
@@ -37,19 +42,6 @@ def _bad(what: str) -> BackendError:
 def _latch_bytes(estop: bool, faults: List[str]) -> bytes:
     """Exactly what ``BoardCore._persist`` writes. Any other content is malformed and is never recovered here."""
     return json.dumps({'estop': estop, 'faults': faults}).encode()
-
-
-@dataclass(frozen=True)
-class Latched:
-    """What is on disk now."""
-    latch: Optional[bytes]
-    estop: bool
-    faults: List[str]
-    open_marker: bool
-
-    @property
-    def sha256(self) -> Optional[str]:
-        return None if self.latch is None else hashlib.sha256(self.latch).hexdigest()
 
 
 def _read_private(path: str) -> Optional[bytes]:
@@ -66,26 +58,41 @@ def _read_private(path: str) -> Optional[bytes]:
         return fh.read(MAX_LATCH + 1)
 
 
-def read_state(state_dir: str) -> Latched:
+def _decode(raw: bytes) -> Optional[Dict[str, Any]]:
+    try:
+        data = json.loads(raw)
+        if type(data['estop']) is bool and isinstance(data['faults'], list) and _codes_ok(data['faults']) \
+                and raw == _latch_bytes(data['estop'], data['faults']):
+            return data
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return None
+
+
+def read_state(state_dir: str) -> Dict[str, Any]:
+    """Everything that refuses the next session, in the form the owner signs. Call it with the state lock held."""
     raw = _read_private(os.path.join(state_dir, LATCH))
+    unsaved = _read_private(os.path.join(state_dir, l2_session.UNSAVED_LATCH))
     marker = _read_private(os.path.join(state_dir, l2_session.OPEN_MARKER)) is not None
-    estop, faults = False, []
-    if raw is not None:
-        try:
-            data = json.loads(raw)
-            estop, faults = data['estop'], data['faults']
-            ok = (type(estop) is bool and isinstance(faults, list) and _codes_ok(faults) and raw == _latch_bytes(estop, faults))
-        except (ValueError, KeyError, TypeError, RecursionError):
-            ok = False
-        if not ok:
-            raise _bad('the latch file is malformed; that needs its own owner decision')
-    if not (estop or faults or marker):
+    latch = {'estop': False, 'faults': []} if raw is None else _decode(raw)
+    if latch is None:
+        raise _bad('the latch file is malformed; that needs its own owner decision')
+    if not (latch['estop'] or latch['faults'] or marker or unsaved is not None):
         raise _bad('nothing is latched')
-    return Latched(raw, estop, faults, marker)
+    history = sorted(n for n in os.listdir(state_dir) if n.startswith(_HISTORY))
+    return {'history_sha256': hashlib.sha256('\n'.join(history).encode()).hexdigest(),
+            'latch_sha256': None if raw is None else hashlib.sha256(raw).hexdigest(), **latch,
+            # A cut-off save is normal after a crash, so it is recoverable, but the owner sees and signs for what it held.
+            'unsaved_latch': None if unsaved is None else {'sha256': hashlib.sha256(unsaved).hexdigest(), 'content': _decode(unsaved)},
+            'open_marker': marker}
 
 
 def _codes_ok(faults: List[Any]) -> bool:
     return all(isinstance(c, str) and _CODE.fullmatch(c) for c in faults) and faults == sorted(set(faults))
+
+
+def _canonical(state: Dict[str, Any]) -> str:
+    return json.dumps(state, sort_keys=True)                     # as text, so 1 never equals true
 
 
 def _check_document(doc: Dict[str, Any]) -> None:
@@ -102,12 +109,6 @@ def _check_document(doc: Dict[str, Any]) -> None:
     if not isinstance(doc['reason'], str) or not 1 <= len(doc['reason'].strip()) <= len(doc['reason']) <= 200 \
             or not doc['reason'].isprintable():
         raise _bad('malformed reason')
-    if type(doc['estop']) is not bool or type(doc['open_marker']) is not bool or not isinstance(doc['faults'], list) \
-            or not _codes_ok(doc['faults']):
-        raise _bad('malformed latched state')
-    if doc['latch_sha256'] is not None and (not isinstance(doc['latch_sha256'], str)
-                                            or not l2_session._SHA256.fullmatch(doc['latch_sha256'])):
-        raise _bad('malformed latch_sha256')
 
 
 def _check_live(doc: Dict[str, Any]) -> None:
@@ -163,13 +164,14 @@ def recover(doc_path: str, state_dir: str = l2_session.STATE_DIR, *, owner_key_p
         if os.path.lexists(used):
             raise _bad('already used')
         now = read_state(state_dir)
-        if (now.sha256, now.estop, now.faults, now.open_marker) != (
-                doc['latch_sha256'], doc['estop'], doc['faults'], doc['open_marker']):
+        if _canonical({k: doc[k] for k in _STATE_FIELDS}) != _canonical(now):
             raise _bad('the latched state is not the one the owner signed for')
         _record_use(used, raw)
-        if now.latch is not None:
+        if now['latch_sha256'] is not None:
             _archive(state_dir, LATCH, digest)
-        if now.open_marker:
+        if now['unsaved_latch'] is not None:
+            _archive(state_dir, l2_session.UNSAVED_LATCH, digest)
+        if now['open_marker']:
             _archive(state_dir, l2_session.OPEN_MARKER, digest)  # last: until here the next session is refused
     finally:
         lock.release()
@@ -177,10 +179,17 @@ def recover(doc_path: str, state_dir: str = l2_session.STATE_DIR, *, owner_key_p
 
 
 def draft(state_dir: str, recovery_id: str, minutes: int, physical_check: str, reason: str) -> Dict[str, Any]:
-    now = read_state(state_dir)
+    """Takes the lock too: a running session has an open marker that is not a failure."""
+    require_private_dir(state_dir)
+    lock = InstanceLock(os.path.join(state_dir, STATE_LOCK))
+    lock.acquire()
+    try:
+        now = read_state(state_dir)
+    finally:
+        lock.release()
     doc = {'type': DOC_TYPE, 'recovery_id': recovery_id, 'kernel_boot_id': l2_session.kernel_boot_id(),
-           'expires_boottime_ms': l2_session.boottime_ms() + minutes * 60000, 'latch_sha256': now.sha256, 'estop': now.estop,
-           'faults': now.faults, 'open_marker': now.open_marker, 'physical_check': physical_check, 'reason': reason}
+           'expires_boottime_ms': l2_session.boottime_ms() + minutes * 60000, 'physical_check': physical_check,
+           'reason': reason, **now}
     _check_document(doc)
     return doc
 

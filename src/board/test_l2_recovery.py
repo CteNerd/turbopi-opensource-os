@@ -73,7 +73,8 @@ class TestRecovery(Base):
         for over in ({'type': 'jarvis-l2-session'}, {'extra': 1}, {'estop': 1}, {'estop': False}, {'faults': []},
                      {'faults': ['BACKEND_ZERO_UNCONFIRMED', 'OTHER']}, {'faults': ['BACKEND_ZERO_UNCONFIRMED'] * 2},
                      {'faults': 'BACKEND_ZERO_UNCONFIRMED'}, {'faults': [None]}, {'open_marker': False}, {'open_marker': 1},
-                     {'latch_sha256': None}, {'latch_sha256': '0' * 64}, {'latch_sha256': 5}, {'reason': ''}, {'reason': ' '},
+                     {'latch_sha256': None}, {'latch_sha256': '0' * 64}, {'latch_sha256': 5}, {'history_sha256': '0' * 64},
+                     {'unsaved_latch': {'sha256': '0' * 64, 'content': None}}, {'reason': ''}, {'reason': ' '},
                      {'reason': 'a\nb'}, {'reason': 'x' * 201}, {'physical_check': 'todo'}, {'physical_check': ''},
                      {'recovery_id': 'a b'}, {'kernel_boot_id': '00000000-0000-0000-0000-' + '0' * 12},
                      {'expires_boottime_ms': l2_session.boottime_ms() - 1}, {'expires_boottime_ms': True},
@@ -92,16 +93,22 @@ class TestRecovery(Base):
         self.keygen(pub, sec)
         self.assert_untouched('refused', self.draft(), sec=sec)
         self.assert_untouched('state directory must be', self.draft(), _pinned_state_dir='/var/lib/other')
+        doc = self.draft()
         self.state.chmod(0o755)
-        self.assert_untouched('private', self.draft(), error=ValueError)
+        self.assert_untouched('private', doc, error=ValueError)
+        with self.assertRaisesRegex(ValueError, 'private'):
+            self.draft()
 
     def test_refused_while_a_daemon_holds_the_state(self):
         self.latch()
         lock = InstanceLock(str(self.state / '.jarvis-board.lock'))
+        doc = self.draft()
         lock.acquire()
-        self.assert_untouched('holds', self.draft(), error=BoardBusy)
+        self.assert_untouched('holds', doc, error=BoardBusy)
+        with self.assertRaises(BoardBusy):
+            self.draft()                                                       # a live session's marker is not a failure
         lock.release()
-        self.recover(self.draft())
+        self.recover(doc)
 
     def test_state_lock_is_the_one_the_daemon_takes(self):
         server = self.server(self.session())
@@ -131,6 +138,68 @@ class TestRecovery(Base):
         doc = self.draft()
         self.latch(estop=True)
         self.assert_untouched('not the one', doc)
+
+    def test_estop_caught_in_an_unfinished_save_is_shown_signed_and_archived(self):
+        for text, content in (('{"estop": true, "faults": []}', {'estop': True, 'faults': []}), ('{"est', None), ('', None)):
+            for marker in (True, False):
+                with self.subTest(text=text, marker=marker):
+                    if marker:
+                        (self.state / 'l2-open').touch(mode=0o600)
+                    blind = self.draft() if marker else None
+                    tmp = self.state / 'latched.tmp'
+                    tmp.write_text(text)
+                    tmp.chmod(0o600)
+                    self.refused('confirmed zero|not completely saved', self._boot_refused)
+                    if blind:
+                        self.assert_untouched('not the one', blind)
+                    doc = self.draft()
+                    self.assertEqual(doc['unsaved_latch']['content'], content)
+                    digest = self.recover(doc)
+                    self.assertEqual((self.state / ('l2-recovered-%s-latched.tmp' % digest)).read_text(), text)
+                    self.assertFalse(tmp.exists())
+
+    def test_a_spare_signature_cannot_clear_a_later_incident(self):
+        self.latch()
+        first, spare = self.draft(), self.draft(recovery_id='spare')
+        self.recover(first)
+        self.latch()                                                           # the next failure leaves identical files
+        self.assert_untouched('not the one', spare)
+        early = self.draft()
+        (self.state / ('l2-used-' + '0' * 64)).touch(mode=0o600)               # another session was started since
+        self.assert_untouched('not the one', early)
+
+    def test_unsafe_state_files_are_refused(self):
+        self.latch()
+        good = self.draft()
+        for name in ('latched', 'l2-open'):
+            (self.state / name).chmod(0o644)
+            self.assert_untouched('not a private', good)
+            (self.state / name).chmod(0o600)
+            os.link(self.state / name, self.root / 'second-link')
+            self.assert_untouched('not a private', good)
+            (self.root / 'second-link').unlink()
+        self.recover(good)
+
+    def test_daemon_keeps_a_malformed_latch_file(self):
+        path = self.state / 'latched'
+        path.write_text('{"estop": tr')
+        path.chmod(0o600)
+        with self.assertRaises(Exception):
+            self._boot_refused()
+        self.assertEqual(path.read_text(), '{"estop": tr')
+
+    def test_steps_are_durable_and_in_order(self):
+        self.latch()
+        (self.state / 'latched.tmp').touch(mode=0o600)
+        doc, log = self.draft(), []
+        fsync, rename = os.fsync, os.rename
+
+        def spy_rename(src, dst):
+            log.append(os.path.basename(src))
+            return rename(src, dst)
+        with patch.object(os, 'fsync', lambda fd: (log.append('sync'), fsync(fd))[1]), patch.object(os, 'rename', spy_rename):
+            self.recover(doc)
+        self.assertEqual(log, ['sync', 'sync', 'latched', 'sync', 'latched.tmp', 'sync', 'l2-open', 'sync'])
 
     def test_marker_alone_and_latch_alone(self):
         (self.state / 'l2-open').touch(mode=0o600)

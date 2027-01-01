@@ -225,7 +225,7 @@ class TestAuthorization(Base):
 
     def test_state_directory_is_pinned(self):
         self.refused('state directory', self.load, self.sign(self.document()), _pinned_state_dir=l2_session.STATE_DIR)
-        unit = Path(__file__).parents[2] / 'system' / 'board' / 'jarvis-board-l2.service.in'
+        unit = Path(__file__).resolve().parents[2] / 'system' / 'board' / 'jarvis-board-l2.service.in'
         self.assertIn('--state-dir ' + l2_session.STATE_DIR + ' ', unit.read_text())
 
     def test_changed_adapter_and_forged_session_are_refused(self):

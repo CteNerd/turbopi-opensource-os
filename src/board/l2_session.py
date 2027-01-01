@@ -32,6 +32,8 @@ STATE_DIR = '/var/lib/jarvis-board-l2'
 MINISIGN = '/usr/bin/minisign'
 #: Present from just before the adapter runs until its final zero and close are confirmed. If it survives, nothing proved zero.
 OPEN_MARKER = 'l2-open'
+#: ``BoardCore._persist`` writes here first. A leftover means a latch may have been lost on its way to disk.
+UNSAVED_LATCH = 'latched.tmp'
 KERNEL_BOOT_ID = '/proc/sys/kernel/random/boot_id'
 DOC_TYPE = 'jarvis-l2-session'
 #: The owner names a private record for each of these. ADR-0012 L2 entry conditions plus the packet's A5 entry row.
@@ -144,6 +146,8 @@ class _DeviceClaim:
         self._session.check_live()
         if os.path.lexists(self._session._path(OPEN_MARKER)):      # the state lock is held: no live session owns it
             raise _bad('the previous session did not end with a confirmed zero')
+        if os.path.lexists(self._session._path(UNSAVED_LATCH)):
+            raise _bad('an earlier latch was not completely saved')
         fd = acquire_device(self._session.device_path)
         try:
             self._session._consume()

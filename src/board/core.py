@@ -277,6 +277,8 @@ class BoardCore(ReferenceChecker):
         path = self._latch_path()
         if not path:
             return
+        if self._l2_session is not None and 'LATCH_STATE_INVALID' in self.faults:
+            return                                             # keep the malformed evidence: it refuses every session as it is
         codes = sorted((set(self.faults) | set(self._battery_codes())) - set(RECOMPUTED_FAULTS))
         tmp = path + '.tmp'
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -285,6 +287,11 @@ class BoardCore(ReferenceChecker):
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
+        dir_fd = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(dir_fd)                                   # or a power loss could bring the previous latch file back
+        finally:
+            os.close(dir_fd)
 
     def _persist_safety_latch(self) -> None:
         """Keep the in-memory safety latch even if durable storage is unavailable."""
