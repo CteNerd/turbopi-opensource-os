@@ -107,7 +107,7 @@ class BoardCore(ReferenceChecker):
         self._backend_failures = 0
         self._persistence_failures = 0
         self._last_backend_sample_ms = None
-        self._clock = clock
+        self._clock = clock if l2_session is None else l2_session.clock
         super().__init__(boot_id or secrets.token_hex(16),
                          sid_source or iter(lambda: secrets.token_hex(16), None),
                          backend='vendor-private' if self.has_backend else 'sim',
@@ -545,6 +545,8 @@ class BoardCore(ReferenceChecker):
                     # No more writes after close: persist refusal/fault directly.
                     self._record_backend_zero_failure()
                     raise
+                if self._l2_session is not None:
+                    self._l2_session.mark_closed()
 
     def telemetry_event(self, now: int) -> Dict[str, Any]:
         with self.lock:

@@ -96,9 +96,11 @@ def _parse_sig(sig_text: str) -> Tuple[KeyId, str]:
     return raw[2:10], lines[2][len('trusted comment: '):]
 
 
-def verify_minisign(message: bytes, sig_text: str, pinned: Pinned, revoked: Iterable[KeyId] = ()) -> str:
+def verify_minisign(message: bytes, sig_text: str, pinned: Pinned, revoked: Iterable[KeyId] = (), *,
+                    verifier: Optional[str] = None) -> str:
     """Verify with the vetted ``minisign`` binary against the pinned, unrevoked key named in the signature. Returns the trusted
-    comment (covered by the signature). Fails closed if the verifier is unavailable or errors for any reason."""
+    comment (covered by the signature). Fails closed if the verifier is unavailable or errors for any reason. ``verifier`` is an
+    absolute path the caller has already established as trusted; then neither lookup nor environment comes from the caller's PATH."""
     if not isinstance(message, (bytes, bytearray)) or len(message) > MAX_DOC_BYTES:
         raise VerifyError('message must be bytes within the size limit')
     _check_pinned(pinned)
@@ -108,7 +110,7 @@ def verify_minisign(message: bytes, sig_text: str, pinned: Pinned, revoked: Iter
     pub = pinned.get(key_id)
     if pub is None:
         raise VerifyError('signing key is not pinned')
-    exe = shutil.which('minisign')
+    exe = verifier or shutil.which('minisign')
     if exe is None:
         raise VerifyError('release verifier (minisign) is not installed')
     with tempfile.TemporaryDirectory(prefix='jv-') as d:            # created 0700
@@ -119,7 +121,7 @@ def verify_minisign(message: bytes, sig_text: str, pinned: Pinned, revoked: Iter
                 fh.write(data)
         try:
             p = subprocess.run([exe, '-V', '-p', paths['pub'], '-x', paths['sig'], '-m', paths['msg']], stdin=subprocess.DEVNULL,
-                               capture_output=True, timeout=30, env={'PATH': os.environ.get('PATH', '/usr/bin:/bin')})
+                               capture_output=True, timeout=30, env={'PATH': '/usr/bin:/bin' if verifier else os.environ.get('PATH', '/usr/bin:/bin')})
         except (OSError, subprocess.SubprocessError):
             raise VerifyError('release verifier failed to run')
         if p.returncode != 0:

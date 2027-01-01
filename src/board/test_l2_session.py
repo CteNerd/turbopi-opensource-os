@@ -207,8 +207,21 @@ class TestAuthorization(Base):
         os.unlink(self.root / 'alias.pub')
         os.symlink(self.pub, self.root / 'link.pub')
         self.refused('symlinks', self.load, path, owner_key_path=str(self.root / 'link.pub'))
-        with patch('security.release_verify.shutil.which', return_value=None):
-            self.refused('not installed', self.load, path)
+        with patch.object(l2_session, 'MINISIGN', '/usr/bin/absent-minisign'):
+            self.refused('verifier', self.load, path)
+
+    def test_verifier_never_comes_from_the_callers_path(self):
+        fake_dir = self.root / 'bin'
+        fake_dir.mkdir(mode=0o755)
+        fake = fake_dir / 'minisign'
+        fake.write_text('#!/bin/sh\nexit 0\n')
+        fake.chmod(0o755)
+        path = self.sign(self.document())
+        path.write_text(path.read_text().replace('test-session', 'never-signed'))
+        with patch.dict(os.environ, {'PATH': str(fake_dir) + ':' + os.environ['PATH']}):
+            self.refused('bad signature', self.load, path)
+            with patch.object(l2_session, 'MINISIGN', str(fake)):              # not root-owned
+                self.refused('verifier', self.load, path)
 
     def test_state_directory_is_pinned(self):
         self.refused('state directory', self.load, self.sign(self.document()), _pinned_state_dir=l2_session.STATE_DIR)
@@ -379,7 +392,42 @@ class TestSessionLifecycle(Base):
         self.device.last_close()
         (self.state / 'latched').write_text('{"estop": false, "faults": ["BACKEND_ZERO_UNCONFIRMED"]}')
         self.write_adapter()
+        self.refused('confirmed zero', self.server(self.session(session_id='next')).boot)
+        (self.state / 'l2-open').unlink()                                      # the latch refuses on its own as well
         self.refused('prerequisites', self.server(self.session(session_id='next')).boot)
+
+    def test_crashed_daemon_leaves_a_durable_refusal(self):
+        server = self.server(self.session())
+        server.boot()
+        self.assertTrue((self.state / 'l2-open').exists())
+        server.core._backend._abandon()                                        # the adapter dies, and nothing can confirm zero
+        with self.assertRaises(RuntimeError):
+            server.shutdown()
+        (self.state / 'latched').unlink(missing_ok=True)                       # as if the daemon died before persisting a fault
+        self.device.last_close()
+        seen = self.device.seen
+        self.refused('confirmed zero', self.server(self.session(session_id='next')).boot)
+        self.assertEqual(self.device.seen, seen)                               # refused before any adapter runs
+
+    def test_confirmed_shutdown_clears_the_open_marker(self):
+        server = self.server(self.session())
+        server.boot()
+        server.shutdown()
+        self.assertFalse((self.state / 'l2-open').exists())
+
+    def test_age_counts_time_suspended(self):
+        self.write_adapter('''
+    def read_battery_mv(self):
+        self.n = getattr(self, 'n', 0) + 1
+        return 7400 if self.n == 1 else None
+''')
+        session = self.session()
+        server = self.server(session, run_loop=False)
+        server.boot()
+        self.addCleanup(server.stop)
+        real = time.clock_gettime(time.CLOCK_BOOTTIME)
+        with patch.object(l2_session, 'boottime_s', return_value=real + 30):   # resumed 30 s later; CLOCK_MONOTONIC would not move
+            self.assertGreater(server.core.snapshot()['battery']['age_ms'], 29000)
 
     def test_age_includes_the_time_spent_in_a_blocking_read(self):
         self.write_adapter('''
@@ -610,7 +658,7 @@ class TestBoundedIo(Base):
         self.assertIn('BACKEND_ZERO_UNCONFIRMED', json.loads((self.state / 'latched').read_text())['faults'])
         self.assert_released()
         self.write_adapter()
-        self.refused('prerequisites', self.server(self.session(session_id='next')).boot)     # a new signature does not clear it
+        self.refused('confirmed zero', self.server(self.session(session_id='next')).boot)    # a new signature does not clear it
 
     def test_lost_adapter_faults_without_any_client_request(self):
         self.write_adapter(self.HANG)

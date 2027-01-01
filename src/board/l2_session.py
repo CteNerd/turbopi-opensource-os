@@ -28,6 +28,10 @@ from security.release_verify import VerifyError, parse_public_key, verify_minisi
 OWNER_KEY_PATH = '/etc/jarvis/l2-owner.pub'
 #: Single use and safety latches live here. Pinned, so choosing another directory can neither reuse a document nor drop a latch.
 STATE_DIR = '/var/lib/jarvis-board-l2'
+#: The Debian package's path. Never looked up through PATH: whoever starts the daemon could put an always-succeeding one first.
+MINISIGN = '/usr/bin/minisign'
+#: Present from just before the adapter runs until its final zero and close are confirmed. If it survives, nothing proved zero.
+OPEN_MARKER = 'l2-open'
 KERNEL_BOOT_ID = '/proc/sys/kernel/random/boot_id'
 DOC_TYPE = 'jarvis-l2-session'
 #: The owner names a private record for each of these. ADR-0012 L2 entry conditions plus the packet's A5 entry row.
@@ -46,6 +50,10 @@ _VERIFIED = object()
 
 def boottime_ms() -> int:
     return int(time.clock_gettime(time.CLOCK_BOOTTIME) * 1000)          # counts suspend, unlike CLOCK_MONOTONIC
+
+
+def boottime_s() -> float:
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
 def kernel_boot_id() -> str:
@@ -68,6 +76,17 @@ def _read_owner_key(path: str, owner_uid: int) -> str:
         if not stat.S_ISREG(st.st_mode) or st.st_uid != owner_uid or st.st_mode & 0o022 or st.st_nlink != 1:
             raise _bad('owner key file is not trusted')
         return fh.read(4096).decode('ascii')
+
+
+def _trusted_verifier() -> str:
+    try:
+        st = os.lstat(MINISIGN)
+        check_private_ancestors(MINISIGN, owners=(0,))
+    except (OSError, BackendError):
+        raise _bad('the signature verifier is missing or not in a trusted location') from None
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+        raise _bad('the signature verifier is not trusted')
+    return MINISIGN
 
 
 def _read_small(path: str) -> bytes:
@@ -108,6 +127,8 @@ class _DeviceClaim:
 
     def acquire(self) -> None:
         self._session.check_live()
+        if os.path.lexists(self._session._path(OPEN_MARKER)):      # the state lock is held: no live session owns it
+            raise _bad('the previous session did not end with a confirmed zero')
         fd = acquire_device(self._session.device_path)
         try:
             self._session._consume()
@@ -146,7 +167,7 @@ class L2Session:
         try:
             kid, pub = parse_public_key(_read_owner_key(owner_key_path, _key_owner_uid))
             raw = _read_small(doc_path)
-            verify_minisign(raw, _read_small(sig_path).decode('utf-8'), {kid: pub})
+            verify_minisign(raw, _read_small(sig_path).decode('utf-8'), {kid: pub}, verifier=_trusted_verifier())
             doc = decode_frame(raw)
         except VerifyError as exc:
             raise _bad(str(exc)) from None
@@ -181,23 +202,42 @@ class L2Session:
         if self.remaining_ms() <= 0:
             raise _bad('expired')
 
+    def clock(self) -> float:
+        """The core's clock in an L2 session: counts suspend, so a sample taken before it is never reported as fresh."""
+        return boottime_s()
+
+    def _path(self, name: str) -> str:
+        return os.path.join(self.state_dir, name)
+
     def _consume(self) -> None:
+        self._record('l2-used-' + self.digest, 'already used; a restart needs a new authorization')
+
+    def _record(self, name: str, exists: str) -> None:
+        """Durably create an empty record file, or refuse."""
         try:
-            fd = os.open(os.path.join(self.state_dir, 'l2-used-' + self.digest),
+            fd = os.open(self._path(name),
                          os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         except FileExistsError:
-            raise _bad('already used; a restart needs a new authorization') from None
+            raise _bad(exists) from None
         except OSError:
             raise _bad('use could not be recorded') from None
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
+        self._sync_dir()
+
+    def _sync_dir(self) -> None:
         dir_fd = os.open(self.state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
             os.fsync(dir_fd)
         finally:
             os.close(dir_fd)
+
+    def mark_closed(self) -> None:
+        """Only after the final zero AND close were confirmed."""
+        os.unlink(self._path(OPEN_MARKER))
+        self._sync_dir()
 
     # ------------------------------------------------------------------ startup contract used by BoardServer/BoardCore
     def check_claimable(self) -> None:
@@ -210,6 +250,7 @@ class L2Session:
     def create_backend(self) -> ProcessBackend:
         if self._device_fd is None:
             raise BackendError('E_STATE: the device must be claimed before the adapter runs')
+        self._record(OPEN_MARKER, 'the previous session did not end with a confirmed zero')
         return ProcessBackend(self.adapter_source, self._device_fd, io_deadline_ms=self.doc['io_deadline_ms'],
                               init_deadline_ms=max(1, min(self.doc['init_deadline_ms'], self.remaining_ms())))
 
