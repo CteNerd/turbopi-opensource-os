@@ -44,7 +44,7 @@ The L2 mode is BENCH with an immutable telemetry-only policy, not a SIM policy p
 
 **Not established by this software:** that the signed entry records are true, that output is physically zero, that the deadlines suit the real link, or that merely opening the real device node has no side effect (some serial boards react to control lines). The last one must be settled in the device-exclusivity record before the first session.
 
-**Open owner decision, latch recovery (#165):** an E-stop, an unconfirmed zero or a failed adapter start persists in the state directory, and P32 forbids clearing latches in telemetry-only mode, so every later L2 session is refused. If operating the cutoff also drops the board link, A5 itself will cause this. A reviewed recovery step is needed before A5; do not delete the latch file by hand.
+**Open owner decision, latch recovery (#165):** an E-stop, an unconfirmed zero, a failed adapter start, or a daemon crash or power loss during a session (the `l2-open` marker) persists in the state directory, and P32 forbids clearing latches in telemetry-only mode, so every later L2 session is refused. If operating the cutoff also drops the board link, A5 itself will cause this. A reviewed recovery step is needed before A5; do not delete the latch file or marker by hand.
 
 ## 2. Owner actions, in order
 | # | Action | Who | Needed for | Evidence / output |

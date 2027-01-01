@@ -14,6 +14,10 @@ from typing import Any, Dict, Iterator
 from board.contract import L2_ATTEST, MAX_FRAME_BYTES
 
 
+def boottime_s() -> float:
+    return time.clock_gettime(time.CLOCK_BOOTTIME)              # counts suspend
+
+
 class Abort(Exception):
     """The session is not what was authorized, or can no longer be trusted."""
 
@@ -86,10 +90,10 @@ def observe(path: str, authorization_sha256: str, *, count: int, period_s: float
         for n in range(count):
             if n:
                 time.sleep(period_s)
-            asked = time.monotonic()
+            asked = boottime_s()
             snap = link.request('get_state', sid=hello['sid'])['snapshot']
             if type(snap['battery']['age_ms']) is int:         # the reply may have been delayed: count the whole round trip
-                snap['battery']['age_ms'] += math.ceil((time.monotonic() - asked) * 1000)
+                snap['battery']['age_ms'] += math.ceil((boottime_s() - asked) * 1000)
             boot_id = boot_id or snap['boot_id']
             check_snapshot(snap, boot_id, max_age_ms)
             yield {'n': n, 'session_id': hello['attestation']['session_id'], 'mv_raw': snap['battery']['mv'],
