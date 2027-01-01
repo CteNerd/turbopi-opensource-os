@@ -7,6 +7,7 @@ deadline. Missing one, a malformed reply or a dead process is terminal: the adap
 What this does NOT prove: that hardware output is zero after a failure. Only the physical cutoff establishes that.
 """
 import json
+import math
 import os
 import signal
 import socket
@@ -35,7 +36,9 @@ def _now() -> float:
 
 
 class ProcessBackend(BoardBackend):
-    def __init__(self, source: bytes, device_fd: int, *, io_deadline_ms: int, init_deadline_ms: int):
+    def __init__(self, source: bytes, device_fd: int, *, io_deadline_ms: int, init_deadline_ms: int,
+                 expires_s: float = math.inf):
+        """``expires_s``: absolute ``CLOCK_BOOTTIME`` end of the authorization. Only zero and close may run past it."""
         for value in (io_deadline_ms, init_deadline_ms):
             if type(value) is not int or value < 1:
                 raise BackendError('E_BACKEND: finite positive deadlines are required')
@@ -43,6 +46,7 @@ class ProcessBackend(BoardBackend):
         self._closed = False
         self._ident = 0
         self._io_s = io_deadline_ms / 1000.0
+        self._expires_s = expires_s
         self._sock, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         try:
             with tempfile.TemporaryFile() as src:              # a file, not a pipe: a stuck child can never block this write
@@ -58,7 +62,7 @@ class ProcessBackend(BoardBackend):
         finally:
             child.close()
         try:
-            reply = self._receive(0, _now() + init_deadline_ms / 1000.0)
+            reply = self._receive(0, min(_now() + init_deadline_ms / 1000.0, expires_s))
             if not reply['ok']:
                 raise BackendError('E_BACKEND: adapter initialization failed (%s)' % reply['err'])
         except BaseException:
@@ -108,8 +112,10 @@ class ProcessBackend(BoardBackend):
     def _call(self, op: str) -> Dict[str, Any]:
         if self.lost or self._closed:
             raise BackendError('E_BACKEND: adapter process is gone')
-        self._ident += 1
         deadline = _now() + self._io_s
+        if op == 'read' and deadline > self._expires_s:         # nothing was sent, so the adapter stays usable for zero and close
+            raise BackendError('E_BACKEND: the authorization ends before this read could')
+        self._ident += 1
         try:
             self._sock.settimeout(self._io_s)
             try:
