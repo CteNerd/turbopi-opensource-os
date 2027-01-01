@@ -1,5 +1,6 @@
 """L2 preflight: metadata checks only, against a pty stand-in. L1; no hardware."""
 import os
+import stat
 import sys
 from unittest.mock import patch
 
@@ -79,9 +80,10 @@ class TestPreflight(Base):
         good = {p: p.read_bytes() for p in (doc, sig)}
         real, opened = os.open, []
 
-        def spy(path, *a, **kw):
-            opened.append(str(path))
-            return real(path, *a, **kw)
+        def spy(path, flags, *a, **kw):
+            if not flags & os.O_PATH:                                          # pinning opens nothing
+                opened.append(str(path))
+            return real(path, flags, *a, **kw)
         for path, row in ((latch, 'state directory'), (doc, 'authorization'), (sig, 'authorization')):
             for make in (lambda p: os.mkfifo(p, 0o600), lambda p: os.symlink(self.device.path, p)):
                 with self.subTest(path=path.name):
@@ -94,6 +96,45 @@ class TestPreflight(Base):
                     path.unlink()
             if path in good:
                 path.write_bytes(good[path])
+
+    def test_a_path_that_changes_during_validation_opens_nothing_else(self):
+        """Swap each input for a FIFO or a link to the device just before and just after it is first opened."""
+        doc = self.sign(self.document())
+        latch = self.state / 'latched'
+        latch.write_text('{"estop": false, "faults": []}')
+        latch.chmod(0o600)
+        for path, row in ((latch, 'state directory'), (doc, 'authorization'), (self.root / 'session.json.minisig', 'authorization'),
+                          (self.adapter, 'adapter')):
+            for make in (lambda p: os.mkfifo(p, 0o600), lambda p: os.symlink(self.device.path, p)):
+                for when in ('before', 'after'):
+                    with self.subTest(path=path.name, when=when):
+                        aside = self.root / 'aside'
+                        real, swapped, special = os.open, [], []
+
+                        def swap():
+                            swapped.append(1)
+                            os.rename(path, aside)
+                            make(path)
+
+                        def spy(name, flags, *a, **kw):
+                            hit = str(name) == str(path) and not swapped
+                            if hit and when == 'before':
+                                swap()
+                            fd = real(name, flags, *a, **kw)
+                            if hit and when == 'after':
+                                swap()
+                            mode = os.fstat(fd).st_mode
+                            if not flags & os.O_PATH and name != os.devnull and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                                special.append(str(name))
+                            return fd
+                        with patch.object(os, 'open', spy):
+                            status = self.report(str(doc))[row][0]
+                        path.unlink()
+                        os.rename(aside, path)
+                        self.assertEqual((swapped, special), ([1], []))        # nothing but regular files was ever opened
+                        self.assertEqual(status, 'FAIL' if when == 'before' else 'PASS')   # after: the pinned original was read
+        self.assertEqual(self.report(str(doc))['authorization'][0], 'PASS')
+        self.assertEqual(self.load(doc).doc['session_id'], 'test-session')
 
     def test_entry_point_that_cannot_be_read_from_source_is_left_to_the_owner(self):
         for source in ('import functools\n@functools.cache\ndef create_backend(fd): pass', 'def create_backend(fd): pass\ncreate_backend = None',

@@ -202,10 +202,22 @@ def _private(path: str, what: str, want_dir: bool) -> os.stat_result:
     return st
 
 
+def open_regular(path: str) -> int:
+    """Open a regular file for reading, without ever opening anything else. The entry is pinned first with ``O_PATH``, which
+    runs no device or FIFO open; the type check and the content open then use that same object, whatever the path becomes."""
+    pin = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(pin).st_mode):
+            raise OSError('not a regular file')
+        return os.open('/proc/self/fd/%d' % pin, os.O_RDONLY | os.O_CLOEXEC)
+    finally:
+        os.close(pin)
+
+
 def _read_validated_source(real: str) -> bytes:
     """Open the plugin once (no symlink), validate THAT descriptor, and return exactly those bytes. The executed code is
     the validated content: no bytecode cache, no second path lookup."""
-    fd = os.open(real, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    fd = open_regular(real)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077 or st.st_nlink != 1:

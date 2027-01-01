@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
-from board.backend import BackendError, check_private_ancestors, read_private_plugin
+from board.backend import BackendError, check_private_ancestors, open_regular, read_private_plugin
 from board.contract import L2_ATTEST, ProtocolError, decode_frame
 from board.exclusivity import acquire_device
 from board.l2_startup import require_private_dir
@@ -70,7 +70,7 @@ def _read_owner_key(path: str, owner_uid: int) -> str:
     if os.path.realpath(path) != path:
         raise _bad('owner key path must not traverse symlinks')
     check_private_ancestors(path, owners=(0, owner_uid))
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    fd = open_regular(path)
     with os.fdopen(fd, 'rb') as fh:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != owner_uid or st.st_mode & 0o022 or st.st_nlink != 1:
@@ -92,13 +92,8 @@ def _trusted_verifier() -> str:
 
 
 def _read_small(path: str) -> bytes:
-    """Regular files only, checked before opening: opening a device can act on it, and opening a FIFO can hang."""
-    if not stat.S_ISREG(os.lstat(path).st_mode):
-        raise OSError('not a regular file')
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, 'rb') as fh:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError('not a regular file')
+    """Regular files only: opening a device can act on it, and opening a FIFO can hang."""
+    with os.fdopen(open_regular(path), 'rb') as fh:
         return fh.read(4097)
 
 
