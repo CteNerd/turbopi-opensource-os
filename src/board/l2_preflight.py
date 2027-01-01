@@ -37,6 +37,9 @@ def check_adapter(path: str) -> str:
     entries = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == PLUGIN_ENTRY]
     if len(entries) != 1:
         raise ValueError('the adapter must define one top-level %s(device_fd)' % PLUGIN_ENTRY)
+    if entries[0].decorator_list or any(isinstance(n, ast.Name) and n.id == PLUGIN_ENTRY and not isinstance(n.ctx, ast.Load)
+                                        for n in ast.walk(tree)):
+        raise _Owner('%s is decorated or reassigned, so its real signature cannot be read from the source' % PLUGIN_ENTRY)
     a = entries[0].args
     positional = len(a.posonlyargs) + len(a.args)
     if positional - len(a.defaults) > 1 or (positional < 1 and a.vararg is None) or any(d is None for d in a.kw_defaults):
@@ -49,8 +52,7 @@ def check_state(state_dir: str) -> str:
     if os.path.lexists(os.path.join(state_dir, l2_session.OPEN_MARKER)):
         raise ValueError('an earlier session did not end with a confirmed zero (#165)')
     try:
-        with open(os.path.join(state_dir, 'latched'), encoding='utf-8') as fh:
-            latched = checked_latches(json.load(fh))
+        latched = checked_latches(json.loads(l2_session._read_small(os.path.join(state_dir, 'latched')).decode('utf-8')))
     except FileNotFoundError:
         return 'private, nothing latched'
     except (KeyError, TypeError, ValueError):

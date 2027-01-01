@@ -72,6 +72,40 @@ class TestPreflight(Base):
         self.state.chmod(0o755)
         self.assertEqual(self.report()['state directory'][0], 'FAIL')
 
+    def test_inputs_that_are_not_regular_files_are_never_opened(self):
+        doc = self.sign(self.document())
+        sig = self.root / 'session.json.minisig'
+        latch = self.state / 'latched'
+        good = {p: p.read_bytes() for p in (doc, sig)}
+        real, opened = os.open, []
+
+        def spy(path, *a, **kw):
+            opened.append(str(path))
+            return real(path, *a, **kw)
+        for path, row in ((latch, 'state directory'), (doc, 'authorization'), (sig, 'authorization')):
+            for make in (lambda p: os.mkfifo(p, 0o600), lambda p: os.symlink(self.device.path, p)):
+                with self.subTest(path=path.name):
+                    path.unlink(missing_ok=True)
+                    make(path)
+                    opened.clear()
+                    with patch.object(os, 'open', spy):
+                        self.assertEqual(self.report(str(doc))[row][0], 'FAIL')    # and it returned: no FIFO hang
+                    self.assertFalse({str(path), self.device.path} & set(opened))
+                    path.unlink()
+            if path in good:
+                path.write_bytes(good[path])
+
+    def test_entry_point_that_cannot_be_read_from_source_is_left_to_the_owner(self):
+        for source in ('import functools\n@functools.cache\ndef create_backend(fd): pass', 'def create_backend(fd): pass\ncreate_backend = None',
+                       'def create_backend(fd): pass\ndel create_backend'):
+            self.adapter.write_text(source)
+            self.assertEqual(self.report()['adapter'][0], 'OWNER', source)
+
+    def test_verifier_must_be_executable(self):
+        self.assertEqual(self.report()['signature verifier'][0], 'PASS')
+        with patch.object(os, 'access', return_value=False):
+            self.assertEqual(self.report()['signature verifier'][0], 'FAIL')
+
     def test_device_metadata(self):
         os.chmod(self.device.path, 0o660)
         self.assertEqual(self.report()['device node'][0], 'FAIL')
