@@ -476,6 +476,41 @@ class TestSessionLifecycle(Base):
         # hello's read makes the sample about 400 ms old, get_state's read about 800. Ignoring the second reports about 400.
         self.assertGreater(c.recv()['result']['snapshot']['battery']['age_ms'], 600)
 
+    def test_recorder_stops_at_the_signed_expiry(self):
+        session = self.session()
+        server = self.server(session)
+        server.boot()
+        self.addCleanup(server.stop)
+        real, offset = l2_read.boottime_s, [0]
+        rows = l2_read.observe(self.sock, session.digest, count=5, period_s=0, max_age_ms=10 ** 9)
+        with patch.object(l2_read, 'boottime_s', lambda: real() + offset[0]):
+            next(rows)
+            offset[0] = 30                                                     # the document allows 60 s
+            next(rows)
+            offset[0] = 61                                                     # the daemon still answers from its last sample
+            with self.assertRaisesRegex(l2_read.Abort, 'has ended'):
+                next(rows)
+
+    def test_recorder_end_allows_for_the_rounded_attestation(self):
+        session = self.session()
+        server = self.server(session)
+        server.boot()
+        self.addCleanup(server.stop)
+        now = [1000.0]
+        real = l2_read._Link.request
+
+        def attest(link, op, **kw):
+            reply = real(link, op, **kw)
+            if op == 'hello':
+                reply['attestation']['expires_in_ms'] = 60000                  # floored: the true end may be 1 ms earlier
+            return reply
+        with patch.object(l2_read, 'boottime_s', lambda: now[0]), patch.object(l2_read._Link, 'request', attest):
+            rows = l2_read.observe(self.sock, session.digest, count=2, period_s=0, max_age_ms=10 ** 9)
+            next(rows)
+            now[0] = 1059.9995
+            with self.assertRaisesRegex(l2_read.Abort, 'has ended'):
+                next(rows)
+
     def test_recorder_counts_reply_delay_as_sample_age(self):
         session = self.session()
         server = self.server(session)
