@@ -385,7 +385,7 @@ class TestSessionLifecycle(Base):
     def read_battery_mv(self):
         self.n = getattr(self, 'n', 0) + 1
         if self.n > 1:
-            time.sleep(0.3)
+            time.sleep(0.4)
             return None
         return 7400
 ''')
@@ -393,8 +393,9 @@ class TestSessionLifecycle(Base):
         server = self.server(session, run_loop=False)
         server.boot()
         self.addCleanup(server.stop)
+        # hello's read makes the sample about 400 ms old, get_state's read about 800. Ignoring the second would pass 600.
         with self.assertRaisesRegex(l2_read.Abort, 'stale'):
-            list(l2_read.observe(self.sock, session.digest, count=1, period_s=0, max_age_ms=250))
+            list(l2_read.observe(self.sock, session.digest, count=1, period_s=0, max_age_ms=600))
 
     def test_daemon_entry_point_ends_at_the_time_limit_and_zeroes(self):
         from board import __main__ as entry
