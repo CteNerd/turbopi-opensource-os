@@ -93,8 +93,61 @@
             "pattern": "^[A-Za-z0-9_.-]{1,64}$"
           },
           "maxItems": 32
+        },
+        "attestation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "session_id",
+            "authorization_sha256",
+            "adapter_sha256",
+            "expires_in_ms"
+          ],
+          "properties": {
+            "kind": {
+              "const": "l2-telemetry-only"
+            },
+            "session_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+            },
+            "authorization_sha256": {
+              "$ref": "../common.json#/$defs/hash"
+            },
+            "adapter_sha256": {
+              "$ref": "../common.json#/$defs/hash"
+            },
+            "expires_in_ms": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "$comment": "present only when the request carried attest"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "attestation"
+            ]
+          },
+          "then": {
+            "properties": {
+              "role": {
+                "const": "telemetry"
+              },
+              "mode": {
+                "const": "BENCH"
+              },
+              "backend": {
+                "const": "vendor-private"
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "allOf": [

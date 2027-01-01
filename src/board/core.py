@@ -1,6 +1,7 @@
 """Simulated ``jarvis-board`` core: the interface section 4 state machine on the ``sim`` backend (S1-6).
 
-L1 SIMULATION ONLY. There is no hardware backend here: no serial device, no GPIO, no vendor SDK.
+No serial device, GPIO or vendor SDK is opened here. Without an owner-signed ``L2Session`` only ``sim`` and in-process fakes exist;
+with one, the backend is a telemetry-only adapter process (P32) that cannot express a non-zero output.
 Passing tests verify state-machine and protocol *logic*. They are not evidence of physical safety (ADR-0005).
 
 Protocol layers (framing, schema, session, ``seq``, grant binding, P33 profile rule) come from the S1-5
@@ -20,8 +21,10 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from board.backend import BackendError, BackendOutput, FakeBackend
 from board.calibration import (SYNTHETIC_CALIBRATION, calibration_hash, open_fault_channels, validate_calibration)
-from board.contract import FAKE_BENCH_BOARD_ID, FAKE_BENCH_TEST_CLIENT, ProtocolError, ReferenceChecker, grant_mac
+from board.contract import FAKE_BENCH_BOARD_ID, FAKE_BENCH_TEST_CLIENT, L2_ATTEST, ProtocolError, ReferenceChecker, grant_mac
+from board.l2_session import L2Session
 from board.l2_startup import FakeL2Startup
+from board.process_backend import ProcessBackend
 from control.battery import BatteryAction, BatteryMonitor, BatteryState, BatteryThresholds, SimulatedBatterySource
 from control.telemetry_only import UncalibratedTelemetryMonitor
 
@@ -79,7 +82,14 @@ class BoardCore(ReferenceChecker):
                  battery_profile: Optional[str] = None, grant_key: Optional[bytes] = None,
                  estop_key_id: str = ESTOP_KEY_SIM_ID, key_release_debounce_ms: int = KEY_RELEASE_DEBOUNCE_MS,
                  fake_bench_backend: Optional[FakeBackend] = None,
-                 fake_l2_startup: Optional[FakeL2Startup] = None):
+                 fake_l2_startup: Optional[FakeL2Startup] = None,
+                 l2_session: Optional[L2Session] = None):
+        # Physical L2: no SIM configuration, calibration or threshold may cross into it, so none is accepted.
+        if l2_session is not None and (type(l2_session) is not L2Session or fake_bench_backend is not None
+                                       or fake_l2_startup is not None or config is not None or config_error is not None
+                                       or calibration is not None or grant_key is not None
+                                       or state_dir != l2_session.state_dir):
+            raise ValueError('E_CONFIG: an L2 session excludes configuration, calibration, grants and fixtures')
         # L1-only injection seam: exercise the actual non-SIM wire policy on
         # an in-process fake. No CLI/config selector or real adapter is enabled.
         if fake_l2_startup is not None and (type(fake_l2_startup) is not FakeL2Startup
@@ -91,8 +101,9 @@ class BoardCore(ReferenceChecker):
                 or config.get('JARVIS_SIM_TELEMETRY_ONLY') is not True
                 or calibration is not None):
             raise ValueError('E_MODE: fake BENCH requires boot-fixed SIM telemetry-only configuration')
-        self._fake_bench = fake_bench_backend
-        self._fake_l2_startup = fake_l2_startup
+        self._backend = fake_bench_backend
+        self._l2_session = l2_session
+        self._l2_startup = fake_l2_startup if l2_session is None else l2_session
         self._backend_failures = 0
         self._persistence_failures = 0
         self._last_backend_sample_ms = None
@@ -108,9 +119,10 @@ class BoardCore(ReferenceChecker):
         self.estop_epoch = 0                      # fence epoch: advances on every E-stop and lease loss; stamps queued requests
         self.config = config
         # P32 is independent of the socket-controlled P33 profiles, fixed for this boot.
-        self._telemetry_only = bool(config and config.get("JARVIS_SIM_TELEMETRY_ONLY"))
+        self._telemetry_only = l2_session is not None or bool(config and config.get("JARVIS_SIM_TELEMETRY_ONLY"))
         self.config_error = config_error
-        self.calibration = SYNTHETIC_CALIBRATION if calibration is None else calibration
+        self.calibration = (None if l2_session is not None else
+                            SYNTHETIC_CALIBRATION if calibration is None else calibration)
         self.state_dir = state_dir
         self.output = (BackendOutput(fake_bench_backend, telemetry_only=True)
                        if fake_bench_backend is not None else SimOutput())
@@ -163,29 +175,30 @@ class BoardCore(ReferenceChecker):
 
     # ------------------------------------------------------------------ BOOT (section 2)
     @property
-    def fake_l2_startup(self) -> Optional[FakeL2Startup]:
-        return self._fake_l2_startup
+    def l2_startup(self):
+        return self._l2_startup
 
-    def _initialize_fake_l2_backend(self) -> None:
-        """Called by the exclusive server after all fixture claims succeed."""
-        if self._fake_l2_startup is None or self._fake_bench is not None:
-            raise RuntimeError('E_STATE: invalid synthetic L2 initialization')
-        fake = self._fake_l2_startup.create_backend()
-        if type(fake) is not FakeBackend:
-            raise BackendError('E_BACKEND: synthetic L2 fixture requires exact FakeBackend')
-        self._fake_bench = fake
-        self.output = BackendOutput(fake, telemetry_only=True)
+    def _initialize_l2_backend(self) -> None:
+        """Called by the exclusive server after the socket, state and device claims succeed."""
+        if self._l2_startup is None or self._backend is not None:
+            raise RuntimeError('E_STATE: invalid L2 initialization')
+        backend = self._l2_startup.create_backend()
+        if type(backend) is not (FakeBackend if self._l2_session is None else ProcessBackend):
+            raise BackendError('E_BACKEND: unexpected L2 backend type')
+        self._backend = backend
+        self.output = BackendOutput(backend, telemetry_only=True)
 
     def start(self) -> None:
         """Startup sequence: validate, zero output, restore latches, read telemetry, then DISARMED or FAULT."""
         with self.lock:
-            if self._fake_l2_startup is not None and self._fake_bench is None:
-                raise BackendError('E_STATE: synthetic L2 requires exclusive backend initialization')
+            if self._l2_startup is not None and self._backend is None:
+                raise BackendError('E_STATE: L2 requires exclusive backend initialization')
             now = self.now_ms()
             problems: List[str] = []
-            if self.config is None:
-                problems.append(self.config_error or 'E_CONFIG: no configuration')
-            problems += [f'E_CONFIG: {e}' for e in validate_calibration(self.calibration)]
+            if self._l2_session is None:                       # an L2 session has neither: nothing it allows uses them
+                if self.config is None:
+                    problems.append(self.config_error or 'E_CONFIG: no configuration')
+                problems += [f'E_CONFIG: {e}' for e in validate_calibration(self.calibration)]
             self.config_errors = problems
             try:
                 self.output.zero(now, 'boot')                  # step 3: all-zero output; step 4: no servo output
@@ -196,11 +209,13 @@ class BoardCore(ReferenceChecker):
                 self.faults['BACKEND_ZERO_UNCONFIRMED'] = None
                 self._persist_safety_latch()
                 raise
-            if self.config is not None:
+            if self._l2_session is not None:
+                self.battery = UncalibratedTelemetryMonitor(clock=self._clock)
+            elif self.config is not None:
                 thresholds = BatteryThresholds.from_config(self.config)
                 self.battery = (UncalibratedTelemetryMonitor(clock=self._clock) if self._telemetry_only
                                 else BatteryMonitor(thresholds, clock=self._clock))
-                if thresholds is not None and not problems and self._fake_bench is None:
+                if thresholds is not None and not problems and self._backend is None:
                     self.battery_source = SimulatedBatterySource(
                         thresholds, profile=self.battery_profile or self.config['BATTERY_SIM_PROFILE'], clock=self._clock)
             if problems:
@@ -211,12 +226,12 @@ class BoardCore(ReferenceChecker):
             if self.estop_key_pressed:                         # key already held at boot: ESTOP before anything is accepted
                 self._latch_key_estop()
             self._housekeeping(now)                            # step 5: first telemetry
-            if self._fake_l2_startup is not None and (
+            if self._l2_startup is not None and (
                     problems or self.fault_codes() or self.estop
                     or self.battery.snapshot(self.now_ms())['mv'] is None):
                 # Do not expose a session when boot safety or the initial
                 # raw observation is unavailable. No physical thresholds.
-                raise BackendError('E_STATE: synthetic L2 boot prerequisites not confirmed')
+                raise BackendError('E_STATE: L2 boot prerequisites not confirmed')
             self._sync_state('boot_complete')
 
     def _latch_path(self) -> Optional[str]:
@@ -405,12 +420,14 @@ class BoardCore(ReferenceChecker):
     def _poll_battery(self, now: int) -> None:
         if self.battery is None:
             return
-        if self._fake_bench is not None and (self._last_backend_sample_ms is None or now > self._last_backend_sample_ms):
+        if self._backend is not None and (self._last_backend_sample_ms is None or now > self._last_backend_sample_ms):
             self._last_backend_sample_ms = now
             try:
-                mv = self._fake_bench.read_battery_mv()
+                mv = self._backend.read_battery_mv()
             except Exception:
                 self.battery.on_sample(None, now, error=True)
+                if getattr(self._backend, 'lost', False) and 'BACKEND_ZERO_UNCONFIRMED' not in self.faults:
+                    self._zero('backend_lost')          # cannot succeed any more: latches and persists the fault
             else:
                 self.battery.on_sample(mv, now)
         if self.battery_source is not None:
@@ -500,10 +517,10 @@ class BoardCore(ReferenceChecker):
 
     @property
     def has_backend(self) -> bool:
-        return self._fake_bench is not None or self._fake_l2_startup is not None
+        return self._backend is not None or self._l2_startup is not None
 
     def close_backend(self) -> None:
-        if self._fake_bench is not None:
+        if self._backend is not None:
             with self.lock:
                 try:
                     self.output.close()
@@ -544,23 +561,37 @@ class BoardCore(ReferenceChecker):
         self._sync_state('session_end')
 
     def _hello(self, req):
+        if self._l2_session is not None:
+            if req.get('attest') != L2_ATTEST or req.get('role') != 'telemetry':
+                raise ProtocolError('E_MODE', 'L2 session: telemetry role and attestation request required')
+            try:
+                self._l2_session.check_live()
+            except BackendError:
+                raise ProtocolError('E_MODE', 'L2 session is no longer valid') from None
+            return super()._hello(req)
         # The BENCH-shaped fake wire endpoint is a test fixture, not a board
         # that an API/HAL/evidence collector may negotiate with.
-        if self.has_backend and req['client'] != FAKE_BENCH_TEST_CLIENT:
+        if self.has_backend and (req['client'] != FAKE_BENCH_TEST_CLIENT or 'attest' in req):
             raise ProtocolError('E_MODE', 'synthetic BENCH fixture is test-only')
         return super()._hello(req)
 
     def hello_result(self, sid: str, role: str) -> Dict[str, Any]:
         self.sessions[sid]['subs'] = None
+        board_id = ('l2-telemetry-board' if self._l2_session is not None else
+                    FAKE_BENCH_BOARD_ID if self._backend is not None else 'synthetic-sim-board')
+        extra = {} if self._l2_session is None else {'attestation': self._l2_session.attestation()}
         return {'ok': True, 'sid': sid, 'result': {
-            'sid': sid, 'role': role, 'proto': 1, 'board_id': FAKE_BENCH_BOARD_ID if self._fake_bench is not None else 'synthetic-sim-board', 'hw_rev': None,
+            **extra, 'sid': sid, 'role': role, 'proto': 1, 'board_id': board_id, 'hw_rev': None,
             'backend': self.backend, 'mode': self.mode, 'policy_profile': self.policy_profile,
             'limits': {'lease_max_ms': self.lease_max_ms(), 'hold_period_ms': self.hold_period_ms},
-            'config_hash': self._config_hash(), 'calibration_hash': calibration_hash(self.calibration),
+            'config_hash': self._config_hash(), 'calibration_hash': self._calibration_hash(),
             'evidence_ids': []}}
 
     def lease_max_ms(self) -> int:
         return int(self.config['CONTROL_LEASE_MS']) if self.config is not None else 1
+
+    def _calibration_hash(self) -> str:
+        return calibration_hash(self.calibration) if self.calibration is not None else '0' * 64
 
     def _config_hash(self) -> str:
         return self.config.config_hash.split(':')[-1] if self.config is not None else '0' * 64
@@ -806,7 +837,7 @@ class BoardCore(ReferenceChecker):
             'link': {'healthy': self.link_healthy, 'rx_age_ms': 0 if self.link_healthy else None,
                      'crc_errors': self.crc_errors},
             'duty': list(self.output.duty), 'head': {'pan_deg': self._head_at(now)[0], 'tilt_deg': self._head_at(now)[1]},
-            'config_hash': self._config_hash(), 'calibration_hash': calibration_hash(self.calibration),
+            'config_hash': self._config_hash(), 'calibration_hash': self._calibration_hash(),
             'backend': self.backend}
 
     # ------------------------------------------------------------------ sim fault injection (SIM only)

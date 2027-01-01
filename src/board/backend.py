@@ -170,15 +170,16 @@ class BackendOutput:
             self._backend.close()
 
 
-def check_private_ancestors(path: str) -> None:
-    """Every ancestor must be owned by root or the running user and not writable by group/other (a root-owned sticky
+def check_private_ancestors(path: str, owners: Optional[Tuple[int, ...]] = None) -> None:
+    """Every ancestor must be owned by root or the running user (or exactly ``owners`` when given) and not writable by group/other (a root-owned sticky
     directory such as a shared temp dir is accepted: others cannot rename or remove our entries inside it)."""
+    allowed = (0, os.geteuid()) if owners is None else owners
     cur = os.path.dirname(path)
     while True:
         st = os.lstat(cur)
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
             raise BackendError('E_PLUGIN: an ancestor directory is not a plain directory')
-        if st.st_uid not in (0, os.geteuid()):
+        if st.st_uid not in allowed:
             raise BackendError('E_PLUGIN: an ancestor directory has an untrusted owner')
         if st.st_mode & 0o022 and not (st.st_mode & stat.S_ISVTX and st.st_uid == 0):
             raise BackendError('E_PLUGIN: an ancestor directory is writable by group or others')
@@ -215,15 +216,8 @@ def _read_validated_source(real: str) -> bytes:
         os.close(fd)
 
 
-def load_private_backend(path: str, *, mode: str, enabled: bool) -> BoardBackend:
-    """Load the private adapter. Refuses outside BENCH, without the explicit flag, or from an unsafe location.
-
-    The plugin is trusted owner code (it can import anything); what is enforced is that the code executed is the exact
-    content of a private file in a private directory under trusted ancestors. Nothing is executed before every check."""
-    if mode != 'BENCH':
-        raise BackendError('E_MODE: the private backend is BENCH only')
-    if enabled is not True:
-        raise BackendError('E_PLUGIN: the private backend is not enabled')
+def read_private_plugin(path: str) -> bytes:
+    """Return the exact bytes of a private adapter after every location check. Executes nothing."""
     if not isinstance(path, str) or not os.path.isabs(path) or not path.endswith('.py'):
         raise BackendError('E_PLUGIN: an absolute path to a .py file is required')
     try:
@@ -240,10 +234,22 @@ def load_private_backend(path: str, *, mode: str, enabled: bool) -> BoardBackend
         raise BackendError('E_PLUGIN: plugin location unavailable') from exc
     if len(source) > 1_000_000:
         raise BackendError('E_PLUGIN: plugin file is too large')
+    return source
+
+def load_private_backend(path: str, *, mode: str, enabled: bool) -> BoardBackend:
+    """Load the private adapter. Refuses outside BENCH, without the explicit flag, or from an unsafe location.
+
+    The plugin is trusted owner code (it can import anything); what is enforced is that the code executed is the exact
+    content of a private file in a private directory under trusted ancestors. Nothing is executed before every check."""
+    if mode != 'BENCH':
+        raise BackendError('E_MODE: the private backend is BENCH only')
+    if enabled is not True:
+        raise BackendError('E_PLUGIN: the private backend is not enabled')
+    source = read_private_plugin(path)
     module = types.ModuleType('jarvis_private_backend')
-    module.__file__ = real
+    module.__file__ = path
     try:
-        exec(compile(source, real, 'exec'), module.__dict__)
+        exec(compile(source, path, 'exec'), module.__dict__)
         backend = getattr(module, PLUGIN_ENTRY)()
     except Exception as exc:
         raise BackendError('E_PLUGIN: the plugin failed to initialize') from exc

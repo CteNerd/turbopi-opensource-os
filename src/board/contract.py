@@ -22,6 +22,8 @@ PROTOCOL_VERSION = 1
 # Reserved L1 fixture identities. Ordinary clients must never connect to this endpoint.
 FAKE_BENCH_TEST_CLIENT = "synthetic-fake-bench-test"
 FAKE_BENCH_BOARD_ID = "synthetic-fake-bench"
+#: Negotiated in ``hello`` (additive): the client demands, and the board attests, an owner-authorized L2 telemetry-only boot.
+L2_ATTEST = 'l2-telemetry-only'
 SCHEMA_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'schema', 'board', 'v1'))
 SCHEMA_BASE = 'https://jarvis.invalid/schema/board/v1/'
 
@@ -171,6 +173,8 @@ class ReferenceChecker:
     def _hello(self, req: Dict[str, Any]) -> Dict[str, Any]:
         if PROTOCOL_VERSION not in req['proto']:
             raise ProtocolError('E_PROTO', 'no common protocol version')
+        if 'attest' in req and self.backend == 'sim':
+            raise ProtocolError('E_MODE', 'this board has no L2 session to attest')
         role = req.get('role', 'control')
         sid = next(self._sids)
         if role == 'control':
