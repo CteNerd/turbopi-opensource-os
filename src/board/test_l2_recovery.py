@@ -1,4 +1,5 @@
 """Offline L2 fault recovery (#165 option B). L1: temporary directories and a pty stand-in; no hardware."""
+import hashlib
 import json
 import os
 import stat
@@ -43,7 +44,7 @@ class TestRecovery(Base):
                 patch.object(l2_session, 'ProcessBackend', side_effect=AssertionError):
             digest = self.recover(doc)
         self.assertEqual(self.names(), sorted(['l2-recovered-%s-latched' % digest, 'l2-recovered-%s-l2-open' % digest,
-                                               'l2-recovery-used-' + digest]))
+                                               'l2-recovery-used-' + digest, 'l2-recovery-used-%s.minisig' % digest]))
         self.assertEqual((self.state / ('l2-recovered-%s-latched' % digest)).read_bytes(), latch)
         self.assertEqual(json.loads((self.state / ('l2-recovery-used-' + digest)).read_text()), doc)
         self.assertEqual(self.device.seen, b'')
@@ -73,7 +74,7 @@ class TestRecovery(Base):
         good = self.draft()
         for over in ({'type': 'jarvis-l2-session'}, {'extra': 1}, {'estop': 1}, {'estop': False}, {'faults': []},
                      {'faults': ['BACKEND_ZERO_UNCONFIRMED', 'OTHER']}, {'faults': ['BACKEND_ZERO_UNCONFIRMED'] * 2},
-                     {'faults': 'BACKEND_ZERO_UNCONFIRMED'}, {'faults': [None]}, {'open_marker': False}, {'open_marker': 1},
+                     {'faults': 'BACKEND_ZERO_UNCONFIRMED'}, {'faults': [None]}, {'open_marker': False}, {'open_marker': 1}, {'recovery_pending': True},
                      {'latch_sha256': None}, {'latch_sha256': '0' * 64}, {'latch_sha256': 5}, {'history_sha256': '0' * 64},
                      {'unsaved_latch': {'sha256': '0' * 64, 'content': None}}, {'reason': ''}, {'reason': ' '},
                      {'reason': 'a\nb'}, {'reason': 'x' * 201}, {'physical_check': 'todo'}, {'physical_check': ''},
@@ -224,14 +225,17 @@ class TestRecovery(Base):
         self.latch()
         (self.state / 'latched.tmp').touch(mode=0o600)
         doc, log = self.draft(), []
-        fsync, rename = os.fsync, os.rename
+        fsync, rename, unlink = os.fsync, os.rename, os.unlink
 
         def spy_rename(src, dst):
             log.append(os.path.basename(src))
             return rename(src, dst)
-        with patch.object(os, 'fsync', lambda fd: (log.append('sync'), fsync(fd))[1]), patch.object(os, 'rename', spy_rename):
+        with patch.object(os, 'fsync', lambda fd: (log.append('sync'), fsync(fd))[1]), patch.object(os, 'rename', spy_rename), \
+                patch.object(l2_recovery.os, 'unlink', lambda p, **k: (str(p).startswith(str(self.state)) and log.append(
+                    os.path.basename(p)), unlink(p, **k))[1]):
             self.recover(doc)
-        self.assertEqual(log, ['sync', 'sync', 'sync', 'latched', 'sync', 'sync', 'latched.tmp', 'sync', 'sync', 'l2-open', 'sync'])
+        self.assertEqual(log, ['sync'] * 5 + ['sync', 'latched', 'sync', 'sync', 'latched.tmp', 'sync', 'sync', 'l2-open', 'sync',
+                                            'l2-recovery-pending', 'sync'])
 
     def test_marker_alone_and_latch_alone(self):
         (self.state / 'l2-open').touch(mode=0o600)
@@ -240,35 +244,154 @@ class TestRecovery(Base):
         self.recover(self.draft())
         self.assertFalse({'latched', 'l2-open'} & set(self.names()))
 
-    def test_interruption_at_any_step_still_refuses_the_next_session(self):
-        """Fail each durable step in turn: what is left must still refuse a session, and a new document must still recover it."""
-        for name in ('fsync', 'rename'):
-            for nth in range(1, 9):
-                self.latch()
-                real, calls = getattr(os, name), []
+    def reset(self, kind='latch tmp marker'):
+        for name in os.listdir(self.state):
+            (self.state / name).unlink()
+        if 'latch' in kind:
+            self.latch(marker=False)
+        if 'tmp' in kind:
+            (self.state / 'latched.tmp').write_text('{"estop": true, "faults": []}')
+            (self.state / 'latched.tmp').chmod(0o600)
+        if 'marker' in kind:
+            (self.state / 'l2-open').touch(mode=0o600)
+        if 'pending' in kind:
+            (self.state / 'l2-recovery-pending').touch(mode=0o600)
 
-                def failing(*a, **kw):
-                    calls.append(1)
-                    if len(calls) == nth:
-                        raise OSError('power lost')
-                    return real(*a, **kw)
-                doc = self.draft()
-                with patch.object(os, name, failing):
-                    try:
-                        self.recover(doc)
-                    except OSError:
-                        pass
-                if len(calls) < nth:
-                    break                                                      # every step of this kind has been failed once
-                left = set(self.names()) & {'latched', 'l2-open'}
-                with self.subTest(step=name, nth=nth):
-                    if name == 'rename' or nth < 6:                            # 6: the marker's own rename already happened
-                        self.assertIn('l2-open', left)
-                        self.refused('confirmed zero|latched|restored', self._boot_refused)
-                        self.assertNotEqual(self.names(), [])
-                        self.recover(self.draft(recovery_id='retry-%s-%d' % (name, nth)))
-                    self.assertFalse(set(self.names()) & {'latched', 'l2-open'})
-            self.assertGreater(nth, 2)
+    def test_interruption_at_any_step_still_refuses_the_next_session(self):
+        """Fail each durable step in turn, the final directory sync included. Whenever recovery reports failure, a fresh session
+        must be refused, and a new document must still be able to finish the job."""
+        for kind in ('latch tmp marker', 'latch', 'tmp', 'marker', 'pending'):
+            for name in ('fsync', 'rename', 'unlink'):
+                for nth in range(1, 20):
+                    self.reset(kind)
+                    real, calls = getattr(os, name), []
+
+                    def failing(*a, **kw):
+                        if name == 'unlink' and not str(a[0]).startswith(str(self.state)):
+                            return real(*a, **kw)                              # the verifier's own temporary files
+                        calls.append(1)
+                        if len(calls) == nth:
+                            raise OSError('power lost')
+                        return real(*a, **kw)
+                    path, failed = self.sign(self.draft()), False
+                    with patch.object(os, name, failing):
+                        try:
+                            l2_recovery.recover(str(path), str(self.state), owner_key_path=str(self.pub),
+                                                _key_owner_uid=os.geteuid(), _pinned_state_dir=str(self.state))
+                        except OSError:
+                            failed = True
+                    if len(calls) < nth:
+                        break                                                  # every step of this kind has been failed once
+                    with self.subTest(kind=kind, step=name, nth=nth):
+                        self.assertTrue(failed)
+                        self.refused('confirmed zero|completely saved|confirmed complete|prerequisites not confirmed', self._boot_refused)
+                        self.recover(self.draft(recovery_id='retry'))
+                        self.assertFalse({'latched', 'latched.tmp', 'l2-open', 'l2-recovery-pending'} & set(self.names()))
+                self.assertLess(nth, 19)
+                self.assertTrue(nth > 1 or (name, kind) == ('rename', 'pending'))
+
+    def test_archived_document_and_signature_verify_after_the_inputs_are_gone(self):
+        self.latch()
+        doc = self.draft()
+        digest = self.recover(doc)
+        for name in ('session.json', 'session.json.minisig'):
+            (self.root / name).unlink()
+        kept = str(self.state / ('l2-recovery-used-' + digest))
+        raw, _sig, again = l2_session.read_signed_document(kept, kept + '.minisig', str(self.pub), os.geteuid())
+        self.assertEqual((again, hashlib.sha256(raw).hexdigest()), (doc, digest))
+
+    def test_expiry_or_reboot_during_the_comparison_writes_nothing(self):
+        self.latch()
+        doc = self.draft()
+        for target, value in (('boottime_ms', doc['expires_boottime_ms']), ('kernel_boot_id', 'another-boot')):
+            real = l2_recovery.read_state
+            late = patch.object(l2_session, target, return_value=value)
+
+            def slow(state_dir):
+                state = real(state_dir)
+                late.start()
+                return state
+            try:
+                with patch.object(l2_recovery, 'read_state', slow):
+                    self.assert_untouched('expired|another boot', doc)
+            finally:
+                late.stop()
+        self.recover(doc)
+
+    def test_marks_must_be_empty(self):
+        self.latch()
+        good = self.draft()
+        for name in ('l2-open', 'l2-recovery-pending'):
+            path = self.state / name
+            path.write_text('x')
+            path.chmod(0o600)
+            self.assert_untouched('unexpected content', good)
+            path.unlink()
+            if name == 'l2-open':
+                path.touch(mode=0o600)
+        self.recover(good)
+
+    def test_state_that_changes_after_the_comparison_is_not_retired(self):
+        self.latch()
+        real = l2_recovery._mark_pending
+
+        def then_change(state_dir):
+            real(state_dir)
+            (self.state / 'latched').write_text('{"estop": true, "faults": ["NEW"]}')
+        with patch.object(l2_recovery, '_mark_pending', then_change), \
+                self.assertRaisesRegex(l2_recovery.BackendError, 'changed during recovery'):
+            self.recover(self.draft())
+        self.assertIn('NEW', (self.state / 'latched').read_text())
+        self.refused('confirmed zero', self._boot_refused)
+
+    def test_a_path_that_changes_during_validation_opens_nothing_else(self):
+        """Draft and apply: swap each input for a FIFO or a link to the device just before and just after its first open."""
+        state = [self.state / n for n in ('latched', 'latched.tmp', 'l2-open', 'l2-recovery-pending')]
+        signed = [self.root / 'session.json', self.root / 'session.json.minisig']
+        kw = {'owner_key_path': str(self.pub), '_key_owner_uid': os.geteuid(), '_pinned_state_dir': str(self.state)}
+        for path in state + signed:
+            for make in (lambda p: os.mkfifo(p, 0o600), lambda p: os.symlink(self.device.path, p)):
+                for when in ('before', 'after'):
+                    for command in ('draft', 'apply'):
+                        if command == 'draft' and path in signed:
+                            continue
+                        self.reset('latch tmp marker pending')
+                        for p in signed:
+                            p.unlink(missing_ok=True)
+                        doc = self.sign(self.draft())
+                        real, swapped, special = os.open, [], []
+
+                        def swap():
+                            swapped.append(1)
+                            path.unlink()
+                            make(path)
+
+                        def spy(name, flags, *a, **k):
+                            hit = str(name) == str(path) and not swapped
+                            if hit and when == 'before':
+                                swap()
+                            fd = real(name, flags, *a, **k)
+                            if hit and when == 'after':
+                                swap()
+                            mode = os.fstat(fd).st_mode
+                            if not flags & os.O_PATH and name != os.devnull and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                                special.append(str(name))
+                            return fd
+                        refused = False
+                        with patch.object(os, 'open', spy):
+                            try:
+                                if command == 'draft':
+                                    self.draft()
+                                else:
+                                    l2_recovery.recover(str(doc), str(self.state), **kw)
+                            except (l2_recovery.BackendError, OSError):
+                                refused = True
+                        with self.subTest(path=path.name, when=when, command=command):
+                            self.assertEqual((swapped, special), ([1], []))    # nothing but regular files was ever opened
+                            if when == 'before':
+                                self.assertTrue(refused)
+                            elif path in signed:
+                                self.assertFalse(refused)                      # the pinned originals were read and verified
 
     def _boot_refused(self):
         try:

@@ -34,6 +34,12 @@ MINISIGN = '/usr/bin/minisign'
 OPEN_MARKER = 'l2-open'
 #: ``BoardCore._persist`` writes here first. A leftover means a latch may have been lost on its way to disk.
 UNSAVED_LATCH = 'latched.tmp'
+#: Present from before a recovery retires anything until all of it is confirmed on disk.
+RECOVERY_PENDING = 'l2-recovery-pending'
+#: Any of these refuses a session before the device is opened. The preflight reports the same list.
+STARTUP_BLOCKERS = ((OPEN_MARKER, 'the previous session did not end with a confirmed zero'),
+                    (UNSAVED_LATCH, 'an earlier latch was not completely saved'),
+                    (RECOVERY_PENDING, 'a recovery was not confirmed complete'))
 KERNEL_BOOT_ID = '/proc/sys/kernel/random/boot_id'
 DOC_TYPE = 'jarvis-l2-session'
 #: The owner names a private record for each of these. ADR-0012 L2 entry conditions plus the packet's A5 entry row.
@@ -99,13 +105,19 @@ def _read_small(path: str) -> bytes:
         return fh.read(4097)
 
 
-def read_signed_document(doc_path: str, sig_path: str, owner_key_path: str, key_owner_uid: int) -> Tuple[bytes, Dict[str, Any]]:
-    """The exact bytes and the decoded document, only if the pinned owner key signed them. Its meaning is the caller's to check."""
+def check_unblocked(state_dir: str) -> None:
+    for name, why in STARTUP_BLOCKERS:
+        if os.path.lexists(os.path.join(state_dir, name)):
+            raise _bad(why)
+
+
+def read_signed_document(doc_path: str, sig_path: str, owner_key_path: str, key_owner_uid: int) -> Tuple[bytes, bytes, Dict[str, Any]]:
+    """The exact document and signature bytes and the decoded document, only if the pinned owner key signed them. Its meaning is the caller's to check."""
     try:
         kid, pub = parse_public_key(_read_owner_key(owner_key_path, key_owner_uid))
-        raw = _read_small(doc_path)
-        verify_minisign(raw, _read_small(sig_path).decode('utf-8'), {kid: pub}, verifier=_trusted_verifier())
-        return raw, decode_frame(raw)
+        raw, sig = _read_small(doc_path), _read_small(sig_path)
+        verify_minisign(raw, sig.decode('utf-8'), {kid: pub}, verifier=_trusted_verifier())
+        return raw, sig, decode_frame(raw)
     except VerifyError as exc:
         raise _bad(str(exc)) from None
     except ProtocolError as exc:
@@ -147,10 +159,7 @@ class _DeviceClaim:
 
     def acquire(self) -> None:
         self._session.check_live()
-        if os.path.lexists(self._session._path(OPEN_MARKER)):      # the state lock is held: no live session owns it
-            raise _bad('the previous session did not end with a confirmed zero')
-        if os.path.lexists(self._session._path(UNSAVED_LATCH)):
-            raise _bad('an earlier latch was not completely saved')
+        check_unblocked(self._session.state_dir)                  # the state lock is held: no live session owns the marker
         fd = acquire_device(self._session.device_path)
         try:
             self._session._consume()
@@ -186,7 +195,7 @@ class L2Session:
         """Signature first, then the document, then the adapter bytes. Opens no device and runs no adapter code."""
         if state_dir != _pinned_state_dir:
             raise _bad('the state directory must be ' + _pinned_state_dir)
-        raw, doc = read_signed_document(doc_path, sig_path, owner_key_path, _key_owner_uid)
+        raw, _sig, doc = read_signed_document(doc_path, sig_path, owner_key_path, _key_owner_uid)
         _check_document(doc)
         source = read_private_plugin(adapter_path)
         if hashlib.sha256(source).hexdigest() != doc['adapter_sha256']:

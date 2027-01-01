@@ -6,8 +6,8 @@ adapter, starts no session and has no socket operation (P32 is unchanged). It is
 
 The document also names the session history, so a signature for one incident can never clear a later one that looks the same.
 
-Order: take the daemon's state lock, compare, record the use, archive the latch, then any incompletely saved latch, then the
-open-session marker. Each step is
+Order: take the daemon's state lock, compare, recheck expiry, record the use, mark the recovery as pending, archive the latch,
+then any incompletely saved latch, then the open-session marker, and only then drop the pending mark. Each step is
 durable before the next, so an interruption leaves a state that still refuses a session and needs a new document.
 """
 import argparse
@@ -19,7 +19,7 @@ import stat
 from typing import Any, Dict, List, Optional
 
 from board import l2_session
-from board.backend import BackendError
+from board.backend import BackendError, open_regular
 from board.exclusivity import ExclusivityError, InstanceLock
 from board.l2_startup import require_private_dir
 
@@ -27,8 +27,8 @@ DOC_TYPE = 'jarvis-l2-recovery'
 LATCH = 'latched'
 STATE_LOCK = '.jarvis-board.lock'                                # the lock BoardServer holds for its whole life
 _FIELDS = {'type', 'recovery_id', 'kernel_boot_id', 'expires_boottime_ms', 'history_sha256', 'latch_sha256', 'estop', 'faults',
-           'unsaved_latch', 'open_marker', 'physical_check', 'reason'}
-_STATE_FIELDS = ('history_sha256', 'latch_sha256', 'estop', 'faults', 'unsaved_latch', 'open_marker')
+           'unsaved_latch', 'open_marker', 'recovery_pending', 'physical_check', 'reason'}
+_STATE_FIELDS = ('history_sha256', 'latch_sha256', 'estop', 'faults', 'unsaved_latch', 'open_marker', 'recovery_pending')
 #: One record per session start and per recovery, never removed: together they identify the incident.
 _HISTORY = ('l2-used-', 'l2-recovery-used-')
 _CODE = re.compile(r'[A-Z0-9_]{1,32}')
@@ -46,7 +46,7 @@ def _latch_bytes(estop: bool, faults: List[str]) -> bytes:
 
 def _read_private(path: str) -> Optional[bytes]:
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = open_regular(path)
     except FileNotFoundError:
         return None
     except OSError:
@@ -59,6 +59,14 @@ def _read_private(path: str) -> Optional[bytes]:
     if len(raw) > MAX_LATCH:                                     # far beyond anything the daemon writes; never sign for a prefix
         raise _bad('a state file is too large')
     return raw
+
+
+def _flag(state_dir: str, name: str) -> bool:
+    """A record that means something only by existing. Anything but the empty file the software creates is refused."""
+    raw = _read_private(os.path.join(state_dir, name))
+    if raw:
+        raise _bad(name + ' has unexpected content; that needs its own owner decision')
+    return raw is not None
 
 
 def _decode(raw: bytes) -> Optional[Dict[str, Any]]:
@@ -76,18 +84,18 @@ def read_state(state_dir: str) -> Dict[str, Any]:
     """Everything that refuses the next session, in the form the owner signs. Call it with the state lock held."""
     raw = _read_private(os.path.join(state_dir, LATCH))
     unsaved = _read_private(os.path.join(state_dir, l2_session.UNSAVED_LATCH))
-    marker = _read_private(os.path.join(state_dir, l2_session.OPEN_MARKER)) is not None
+    marker, pending = _flag(state_dir, l2_session.OPEN_MARKER), _flag(state_dir, l2_session.RECOVERY_PENDING)
     latch = {'estop': False, 'faults': []} if raw is None else _decode(raw)
     if latch is None:
         raise _bad('the latch file is malformed; that needs its own owner decision')
-    if not (latch['estop'] or latch['faults'] or marker or unsaved is not None):
+    if not (latch['estop'] or latch['faults'] or marker or pending or unsaved is not None):
         raise _bad('nothing is latched')
     history = sorted(n for n in os.listdir(state_dir) if n.startswith(_HISTORY))
     return {'history_sha256': hashlib.sha256('\n'.join(history).encode()).hexdigest(),
             'latch_sha256': None if raw is None else hashlib.sha256(raw).hexdigest(), **latch,
             # A cut-off save is normal after a crash, so it is recoverable, but the owner sees and signs for what it held.
             'unsaved_latch': None if unsaved is None else {'sha256': hashlib.sha256(unsaved).hexdigest(), 'content': _decode(unsaved)},
-            'open_marker': marker}
+            'open_marker': marker, 'recovery_pending': pending}
 
 
 def _codes_ok(faults: List[Any]) -> bool:
@@ -129,29 +137,50 @@ def _sync_dir(path: str) -> None:
         os.close(fd)
 
 
-def _record_use(path: str, raw: bytes) -> None:
-    """Durable before anything is retired. It holds the signed document itself, as the audit record."""
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    except FileExistsError:
-        raise _bad('already used') from None
-    with os.fdopen(fd, 'wb') as fh:
-        fh.write(raw)
-        fh.flush()
-        os.fsync(fd)
+def _record_use(path: str, raw: bytes, sig: bytes) -> None:
+    """Durable before anything is retired. The signed document and its signature, so the audit record can be verified later."""
+    for name, content in ((path, raw), (path + '.minisig', sig)):
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        except FileExistsError:
+            raise _bad('already used') from None
+        with os.fdopen(fd, 'wb') as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fd)
     _sync_dir(os.path.dirname(path))
 
 
-def _archive(state_dir: str, name: str, digest: str) -> None:
+def _mark_pending(state_dir: str) -> None:
+    """Durably present, whether or not an interrupted recovery left it behind."""
+    fd = os.open(os.path.join(state_dir, l2_session.RECOVERY_PENDING),
+                 os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    _sync_dir(state_dir)
+
+
+def _clear_pending(state_dir: str) -> None:
+    """Everything retired is on disk by now. If even this removal cannot be confirmed, the mark goes back and sessions stay refused."""
+    os.unlink(os.path.join(state_dir, l2_session.RECOVERY_PENDING))
+    try:
+        _sync_dir(state_dir)
+    except BaseException:
+        _mark_pending(state_dir)
+        raise
+
+
+def _archive(state_dir: str, name: str, digest: str, sha256: str) -> None:
     target = os.path.join(state_dir, 'l2-recovered-%s-%s' % (digest, name))
     if os.path.lexists(target):
         raise _bad('an archive of this recovery already exists')
     source = os.path.join(state_dir, name)
-    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    try:
-        os.fsync(fd)                                             # an interrupted save may never have reached the disk
-    finally:
-        os.close(fd)
+    with os.fdopen(open_regular(source), 'rb') as fh:
+        if hashlib.sha256(fh.read(MAX_LATCH + 1)).hexdigest() != sha256:
+            raise _bad('a state file changed during recovery')
+        os.fsync(fh.fileno())                                    # an interrupted save may never have reached the disk
     os.rename(source, target)
     _sync_dir(state_dir)
 
@@ -162,7 +191,7 @@ def recover(doc_path: str, state_dir: str = l2_session.STATE_DIR, *, owner_key_p
     if state_dir != _pinned_state_dir:
         raise _bad('the state directory must be ' + _pinned_state_dir)
     require_private_dir(state_dir)
-    raw, doc = l2_session.read_signed_document(doc_path, doc_path + '.minisig', owner_key_path, _key_owner_uid)
+    raw, sig, doc = l2_session.read_signed_document(doc_path, doc_path + '.minisig', owner_key_path, _key_owner_uid)
     _check_document(doc)
     digest = hashlib.sha256(raw).hexdigest()
     lock = InstanceLock(os.path.join(state_dir, STATE_LOCK))
@@ -175,13 +204,16 @@ def recover(doc_path: str, state_dir: str = l2_session.STATE_DIR, *, owner_key_p
         now = read_state(state_dir)
         if _canonical({k: doc[k] for k in _STATE_FIELDS}) != _canonical(now):
             raise _bad('the latched state is not the one the owner signed for')
-        _record_use(used, raw)
+        _check_live(doc)                                         # again: reading the state can take time, and this is the first write
+        _record_use(used, raw, sig)
+        _mark_pending(state_dir)                                 # from here to the end this alone refuses the next session
         if now['latch_sha256'] is not None:
-            _archive(state_dir, LATCH, digest)
+            _archive(state_dir, LATCH, digest, now['latch_sha256'])
         if now['unsaved_latch'] is not None:
-            _archive(state_dir, l2_session.UNSAVED_LATCH, digest)
+            _archive(state_dir, l2_session.UNSAVED_LATCH, digest, now['unsaved_latch']['sha256'])
         if now['open_marker']:
-            _archive(state_dir, l2_session.OPEN_MARKER, digest)  # last: until here the next session is refused
+            _archive(state_dir, l2_session.OPEN_MARKER, digest, hashlib.sha256(b'').hexdigest())
+        _clear_pending(state_dir)
     finally:
         lock.release()
     return digest

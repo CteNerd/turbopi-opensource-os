@@ -67,9 +67,13 @@ class TestPreflight(Base):
             latch.write_text(text)
             self.assertEqual(self.report()['state directory'][0], 'PASS' if ok else 'FAIL', text)
         latch.unlink()
-        (self.state / 'l2-open').touch()
-        self.assertIn('confirmed zero', self.report()['state directory'][1])
-        (self.state / 'l2-open').unlink()
+        for name, why in (('l2-open', 'confirmed zero'), ('latched.tmp', 'not completely saved'),
+                          ('l2-recovery-pending', 'not confirmed complete')):
+            (self.state / name).touch()
+            status, detail = self.report()['state directory']
+            self.assertEqual(status, 'FAIL')
+            self.assertIn(why, detail)
+            (self.state / name).unlink()
         self.state.chmod(0o755)
         self.assertEqual(self.report()['state directory'][0], 'FAIL')
 
