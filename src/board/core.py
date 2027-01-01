@@ -75,6 +75,16 @@ ESTOP_KEY_SIM_ID = 'estop_key'
 KEY_RELEASE_DEBOUNCE_MS = 50
 
 
+def checked_latches(data):
+    """The one rule for a well-formed latch file, shared with the L2 preflight. Raises on anything else."""
+    faults = data['faults']
+    if (not isinstance(data, dict) or set(data) != {'estop', 'faults'} or not isinstance(data['estop'], bool)
+            or not isinstance(faults, list) or len(set(faults)) != len(faults)
+            or not all(isinstance(c, str) and _FAULT_CODE.match(c) for c in faults)):
+        raise ValueError('latch structure')
+    return data
+
+
 class BoardCore(ReferenceChecker):
     def __init__(self, *, clock: Callable[[], float], config=None, config_error: Optional[str] = None,
                  calibration: Optional[Dict[str, Any]] = None, state_dir: Optional[str] = None,
@@ -260,18 +270,13 @@ class BoardCore(ReferenceChecker):
             return
         try:
             with open(path, encoding='utf-8') as fh:
-                data = json.load(fh)
-            faults = data['faults']
-            if (not isinstance(data, dict) or set(data) != {'estop', 'faults'} or not isinstance(data['estop'], bool)
-                    or not isinstance(faults, list) or len(set(faults)) != len(faults)
-                    or not all(isinstance(c, str) and _FAULT_CODE.match(c) for c in faults)):
-                raise ValueError('latch structure')
+                data = checked_latches(json.load(fh))
         except (OSError, ValueError, KeyError, TypeError):
             self._latch_unreadable = True
             self.faults['LATCH_STATE_INVALID'] = None          # fail closed on an unreadable or malformed file
             return
         self.estop = data['estop']
-        for code in faults:
+        for code in data['faults']:
             if code not in RECOMPUTED_FAULTS:
                 self.faults[code] = None
 
