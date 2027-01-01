@@ -8,7 +8,7 @@ import os
 import stat
 from dataclasses import dataclass
 
-from board.backend import FakeBackend
+from board.backend import BackendError, FakeBackend, check_private_ancestors
 from board.exclusivity import InstanceLock
 
 
@@ -19,6 +19,12 @@ def require_private_dir(directory: str) -> None:
     if (os.path.realpath(directory) != directory or not stat.S_ISDIR(st.st_mode)
             or st.st_uid != os.geteuid() or st.st_mode & 0o077):
         raise ValueError('E_CONFIG: synthetic L2 directory must be private')
+    # A private leaf is not sufficient: a writable ancestor can let another
+    # user replace it, so different daemons would lock different inodes.
+    try:
+        check_private_ancestors(directory)
+    except (BackendError, OSError) as exc:
+        raise ValueError('E_CONFIG: synthetic L2 directory has an unsafe ancestor') from exc
 
 
 @dataclass(frozen=True)

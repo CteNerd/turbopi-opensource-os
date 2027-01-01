@@ -170,7 +170,7 @@ class BackendOutput:
             self._backend.close()
 
 
-def _check_ancestors(path: str) -> None:
+def check_private_ancestors(path: str) -> None:
     """Every ancestor must be owned by root or the running user and not writable by group/other (a root-owned sticky
     directory such as a shared temp dir is accepted: others cannot rename or remove our entries inside it)."""
     cur = os.path.dirname(path)
@@ -232,7 +232,7 @@ def load_private_backend(path: str, *, mode: str, enabled: bool) -> BoardBackend
             raise BackendError('E_PLUGIN: the path must not traverse symlinks')
         if os.path.commonpath([real, REPO_ROOT]) == REPO_ROOT:
             raise BackendError('E_PLUGIN: the private adapter must live outside the repository')
-        _check_ancestors(real)
+        check_private_ancestors(real)
         _private(os.path.dirname(real), 'plugin directory', True)
         _private(real, 'plugin file', False)
         source = _read_validated_source(real)
