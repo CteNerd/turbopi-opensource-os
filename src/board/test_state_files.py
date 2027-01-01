@@ -214,7 +214,7 @@ class TestDaemonStateFiles(Base):
         link.symlink_to(l2_session.STATE_DIR)
         for path in (l2_session.STATE_DIR, str(link)):
             with patch.object(sys, 'argv', ['board', '--socket', self.sock, '--state-dir', path]), \
-                    patch.object(board_main, 'BoardServer') as server, patch.object(sys, 'stderr', io.StringIO()) as err, \
+                    patch.object(board_main, 'BoardServer', side_effect=AssertionError('started')) as server, patch.object(sys, 'stderr', io.StringIO()) as err, \
                     self.assertRaises(SystemExit):
                 board_main.main()
             server.assert_not_called()
