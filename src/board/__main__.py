@@ -14,7 +14,7 @@ from board import exclusivity
 from board.backend import BackendError
 from board.client import load_grant_key
 from board.core import BoardCore
-from board.l2_session import L2Session
+from board.l2_session import STATE_DIR, L2Session
 from board.server import BoardServer
 from config import validate
 
@@ -59,6 +59,8 @@ def main() -> None:
             parser.error('an L2 session needs both --l2 options and excludes every other policy option')
         run_l2(args)
         return
+    if os.path.realpath(args.state_dir) == os.path.realpath(STATE_DIR):
+        parser.error('a simulated daemon must not touch the L2 state directory')   # it would rewrite latch evidence
     key = load_grant_key(args.grant_key_file) if args.grant_key_file else None
     core = BoardCore(clock=time.monotonic, config=validate({"JARVIS_SIM_TELEMETRY_ONLY": "true"} if args.telemetry_only else {}), state_dir=args.state_dir, grant_key=key)
     allowed = {os.geteuid()}

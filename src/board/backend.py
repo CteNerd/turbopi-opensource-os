@@ -202,16 +202,27 @@ def _private(path: str, what: str, want_dir: bool) -> os.stat_result:
     return st
 
 
-def open_regular(path: str) -> int:
-    """Open a regular file for reading, without ever opening anything else. The entry is pinned first with ``O_PATH``, which
+def open_regular(path: str, flags: int = os.O_RDONLY) -> int:
+    """Open a regular file, for reading by default, without ever opening anything else. The entry is pinned first with ``O_PATH``, which
     runs no device or FIFO open; the type check and the content open then use that same object, whatever the path becomes."""
     pin = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         if not stat.S_ISREG(os.fstat(pin).st_mode):
             raise OSError('not a regular file')
-        return os.open('/proc/self/fd/%d' % pin, os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            return os.open('/proc/self/fd/%d' % pin, flags | os.O_CLOEXEC)
+        except FileNotFoundError:
+            raise OSError('cannot reopen the pinned file') from None      # it exists: callers must not read this as "absent"
     finally:
         os.close(pin)
+
+
+def create_or_open_regular(path: str, flags: int) -> int:
+    """Create the file exclusively (0600), or open the regular file that is already there. Never truncates."""
+    try:
+        return os.open(path, flags | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except FileExistsError:
+        return open_regular(path, flags)
 
 
 def _read_validated_source(real: str) -> bytes:
