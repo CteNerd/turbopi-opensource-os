@@ -86,11 +86,19 @@ def _trusted_verifier() -> str:
         raise _bad('the signature verifier is missing or not in a trusted location') from None
     if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
         raise _bad('the signature verifier is not trusted')
+    if not os.access(MINISIGN, os.X_OK):
+        raise _bad('the signature verifier is not executable')
     return MINISIGN
 
 
 def _read_small(path: str) -> bytes:
-    with open(path, 'rb') as fh:
+    """Regular files only, checked before opening: opening a device can act on it, and opening a FIFO can hang."""
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError('not a regular file')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as fh:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError('not a regular file')
         return fh.read(4097)
 
 
