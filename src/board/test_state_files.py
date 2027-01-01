@@ -4,7 +4,8 @@ import os
 import unittest
 from unittest.mock import patch
 
-from board import test_l2_recovery
+from board import core as board_core, l2_preflight, l2_session, test_l2_recovery
+from board.backend import BackendError
 from board.exclusivity import BoardBusy, ExclusivityError, InstanceLock
 from board.test_l2_session import Base
 from board.test_sim_board import make_core
@@ -120,6 +121,50 @@ class TestDaemonStateFiles(Base):
                         self.server(self.session(session_id='s-%d-%d' % (n, attempt))).boot()
                     self.device.last_close()
                     self.assertEqual(latch.read_text(), text)
+
+
+    def test_malformed_evidence_survives_a_failed_zero(self):
+        """The failed zero saves a fault of its own: that save must not replace a latch file nobody could read."""
+        latch = self.state / 'latched'
+        self.write_adapter('    def write_duty(self, duty):\n        raise OSError("link lost")\n')
+        for n, text in enumerate(('{"estop": tr', '[' * 200000)):
+            self.clear()
+            latch.write_text(text)
+            latch.chmod(0o600)
+            with self.assertRaises(Exception):
+                self.server(self.session(session_id='z-%d' % n)).boot()
+            self.device.last_close()
+            self.assertEqual(latch.read_text(), text)
+
+    def test_an_unexpected_read_error_also_keeps_the_evidence(self):
+        latch = self.state / 'latched'
+        latch.write_text('{"estop": true, "faults": []}')
+        latch.chmod(0o600)
+        core = self.server(self.session()).core
+        with patch.object(board_core, 'checked_latches', side_effect=MemoryError), self.assertRaises(MemoryError):
+            core._restore_latches()
+        core._persist()
+        self.assertEqual(latch.read_text(), '{"estop": true, "faults": []}')
+
+    def test_preflight_reports_a_deeply_nested_latch(self):
+        latch = self.state / 'latched'
+        latch.write_text('[' * 4000)
+        latch.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'malformed'):
+            l2_preflight.check_state(str(self.state))
+
+    def test_owner_key_opens_only_a_regular_file(self):
+        key = self.state / 'owner.pub'
+        for make in self.special_entries():
+            for when in KINDS:
+                with self.subTest(when=when):
+                    self.clear()
+                    key.write_text('key text')
+                    key.chmod(0o600)
+                    with self.watching(key, make, when) as (swaps, special):
+                        with self.assertRaises((OSError, BackendError)):       # a key replaced meanwhile is never trusted
+                            l2_session._read_owner_key(str(key), os.geteuid())
+                    self.assertEqual((swaps, special), ([1], []))
 
 
 if __name__ == '__main__':

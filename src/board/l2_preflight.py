@@ -54,7 +54,7 @@ def check_state(state_dir: str) -> str:
         latched = checked_latches(json.loads(l2_session._read_small(os.path.join(state_dir, 'latched')).decode('utf-8')))
     except FileNotFoundError:
         return 'private, nothing latched'
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, RecursionError):
         raise ValueError('the latch file is malformed (#165)') from None
     if latched['estop'] or latched['faults']:
         raise ValueError('an E-stop or fault is latched (#165)')

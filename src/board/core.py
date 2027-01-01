@@ -270,6 +270,7 @@ class BoardCore(ReferenceChecker):
             return
         try:
             with os.fdopen(open_regular(path), encoding='utf-8') as fh:
+                self._latch_unreadable = True                  # until it is fully read: whatever goes wrong, L2 never overwrites it
                 data = checked_latches(json.load(fh))
         except FileNotFoundError:
             return                                             # nothing was ever latched (a dangling symlink is not this case)
@@ -277,6 +278,7 @@ class BoardCore(ReferenceChecker):
             self._latch_unreadable = True
             self.faults['LATCH_STATE_INVALID'] = None          # fail closed on an unreadable or malformed file
             return
+        self._latch_unreadable = False
         self.estop = data['estop']
         for code in data['faults']:
             if code not in RECOMPUTED_FAULTS:
