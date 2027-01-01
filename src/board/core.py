@@ -108,6 +108,7 @@ class BoardCore(ReferenceChecker):
         self._persistence_failures = 0
         self._last_backend_sample_ms = None
         self._clock = clock if l2_session is None else l2_session.clock
+        self._latch_unreadable = False                         # the file itself, not a LATCH_STATE_INVALID restored from a good one
         super().__init__(boot_id or secrets.token_hex(16),
                          sid_source or iter(lambda: secrets.token_hex(16), None),
                          backend='vendor-private' if self.has_backend else 'sim',
@@ -266,6 +267,7 @@ class BoardCore(ReferenceChecker):
                     or not all(isinstance(c, str) and _FAULT_CODE.match(c) for c in faults)):
                 raise ValueError('latch structure')
         except (OSError, ValueError, KeyError, TypeError):
+            self._latch_unreadable = True
             self.faults['LATCH_STATE_INVALID'] = None          # fail closed on an unreadable or malformed file
             return
         self.estop = data['estop']
@@ -277,7 +279,7 @@ class BoardCore(ReferenceChecker):
         path = self._latch_path()
         if not path:
             return
-        if self._l2_session is not None and 'LATCH_STATE_INVALID' in self.faults:
+        if self._l2_session is not None and self._latch_unreadable:
             return                                             # keep the malformed evidence: it refuses every session as it is
         codes = sorted((set(self.faults) | set(self._battery_codes())) - set(RECOMPUTED_FAULTS))
         tmp = path + '.tmp'

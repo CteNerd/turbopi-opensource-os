@@ -202,6 +202,24 @@ class TestRecovery(Base):
             self._boot_refused()
         self.assertEqual(path.read_text(), '{"estop": tr')
 
+    def test_a_restored_invalid_latch_code_does_not_stop_later_saves(self):
+        self.latch(estop=False, faults=['LATCH_STATE_INVALID'], marker=False)  # well formed: an earlier daemon wrote it
+        core = self.server(self.session()).core
+        core._restore_latches()
+        core.estop = True
+        core._persist()
+        self.assertEqual(self.draft()['estop'], True)
+
+    def test_oversized_state_files_are_refused(self):
+        self.latch()
+        good = self.draft()
+        tmp = self.state / 'latched.tmp'
+        tmp.write_bytes(b'x' * 4097)
+        tmp.chmod(0o600)
+        self.assert_untouched('too large', good)
+        with self.assertRaisesRegex(l2_recovery.BackendError, 'too large'):
+            self.draft()
+
     def test_steps_are_durable_and_in_order(self):
         self.latch()
         (self.state / 'latched.tmp').touch(mode=0o600)
@@ -213,7 +231,7 @@ class TestRecovery(Base):
             return rename(src, dst)
         with patch.object(os, 'fsync', lambda fd: (log.append('sync'), fsync(fd))[1]), patch.object(os, 'rename', spy_rename):
             self.recover(doc)
-        self.assertEqual(log, ['sync', 'sync', 'latched', 'sync', 'latched.tmp', 'sync', 'l2-open', 'sync'])
+        self.assertEqual(log, ['sync', 'sync', 'sync', 'latched', 'sync', 'sync', 'latched.tmp', 'sync', 'sync', 'l2-open', 'sync'])
 
     def test_marker_alone_and_latch_alone(self):
         (self.state / 'l2-open').touch(mode=0o600)
@@ -244,7 +262,7 @@ class TestRecovery(Base):
                     break                                                      # every step of this kind has been failed once
                 left = set(self.names()) & {'latched', 'l2-open'}
                 with self.subTest(step=name, nth=nth):
-                    if name == 'rename' or nth < 4:
+                    if name == 'rename' or nth < 6:                            # 6: the marker's own rename already happened
                         self.assertIn('l2-open', left)
                         self.refused('confirmed zero|latched|restored', self._boot_refused)
                         self.assertNotEqual(self.names(), [])

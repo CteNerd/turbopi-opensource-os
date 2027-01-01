@@ -55,7 +55,10 @@ def _read_private(path: str) -> Optional[bytes]:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077 or st.st_nlink != 1:
             raise _bad('a state file is not a private regular file')
-        return fh.read(MAX_LATCH + 1)
+        raw = fh.read(MAX_LATCH + 1)
+    if len(raw) > MAX_LATCH:                                     # far beyond anything the daemon writes; never sign for a prefix
+        raise _bad('a state file is too large')
+    return raw
 
 
 def _decode(raw: bytes) -> Optional[Dict[str, Any]]:
@@ -143,7 +146,13 @@ def _archive(state_dir: str, name: str, digest: str) -> None:
     target = os.path.join(state_dir, 'l2-recovered-%s-%s' % (digest, name))
     if os.path.lexists(target):
         raise _bad('an archive of this recovery already exists')
-    os.rename(os.path.join(state_dir, name), target)
+    source = os.path.join(state_dir, name)
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)                                             # an interrupted save may never have reached the disk
+    finally:
+        os.close(fd)
+    os.rename(source, target)
     _sync_dir(state_dir)
 
 
