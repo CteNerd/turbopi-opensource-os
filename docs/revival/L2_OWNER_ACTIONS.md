@@ -25,12 +25,13 @@ An offline command, separate from any session, that retires a latched state afte
 | Rule | Detail |
 |---|---|
 | Distinct document | Type `jarvis-l2-recovery`, signed with the pinned owner key. A session document can never act as a recovery, or the reverse |
-| Names exactly what it retires | SHA-256 of the latch file (or "absent"), its E-stop flag and fault codes, and whether `l2-open` is present. Any difference refuses |
+| Names exactly what it retires | SHA-256 of the latch file (or "absent"), its E-stop flag and fault codes, any incompletely saved latch, and whether `l2-open` is present. Any difference refuses |
+| One incident only | Names the session history, so a spare or early signature cannot clear a later failure that looks the same |
 | Bound and single use | This kernel boot, an expiry, a record ID for the physical check and a reason. The use is recorded durably before anything changes |
 | Exclusive | Takes the same state lock as the daemon; refuses while one runs |
 | Touches no hardware | Opens no device, loads no adapter, starts no session, has no socket operation |
 | Keeps the evidence | The latch is archived, never deleted. `l2-open` is retired last, so an interrupted recovery still refuses the next session |
-| Malformed latch file | Refused. Needs its own decision |
+| Malformed latch file | Refused, and the L2 daemon never overwrites it. Needs its own decision; no procedure exists yet |
 | Afterwards | The next session still needs its own authorization and must confirm zero and a valid first sample itself |
 | P32 unchanged | No clear operation exists in telemetry-only mode |
 
