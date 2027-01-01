@@ -11,7 +11,7 @@
 | 3 | Provide the **SDK material** for the private adapter (section 4) | No | The adapter can be written and hashed |
 | 4 | **Battery triage** (E1.1a), switch OFF or pack disconnected; record go or no-go | L0 inspection | L2 entry |
 | 5 | Approve the **battery protection plan** and **session protocol** (section 5) after filling in the blanks | No | L2 entry |
-| 6 | Choose the **target**: clean DEV card (provisioning not built yet) or E1.5 containment on RECOVERY (on hold: P21, P24, P30) | Separate approval | L2 entry |
+| 6 | Choose the **target**: clean DEV card (minimum plan: `DEV_CARD_PROVISIONING_PLAN.md`, not approved or run) or E1.5 containment on RECOVERY (on hold: P21, P24, P30) | Separate approval | L2 entry |
 | 7 | Approve target preparation: `minisign`, owner public key, adapter, unit template, network isolation. Claude presents exact commands and rollback first | Separate approval | Preflight on the target |
 | 8 | Approve and attend **A5**, then separately **A6** | Powered, separate approvals | Cutoff and battery evidence |
 
