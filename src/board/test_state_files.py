@@ -1,11 +1,14 @@
 """#170: the daemon pins and checks its own state files before opening them. L1: temporary files and a pty stand-in."""
+import io
 import json
 import os
+import stat
+import sys
 import unittest
 from unittest.mock import patch
 
-from board import core as board_core, l2_preflight, l2_session, test_l2_recovery
-from board.backend import BackendError
+from board import __main__ as board_main, core as board_core, l2_preflight, l2_session, test_l2_recovery
+from board.backend import BackendError, create_or_open_regular
 from board.exclusivity import BoardBusy, ExclusivityError, InstanceLock
 from board.test_l2_session import Base
 from board.test_sim_board import make_core
@@ -165,6 +168,57 @@ class TestDaemonStateFiles(Base):
                         with self.assertRaises((OSError, BackendError)):       # a key replaced meanwhile is never trusted
                             l2_session._read_owner_key(str(key), os.geteuid())
                     self.assertEqual((swaps, special), ([1], []))
+
+
+    def test_a_file_that_cannot_be_reopened_is_not_an_absent_one(self):
+        latch = self.state / 'latched'
+        core = self.core()
+        latch.write_text('{"estop": true, "faults": ["A"]}')
+        core.faults, real = {}, os.open
+
+        def no_proc(name, *a, **kw):
+            if str(name).startswith('/proc/self/fd/'):
+                raise FileNotFoundError(2, 'no /proc')
+            return real(name, *a, **kw)
+        with patch.object(os, 'open', no_proc):
+            core._restore_latches()
+        self.assertEqual(list(core.faults), ['LATCH_STATE_INVALID'])
+
+    def test_path_replaced_right_after_the_type_check_opens_nothing_else(self):
+        path = self.state / 'x'
+        for make in self.special_entries():
+            self.clear()
+            path.write_text('original')
+            real_open, real_isreg, swapped = os.open, stat.S_ISREG, []
+
+            def swap(mode):
+                if not swapped:
+                    swapped.append(1)
+                    path.unlink()
+                    make(path)
+                return real_isreg(mode)
+            opened = []
+
+            def spy(name, flags, *a, **kw):
+                if swapped and str(name) == str(path):
+                    opened.append(flags)                                       # the path is never used again after the check
+                    raise OSError('opened the replacement')
+                return real_open(name, flags, *a, **kw)
+            with patch.object(stat, 'S_ISREG', swap), patch.object(os, 'open', spy):
+                with os.fdopen(create_or_open_regular(str(path), os.O_RDWR)) as fh:
+                    self.assertEqual(fh.read(), 'original')
+            self.assertEqual((swapped, opened), ([1], []))
+
+    def test_simulated_daemon_refuses_the_l2_state_directory(self):
+        link = self.root / 'alias'
+        link.symlink_to(l2_session.STATE_DIR)
+        for path in (l2_session.STATE_DIR, str(link)):
+            with patch.object(sys, 'argv', ['board', '--socket', self.sock, '--state-dir', path]), \
+                    patch.object(board_main, 'BoardServer') as server, patch.object(sys, 'stderr', io.StringIO()) as err, \
+                    self.assertRaises(SystemExit):
+                board_main.main()
+            server.assert_not_called()
+            self.assertIn('L2 state directory', err.getvalue())
 
 
 if __name__ == '__main__':

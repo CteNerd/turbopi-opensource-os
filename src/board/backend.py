@@ -209,7 +209,10 @@ def open_regular(path: str, flags: int = os.O_RDONLY) -> int:
     try:
         if not stat.S_ISREG(os.fstat(pin).st_mode):
             raise OSError('not a regular file')
-        return os.open('/proc/self/fd/%d' % pin, flags | os.O_CLOEXEC)
+        try:
+            return os.open('/proc/self/fd/%d' % pin, flags | os.O_CLOEXEC)
+        except FileNotFoundError:
+            raise OSError('cannot reopen the pinned file') from None      # it exists: callers must not read this as "absent"
     finally:
         os.close(pin)
 
