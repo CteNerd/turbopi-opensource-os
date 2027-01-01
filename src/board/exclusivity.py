@@ -158,7 +158,8 @@ def acquire_device(path: str, *, _test_double: bool = False) -> int:
     must never pass it. No physical device is claimed by any test.
     """
     try:
-        fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        # Non-blocking open: a serial line waiting for carrier must not hang startup. Blocking mode is restored on success.
+        fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         if exc.errno == errno.EBUSY:                       # an exclusive (TIOCEXCL) holder already has it
             raise DeviceBusy(f'{path} is held exclusively by another process') from None
@@ -191,6 +192,7 @@ def acquire_device(path: str, *, _test_double: bool = False) -> int:
                 excl = True                                # set by us, so only we may clear it on a later failure
             except OSError as exc:
                 raise ExclusivityError(f'TIOCEXCL failed: {exc}') from exc
+        os.set_blocking(fd, True)
         return fd
     except BaseException:
         if excl:

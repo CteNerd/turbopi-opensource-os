@@ -89,7 +89,7 @@ def _check_document(doc: Dict[str, Any]) -> None:
     for key, ceiling in (('io_deadline_ms', MAX_IO_DEADLINE_MS), ('init_deadline_ms', MAX_INIT_DEADLINE_MS)):
         if type(doc[key]) is not int or not 1 <= doc[key] <= ceiling:
             raise _bad('malformed ' + key)
-    if type(doc['expires_boottime_ms']) is not int:
+    if type(doc['expires_boottime_ms']) is not int or not 0 < doc['expires_boottime_ms'] < 1 << 53:
         raise _bad('malformed expires_boottime_ms')
     records = doc['entry_conditions']
     if not isinstance(records, dict) or set(records) != set(ENTRY_CONDITIONS):
@@ -169,6 +169,11 @@ class L2Session:
 
     def remaining_ms(self) -> int:
         return max(0, self.doc['expires_boottime_ms'] - boottime_ms())
+
+    def read_permitted(self) -> bool:
+        """A read may start only if its whole deadline fits before expiry. Cutting one short would kill the adapter, and with
+        it the confirmed zero that a normal end of session needs."""
+        return self.remaining_ms() >= self.doc['io_deadline_ms']
 
     def check_live(self) -> None:
         if kernel_boot_id() != self.doc['kernel_boot_id']:

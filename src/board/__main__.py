@@ -27,9 +27,11 @@ def run_l2(args) -> None:
         server.boot()
     except (BackendError, exclusivity.ExclusivityError, OSError, ValueError) as exc:
         raise SystemExit(f'jarvis-board refuses to start: {exc}')
-    while not done.wait(min(1.0, session.remaining_ms() / 1000.0)) and session.remaining_ms() > 0:
-        pass                                # the authorized time limit ends the session, attended or not
-    server.shutdown()
+    try:
+        while not done.wait(min(1000, session.remaining_ms()) / 1000.0) and session.remaining_ms() > 0:
+            pass                            # the authorized time limit ends the session, attended or not
+    finally:
+        server.shutdown()                   # zero and close whatever ended the wait
 
 
 def stop_event() -> threading.Event:
