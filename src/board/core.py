@@ -546,6 +546,8 @@ class BoardCore(ReferenceChecker):
                     self._record_backend_zero_failure()
                     raise
                 if self._l2_session is not None:
+                    if self.estop or self.faults:
+                        self._persist()                        # an earlier save may have failed: the marker outlives that
                     self._l2_session.mark_closed()
 
     def telemetry_event(self, now: int) -> Dict[str, Any]:

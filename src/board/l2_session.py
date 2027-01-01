@@ -252,7 +252,8 @@ class L2Session:
             raise BackendError('E_STATE: the device must be claimed before the adapter runs')
         self._record(OPEN_MARKER, 'the previous session did not end with a confirmed zero')
         return ProcessBackend(self.adapter_source, self._device_fd, io_deadline_ms=self.doc['io_deadline_ms'],
-                              init_deadline_ms=max(1, min(self.doc['init_deadline_ms'], self.remaining_ms())))
+                              init_deadline_ms=self.doc['init_deadline_ms'],
+                              expires_s=self.doc['expires_boottime_ms'] / 1000.0)
 
     def attestation(self) -> Dict[str, Any]:
         return {'kind': L2_ATTEST, 'session_id': self.doc['session_id'], 'authorization_sha256': self.digest,

@@ -409,6 +409,33 @@ class TestSessionLifecycle(Base):
         self.refused('confirmed zero', self.server(self.session(session_id='next')).boot)
         self.assertEqual(self.device.seen, seen)                               # refused before any adapter runs
 
+    def test_estop_that_could_not_be_saved_keeps_the_marker(self):
+        server = self.server(self.session())
+        server.boot()
+        c = SockClient(self.sock)
+        self.addCleanup(c.close)
+        c.send({'v': 1, 'seq': 1, 'op': 'hello', 'client': 'c', 'proto': [1], 'role': 'telemetry', 'attest': L2_ATTEST})
+        sid = c.recv()['result']['sid']
+        with patch.object(server.core, '_persist', side_effect=OSError):
+            c.send({'v': 1, 'sid': sid, 'seq': 2, 'op': 'estop', 'source': 'operator'})
+            self.assertEqual(c.recv()['error']['code'], 'E_FAULT')
+            with self.assertRaises(OSError):
+                server.shutdown()
+        self.assertEqual(self.device.seen[-2:], b'ZC')                         # zero and close were confirmed all the same
+        self.assertTrue((self.state / 'l2-open').exists())
+        self.assertFalse((self.state / 'latched').exists())
+        self.device.last_close()
+        self.refused('confirmed zero', self.server(self.session(session_id='next')).boot)
+
+    def test_estop_saved_late_at_shutdown_replaces_the_marker(self):
+        server = self.server(self.session())
+        server.boot()
+        with patch.object(server.core, '_persist', side_effect=OSError):
+            server.core._latch_estop('operator')
+        server.shutdown()
+        self.assertTrue(json.loads((self.state / 'latched').read_text())['estop'])
+        self.assertFalse((self.state / 'l2-open').exists())
+
     def test_confirmed_shutdown_clears_the_open_marker(self):
         server = self.server(self.session())
         server.boot()
@@ -630,6 +657,20 @@ class TestBoundedIo(Base):
         self.assertEqual(b._proc.wait(3), 0)
         time.sleep(0.05)
         self.assertEqual(self.device.seen, b'ZC')
+
+    def test_expiry_is_enforced_by_the_backend_itself(self):
+        fd = acquire_device(self.device.path)
+        self.addCleanup(os.close, fd)
+        b = ProcessBackend((ADAPTER % '').encode(), fd, io_deadline_ms=300, init_deadline_ms=5000, expires_s=process_backend._now() + 60)
+        self.assertEqual(b.read_battery_mv(), 7400)
+        real = process_backend._now
+        with patch.object(process_backend, '_now', lambda: real() + 59.8):     # suspended after the caller's own check
+            self.refused('authorization ends', b.read_battery_mv)
+            self.assertFalse(b.lost)
+            b.write_duty(ZERO)                                                 # zero and close are never cut off
+            b.close()
+        time.sleep(0.05)
+        self.assertEqual(self.device.seen, b'RZC')
 
     def test_suspend_counts_against_a_pending_deadline(self):
         real = process_backend._now
