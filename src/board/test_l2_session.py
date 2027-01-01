@@ -144,7 +144,8 @@ class Base(unittest.TestCase):
         return path
 
     def load(self, path, **kw):
-        kw = {'owner_key_path': str(self.pub), '_key_owner_uid': os.geteuid(), **kw}
+        kw = {'owner_key_path': str(self.pub), '_key_owner_uid': os.geteuid(),
+              '_pinned_state_dir': str(self.state), **kw}
         return L2Session.load(str(path), str(path) + '.minisig', str(self.adapter), str(self.state), **kw)
 
     def session(self, **over):
@@ -207,6 +208,11 @@ class TestAuthorization(Base):
         self.refused('symlinks', self.load, path, owner_key_path=str(self.root / 'link.pub'))
         with patch('security.release_verify.shutil.which', return_value=None):
             self.refused('not installed', self.load, path)
+
+    def test_state_directory_is_pinned(self):
+        self.refused('state directory', self.load, self.sign(self.document()), _pinned_state_dir=l2_session.STATE_DIR)
+        unit = Path(__file__).parents[2] / 'system' / 'board' / 'jarvis-board-l2.service.in'
+        self.assertIn('--state-dir ' + l2_session.STATE_DIR + ' ', unit.read_text())
 
     def test_changed_adapter_and_forged_session_are_refused(self):
         path = self.sign(self.document())
@@ -278,11 +284,16 @@ class TestSessionLifecycle(Base):
         reply = c.recv()
         self.assertEqual(check_schema(store(), schema_id('responses', response_schema_name('hello', True)), reply), [])
         sid = reply['result']['sid']
-        for n, op in enumerate(({'op': 'drive', 'arm_epoch': 0, 'vx': 0, 'vy': 0, 'wz': 0, 'lease_ms': 100, 'source': 'operator'},
-                                {'op': 'head', 'arm_epoch': 0, 'pan_deg': 0, 'tilt_deg': 0, 'duration_ms': 100},
+        zeros = self.device.seen.count(b'Z')
+        c.send({'v': 1, 'sid': sid, 'seq': 1, 'op': 'stop', 'arm_epoch': 1})   # P32: stop stays available and commands zero
+        self.assertTrue(c.recv()['ok'])
+        time.sleep(0.05)
+        self.assertGreater(self.device.seen.count(b'Z'), zeros)
+        for n, op in enumerate(({'op': 'drive', 'arm_epoch': 1, 'vx': 0, 'vy': 0, 'wz': 0, 'lease_ms': 100, 'source': 'operator'},
+                                {'op': 'head', 'arm_epoch': 1, 'pan_deg': 0, 'tilt_deg': 0, 'duration_ms': 100},
                                 {'op': 'set_mode', 'mode': 'BENCH'}, {'op': 'indicator', 'pattern': 'off'}), 2):
             c.send({'v': 1, 'sid': sid, 'seq': n, **op})
-            self.assertFalse(c.recv()['ok'], op)
+            self.assertEqual(c.recv()['error']['code'], 'E_SESSION', op)        # refused by policy, not by the schema
         c.send({'v': 1, 'sid': sid, 'seq': 9, 'op': 'estop', 'source': 'operator'})
         self.assertTrue(c.recv()['ok'])
         with self.assertRaisesRegex(l2_read.Abort, 'ESTOP'):
@@ -333,11 +344,64 @@ class TestSessionLifecycle(Base):
         with patch.object(l2_session, 'boottime_ms', return_value=1 << 60), self.assertRaisesRegex(l2_read.Abort, 'E_MODE'):
             list(l2_read.observe(self.sock, server.core.l2_startup.digest, count=1, period_s=0, max_age_ms=2000))
 
+    def test_expiry_during_initialization_is_bounded_by_the_session(self):
+        self.write_adapter('time.sleep(60)')
+        server = self.server(self.session(expires_boottime_ms=l2_session.boottime_ms() + 1000))
+        started = time.monotonic()
+        self.refused('deadline', server.boot)                                  # init deadline alone would allow 5 s
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertFalse(os.path.exists(self.sock))
+
+    def test_expiry_after_zero_or_first_read_never_exposes_a_socket(self):
+        real = l2_session.boottime_ms
+        for n, trigger in enumerate((b'Z', b'R')):
+            with self.subTest(trigger=trigger):
+                server = self.server(self.session(session_id='s%d' % n))
+                self.device.seen = b''
+
+                def clock(trigger=trigger):
+                    time.sleep(0.02)                                           # let the rig record what was just sent
+                    return 1 << 60 if trigger in self.device.seen else real()
+                with patch.object(l2_session, 'boottime_ms', side_effect=clock):
+                    self.refused('expired', server.boot)
+                time.sleep(0.05)
+                self.assertEqual(self.device.seen, b'ZZC' if trigger == b'Z' else b'ZRZC')
+                self.assertFalse(os.path.exists(self.sock))
+                self.device.last_close()
+
+    def test_failed_initialization_latches_unconfirmed_zero(self):
+        (self.state / 'latched').write_text('{"estop": true, "faults": ["LINK_LOST"]}')
+        self.write_adapter('raise OSError')
+        self.refused('initialization failed', self.server(self.session()).boot)
+        self.assertEqual(json.loads((self.state / 'latched').read_text()),
+                         {'estop': True, 'faults': ['BACKEND_ZERO_UNCONFIRMED', 'LINK_LOST']})
+        self.device.last_close()
+        (self.state / 'latched').write_text('{"estop": false, "faults": ["BACKEND_ZERO_UNCONFIRMED"]}')
+        self.write_adapter()
+        self.refused('prerequisites', self.server(self.session(session_id='next')).boot)
+
+    def test_age_includes_the_time_spent_in_a_blocking_read(self):
+        self.write_adapter('''
+    def read_battery_mv(self):
+        self.n = getattr(self, 'n', 0) + 1
+        if self.n > 1:
+            time.sleep(0.3)
+            return None
+        return 7400
+''')
+        session = self.session()
+        server = self.server(session, run_loop=False)
+        server.boot()
+        self.addCleanup(server.stop)
+        with self.assertRaisesRegex(l2_read.Abort, 'stale'):
+            list(l2_read.observe(self.sock, session.digest, count=1, period_s=0, max_age_ms=250))
+
     def test_daemon_entry_point_ends_at_the_time_limit_and_zeroes(self):
         from board import __main__ as entry
         path = self.sign(self.document(expires_boottime_ms=l2_session.boottime_ms() + 1500))
         real = L2Session.load
-        load = lambda *a: real(*a, owner_key_path=str(self.pub), _key_owner_uid=os.geteuid())     # noqa: E731
+        load = lambda *a: real(*a, owner_key_path=str(self.pub), _key_owner_uid=os.geteuid(),     # noqa: E731
+                                _pinned_state_dir=str(self.state))
         argv = ['board', '--socket', self.sock, '--state-dir', str(self.state), '--l2-authorization', str(path),
                 '--l2-adapter', str(self.adapter)]
         for extra in (['--telemetry-only'], ['--allow-user', 'root'], ['--socket-mode', '0660'], ['--grant-key-file', 'x']):

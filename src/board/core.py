@@ -112,6 +112,8 @@ class BoardCore(ReferenceChecker):
                          sid_source or iter(lambda: secrets.token_hex(16), None),
                          backend='vendor-private' if self.has_backend else 'sim',
                          mode='BENCH' if self.has_backend else 'SIM')
+        if l2_session is not None:
+            self.telemetry_ops += ('stop',)           # P32: stop stays available, and L2 has no control sessions
         self.lock = threading.RLock()
         #: Shared secret for arm-class grants. In the sim it is injected or random per process (never real).
         self.grant_key = grant_key if grant_key is not None else secrets.token_bytes(32)
@@ -182,7 +184,17 @@ class BoardCore(ReferenceChecker):
         """Called by the exclusive server after the socket, state and device claims succeed."""
         if self._l2_startup is None or self._backend is not None:
             raise RuntimeError('E_STATE: invalid L2 initialization')
-        backend = self._l2_startup.create_backend()
+        if self._l2_session is not None:
+            self._l2_session.check_live()                      # refused before the adapter runs: nothing to latch
+        try:
+            backend = self._l2_startup.create_backend()
+        except BaseException:
+            if self._l2_session is not None:
+                # Adapter code may have run and no zero was ever confirmed: keep that across the release of the claims.
+                self._restore_latches()
+                self.faults['BACKEND_ZERO_UNCONFIRMED'] = None
+                self._persist_safety_latch()
+            raise
         if type(backend) is not (FakeBackend if self._l2_session is None else ProcessBackend):
             raise BackendError('E_BACKEND: unexpected L2 backend type')
         self._backend = backend
@@ -225,6 +237,8 @@ class BoardCore(ReferenceChecker):
             self._state = 'BOOT'
             if self.estop_key_pressed:                         # key already held at boot: ESTOP before anything is accepted
                 self._latch_key_estop()
+            if self._l2_session is not None:
+                self._l2_session.check_live()                  # zero is always allowed; further I/O only while authorized
             self._housekeeping(now)                            # step 5: first telemetry
             if self._l2_startup is not None and (
                     problems or self.fault_codes() or self.estop
@@ -232,6 +246,8 @@ class BoardCore(ReferenceChecker):
                 # Do not expose a session when boot safety or the initial
                 # raw observation is unavailable. No physical thresholds.
                 raise BackendError('E_STATE: L2 boot prerequisites not confirmed')
+            if self._l2_session is not None:
+                self._l2_session.check_live()                  # never expose a socket for a session that expired meanwhile
             self._sync_state('boot_complete')
 
     def _latch_path(self) -> Optional[str]:
@@ -822,7 +838,8 @@ class BoardCore(ReferenceChecker):
 
     # ------------------------------------------------------------------ snapshot
     def snapshot(self, now: Optional[int] = None) -> Dict[str, Any]:
-        now = self.now_ms() if now is None else now
+        if now is None or self._l2_session is not None:       # L2 reads block: an earlier timestamp would understate the age
+            now = self.now_ms()
         b = self.battery.snapshot(now) if self.battery is not None else {
             'state': 'UNKNOWN', 'mv': None, 'age_ms': None, 'threshold_provenance': 'null'}
         left = 0
