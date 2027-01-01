@@ -6,6 +6,7 @@ uncalibrated: comparing them with the meter is the owner's step. Stopping the re
 """
 import argparse
 import json
+import math
 import socket
 import time
 from typing import Any, Dict, Iterator
@@ -85,7 +86,10 @@ def observe(path: str, authorization_sha256: str, *, count: int, period_s: float
         for n in range(count):
             if n:
                 time.sleep(period_s)
+            asked = time.monotonic()
             snap = link.request('get_state', sid=hello['sid'])['snapshot']
+            if type(snap['battery']['age_ms']) is int:         # the reply may have been delayed: count the whole round trip
+                snap['battery']['age_ms'] += math.ceil((time.monotonic() - asked) * 1000)
             boot_id = boot_id or snap['boot_id']
             check_snapshot(snap, boot_id, max_age_ms)
             yield {'n': n, 'session_id': hello['attestation']['session_id'], 'mv_raw': snap['battery']['mv'],

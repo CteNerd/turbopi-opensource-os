@@ -16,7 +16,7 @@ import time
 import tty
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import r21_guard
 from board import l2_read, l2_session, process_backend
@@ -174,6 +174,7 @@ class TestAuthorization(Base):
                  dict(good, device_path='relative'), dict(good, device_path='/dev/../x'), dict(good, session_id='a b'),
                  dict(good, io_deadline_ms=0), dict(good, io_deadline_ms=1001), dict(good, io_deadline_ms=True),
                  dict(good, io_deadline_ms=5.0), dict(good, init_deadline_ms=10001), dict(good, expires_boottime_ms='9'),
+                 dict(good, expires_boottime_ms=10 ** 400), dict(good, expires_boottime_ms=1 << 53),
                  dict(good, kernel_boot_id='0' * 8 + '-0000-0000-0000-' + '0' * 12), dict(good, adapter_sha256='0' * 64),
                  dict(good, expires_boottime_ms=l2_session.boottime_ms() - 1),
                  dict(good, entry_conditions={k: v for k, v in records.items() if k != 'battery_triage_go'}),
@@ -393,13 +394,81 @@ class TestSessionLifecycle(Base):
         server = self.server(session, run_loop=False)
         server.boot()
         self.addCleanup(server.stop)
-        # hello's read makes the sample about 400 ms old, get_state's read about 800. Ignoring the second would pass 600.
-        with self.assertRaisesRegex(l2_read.Abort, 'stale'):
-            list(l2_read.observe(self.sock, session.digest, count=1, period_s=0, max_age_ms=600))
+        c = SockClient(self.sock)
+        self.addCleanup(c.close)
+        c.send({'v': 1, 'seq': 1, 'op': 'hello', 'client': 'c', 'proto': [1], 'role': 'telemetry', 'attest': L2_ATTEST})
+        c.send({'v': 1, 'sid': c.recv()['result']['sid'], 'seq': 2, 'op': 'get_state'})
+        # hello's read makes the sample about 400 ms old, get_state's read about 800. Ignoring the second reports about 400.
+        self.assertGreater(c.recv()['result']['snapshot']['battery']['age_ms'], 600)
+
+    def test_recorder_counts_reply_delay_as_sample_age(self):
+        session = self.session()
+        server = self.server(session)
+        server.boot()
+        self.addCleanup(server.stop)
+        real = l2_read._Link.request
+
+        def delayed(link, op, **fields):
+            reply = real(link, op, **fields)
+            if op == 'get_state':
+                time.sleep(0.5)
+            return reply
+        with patch.object(l2_read._Link, 'request', delayed):
+            with self.assertRaisesRegex(l2_read.Abort, 'stale'):
+                list(l2_read.observe(self.sock, session.digest, count=1, period_s=0, max_age_ms=400))
+            row, = l2_read.observe(self.sock, session.digest, count=1, period_s=0, max_age_ms=3000)
+        self.assertGreaterEqual(row['age_ms'], 500)
+
+    def test_no_read_starts_unless_it_can_finish_before_expiry(self):
+        session = self.session()                                               # io deadline 500 ms
+        server = self.server(session, run_loop=False)
+        server.boot()
+        for remaining in (499, 1, 0):
+            reads = self.device.seen.count(b'R')
+            with patch.object(L2Session, 'remaining_ms', return_value=remaining):
+                time.sleep(0.01)
+                server.core.tick()
+            time.sleep(0.05)
+            self.assertEqual(self.device.seen.count(b'R'), reads, remaining)
+        with patch.object(L2Session, 'remaining_ms', return_value=500):
+            server.core.tick()
+        time.sleep(0.05)
+        self.assertEqual(self.device.seen.count(b'R'), reads + 1)
+        with patch.object(L2Session, 'remaining_ms', return_value=0):
+            server.shutdown()                                                  # zero and close stay available after expiry
+        time.sleep(0.05)
+        self.assertEqual(self.device.seen[-2:], b'ZC')
+        self.assertEqual(server.core.fault_codes(), [])
+
+    def test_daemon_zeroes_and_closes_even_if_its_wait_fails(self):
+        from board import __main__ as entry
+        args = Mock(l2_authorization='x', l2_adapter='y', state_dir=str(self.state), socket=self.sock)
+        session = self.session()
+        with patch.object(L2Session, 'load', return_value=session), patch.object(entry, 'stop_event') as stop:
+            stop.return_value.wait.side_effect = OverflowError
+            with self.assertRaises(OverflowError):
+                entry.run_l2(args)
+        time.sleep(0.05)
+        self.assertEqual(self.device.seen[-2:], b'ZC')
+        self.assertFalse(os.path.exists(self.sock))
+
+    def test_device_open_cannot_block_and_returns_a_blocking_descriptor(self):
+        flags = []
+        real = os.open
+
+        def spy(path, flag, *a, **kw):
+            if path == self.device.path:
+                flags.append(flag)
+            return real(path, flag, *a, **kw)
+        with patch.object(os, 'open', spy):
+            fd = acquire_device(self.device.path)
+        self.addCleanup(os.close, fd)
+        self.assertTrue(flags and all(f & os.O_NONBLOCK for f in flags))
+        self.assertTrue(os.get_blocking(fd))
 
     def test_daemon_entry_point_ends_at_the_time_limit_and_zeroes(self):
         from board import __main__ as entry
-        path = self.sign(self.document(expires_boottime_ms=l2_session.boottime_ms() + 1500))
+        path = self.sign(self.document(expires_boottime_ms=l2_session.boottime_ms() + 2500))
         real = L2Session.load
         load = lambda *a: real(*a, owner_key_path=str(self.pub), _key_owner_uid=os.geteuid(),     # noqa: E731
                                 _pinned_state_dir=str(self.state))

@@ -436,7 +436,8 @@ class BoardCore(ReferenceChecker):
     def _poll_battery(self, now: int) -> None:
         if self.battery is None:
             return
-        if self._backend is not None and (self._last_backend_sample_ms is None or now > self._last_backend_sample_ms):
+        if (self._backend is not None and (self._last_backend_sample_ms is None or now > self._last_backend_sample_ms)
+                and (self._l2_session is None or self._l2_session.read_permitted())):
             self._last_backend_sample_ms = now
             try:
                 mv = self._backend.read_battery_mv()
