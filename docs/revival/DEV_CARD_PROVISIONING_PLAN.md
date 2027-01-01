@@ -28,7 +28,7 @@ Image: `2027-01-01-raspios-bookworm-arm64-lite.img.xz`, from the official `raspi
 
 ```sh
 shasum -a 256 2027-01-01-raspios-bookworm-arm64-lite.img.xz      # must equal the value above
-git archive --format=tar --prefix=src-tree/ -o jarvis.tar COMMIT  # in a clean clone
+git -c core.autocrlf=false archive --format=tar --prefix=src-tree/ -o jarvis.tar COMMIT  # in a clean clone
 shasum -a 256 jarvis.tar                                          # write this down; copy jarvis.tar to the USB stick
 diskutil list external physical                                   # before inserting the DEV card
 diskutil list external physical                                   # after: exactly one new disk, of the expected size
