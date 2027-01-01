@@ -1,4 +1,5 @@
 """Offline L2 fault recovery (#165 option B). L1: temporary directories and a pty stand-in; no hardware."""
+import contextlib
 import hashlib
 import json
 import os
@@ -26,6 +27,10 @@ class TestRecovery(Base):
     def recover(self, doc, sec=None, **kw):
         kw = {'owner_key_path': str(self.pub), '_key_owner_uid': os.geteuid(), '_pinned_state_dir': str(self.state), **kw}
         return l2_recovery.recover(str(self.sign(doc, sec)), str(self.state), **kw)
+
+    def apply(self, path):
+        return l2_recovery.recover(str(path), str(self.state), owner_key_path=str(self.pub), _key_owner_uid=os.geteuid(),
+                                   _pinned_state_dir=str(self.state))
 
     def names(self):
         return sorted(n for n in os.listdir(self.state) if n != '.jarvis-board.lock')
@@ -235,7 +240,7 @@ class TestRecovery(Base):
                     os.path.basename(p)), unlink(p, **k))[1]):
             self.recover(doc)
         self.assertEqual(log, ['sync'] * 5 + ['sync', 'latched', 'sync', 'sync', 'latched.tmp', 'sync', 'sync', 'l2-open', 'sync',
-                                            'l2-recovery-pending', 'sync'])
+                                            'sync', 'l2-recovery-pending', 'sync'])
 
     def test_marker_alone_and_latch_alone(self):
         (self.state / 'l2-open').touch(mode=0o600)
@@ -276,14 +281,16 @@ class TestRecovery(Base):
                     path, failed = self.sign(self.draft()), False
                     with patch.object(os, name, failing):
                         try:
-                            l2_recovery.recover(str(path), str(self.state), owner_key_path=str(self.pub),
-                                                _key_owner_uid=os.geteuid(), _pinned_state_dir=str(self.state))
+                            self.apply(path)
                         except OSError:
                             failed = True
                     if len(calls) < nth:
                         break                                                  # every step of this kind has been failed once
                     with self.subTest(kind=kind, step=name, nth=nth):
-                        self.assertTrue(failed)
+                        if not failed:                                         # only the sync after the last act is allowed to fail
+                            self.assertEqual((name, len(calls)), ('fsync', nth))
+                            self.assertFalse({'latched', 'latched.tmp', 'l2-open', 'l2-recovery-pending'} & set(self.names()))
+                            continue
                         self.refused('confirmed zero|completely saved|confirmed complete|prerequisites not confirmed', self._boot_refused)
                         self.recover(self.draft(recovery_id='retry'))
                         self.assertFalse({'latched', 'latched.tmp', 'l2-open', 'l2-recovery-pending'} & set(self.names()))
@@ -335,8 +342,8 @@ class TestRecovery(Base):
         self.latch()
         real = l2_recovery._mark_pending
 
-        def then_change(state_dir):
-            real(state_dir)
+        def then_change(*a):
+            real(*a)
             (self.state / 'latched').write_text('{"estop": true, "faults": ["NEW"]}')
         with patch.object(l2_recovery, '_mark_pending', then_change), \
                 self.assertRaisesRegex(l2_recovery.BackendError, 'changed during recovery'):
@@ -344,13 +351,45 @@ class TestRecovery(Base):
         self.assertIn('NEW', (self.state / 'latched').read_text())
         self.refused('confirmed zero', self._boot_refused)
 
+    @contextlib.contextmanager
+    def watching(self, path=None, make=None, when=None):
+        """Yields (swaps, special): every attempt to open something that is neither a file nor a directory, even one that raises.
+        With ``path``, that entry is replaced just before or just after its first open."""
+        real, swaps, special = os.open, [], []
+
+        def swap():
+            swaps.append(1)
+            path.unlink()
+            make(path)
+
+        def spy(name, flags, *a, **kw):
+            hit = path is not None and str(name) == str(path) and not swaps
+            if hit and when == 'before':
+                swap()
+            creates = flags & os.O_CREAT and flags & os.O_EXCL                 # never opens an entry that exists
+            if not flags & os.O_PATH and not creates and name != os.devnull:
+                try:
+                    mode = os.stat(name).st_mode
+                except FileNotFoundError:
+                    mode = stat.S_IFREG
+                if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                    special.append(str(name))
+            fd = real(name, flags, *a, **kw)
+            if hit and when == 'after':
+                swap()
+            return fd
+        with patch.object(os, 'open', spy):
+            yield swaps, special
+
+    def special_entries(self):
+        return (lambda p: os.mkfifo(p, 0o600)), (lambda p: os.symlink(self.device.path, p))
+
     def test_a_path_that_changes_during_validation_opens_nothing_else(self):
         """Draft and apply: swap each input for a FIFO or a link to the device just before and just after its first open."""
         state = [self.state / n for n in ('latched', 'latched.tmp', 'l2-open', 'l2-recovery-pending')]
         signed = [self.root / 'session.json', self.root / 'session.json.minisig']
-        kw = {'owner_key_path': str(self.pub), '_key_owner_uid': os.geteuid(), '_pinned_state_dir': str(self.state)}
         for path in state + signed:
-            for make in (lambda p: os.mkfifo(p, 0o600), lambda p: os.symlink(self.device.path, p)):
+            for make in self.special_entries():
                 for when in ('before', 'after'):
                     for command in ('draft', 'apply'):
                         if command == 'draft' and path in signed:
@@ -358,40 +397,96 @@ class TestRecovery(Base):
                         self.reset('latch tmp marker pending')
                         for p in signed:
                             p.unlink(missing_ok=True)
-                        doc = self.sign(self.draft())
-                        real, swapped, special = os.open, [], []
-
-                        def swap():
-                            swapped.append(1)
-                            path.unlink()
-                            make(path)
-
-                        def spy(name, flags, *a, **k):
-                            hit = str(name) == str(path) and not swapped
-                            if hit and when == 'before':
-                                swap()
-                            fd = real(name, flags, *a, **k)
-                            if hit and when == 'after':
-                                swap()
-                            mode = os.fstat(fd).st_mode
-                            if not flags & os.O_PATH and name != os.devnull and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                                special.append(str(name))
-                            return fd
-                        refused = False
-                        with patch.object(os, 'open', spy):
+                        doc, refused = self.sign(self.draft()), False
+                        with self.watching(path, make, when) as (swaps, special):
                             try:
-                                if command == 'draft':
-                                    self.draft()
-                                else:
-                                    l2_recovery.recover(str(doc), str(self.state), **kw)
+                                self.draft() if command == 'draft' else self.apply(doc)
                             except (l2_recovery.BackendError, OSError):
                                 refused = True
                         with self.subTest(path=path.name, when=when, command=command):
-                            self.assertEqual((swapped, special), ([1], []))    # nothing but regular files was ever opened
+                            self.assertEqual((swaps, special), ([1], []))
                             if when == 'before':
                                 self.assertTrue(refused)
                             elif path in signed:
                                 self.assertFalse(refused)                      # the pinned originals were read and verified
+
+    def test_pending_mark_is_created_exclusively_or_validated_before_reuse(self):
+        mark, real = self.state / 'l2-recovery-pending', l2_recovery._record_use
+        for make in self.special_entries() + (lambda p: p.write_text('x'),):
+            for kind in ('latch marker', 'latch marker pending'):              # appears, or is replaced, after the comparison
+                self.reset(kind)
+                doc = self.sign(self.draft())
+
+                def then_swap(*a):
+                    real(*a)
+                    mark.unlink(missing_ok=True)
+                    make(mark)
+                with self.subTest(kind=kind), patch.object(l2_recovery, '_record_use', then_swap), \
+                        self.watching() as (_swaps, special):
+                    with self.assertRaises(l2_recovery.BackendError):
+                        self.apply(doc)
+                    self.assertEqual(special, [])
+                    self.assertTrue({'latched', 'l2-open'} <= set(self.names()))    # nothing was retired
+            if 'x' not in (mark.read_text() if mark.is_file() else ''):
+                self.reset('latch marker')                                     # an unsafe entry that was there all along
+                doc = self.sign(self.draft())
+                make(mark)
+                with self.watching() as (_swaps, special):
+                    for attempt in (self.draft, lambda: self.apply(doc), self._boot_refused):
+                        with self.assertRaises(l2_recovery.BackendError):
+                            attempt()
+                self.assertEqual(special, [])
+        for kind in ('latch marker', 'latch marker pending'):                  # normal creation, and reuse on a retry
+            self.reset(kind)
+            self.apply(self.sign(self.draft()))
+            self.assertFalse({'latched', 'l2-open', mark.name} & set(self.names()))
+
+    def test_failure_that_persists_through_finalization_still_refuses(self):
+        """From the nth sync on, every sync fails and the pending mark cannot be created again."""
+        raised = []
+        for nth in range(1, 30):
+            self.reset()
+            path, calls, sync, opener = self.sign(self.draft()), [], os.fsync, os.open
+
+            def failing_sync(fd):
+                calls.append(1)
+                if len(calls) >= nth:
+                    raise OSError('disk gone')
+                return sync(fd)
+
+            def failing_open(name, flags, *a, **kw):
+                if len(calls) >= nth and flags & os.O_CREAT:
+                    raise OSError('disk gone')
+                return opener(name, flags, *a, **kw)
+            with patch.object(os, 'fsync', failing_sync), patch.object(os, 'open', failing_open):
+                try:
+                    digest = self.apply(path)
+                except OSError:
+                    digest = None
+            if len(calls) < nth:
+                break
+            raised.append(digest is None)
+            if digest is None:
+                left = self.names()
+                with self.subTest(nth=nth):
+                    self.refused('confirmed zero|completely saved|confirmed complete', self._boot_refused)
+        self.assertEqual(raised, [True] * (len(raised) - 1) + [False])         # only the sync after the last act may be lost
+        for part in ('-latched', '-latched.tmp', '-l2-open'):                  # ``left``: the failure at the final confirmation
+            self.assertEqual(sum(n.startswith('l2-recovered-') and n.endswith(part) for n in left), 1, left)
+        self.assertEqual(sum(n.startswith('l2-recovery-used-') for n in left), 2)
+
+        self.reset()
+        doc, calls = self.sign(self.draft()), []
+        with patch.object(l2_recovery, '_finish', side_effect=OSError('disk gone')), self.assertRaises(OSError):
+            self.apply(doc)
+        self.assertEqual({'l2-recovery-pending'}, {'latched', 'latched.tmp', 'l2-open', 'l2-recovery-pending'} & set(self.names()))
+        self.recover(self.draft(recovery_id='retry'))
+        session = self.session(session_id='after-recovery')
+        server = self.server(session)
+        server.boot()
+        server.shutdown()
+        self.device.last_close()
+        self.refused('already used', self.server(session).boot)                # every session needs its own authorization
 
     def _boot_refused(self):
         try:

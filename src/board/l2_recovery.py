@@ -44,17 +44,27 @@ def _latch_bytes(estop: bool, faults: List[str]) -> bytes:
     return json.dumps({'estop': estop, 'faults': faults}).encode()
 
 
-def _read_private(path: str) -> Optional[bytes]:
+def _open_private(path: str) -> int:
+    """Pinned and type-checked before its content is opened, then checked to be ours alone."""
     try:
         fd = open_regular(path)
     except FileNotFoundError:
-        return None
+        raise
     except OSError:
         raise _bad('a state file is unreadable') from None
+    st = os.fstat(fd)
+    if st.st_uid != os.geteuid() or st.st_mode & 0o077 or st.st_nlink != 1:
+        os.close(fd)
+        raise _bad('a state file is not a private regular file')
+    return fd
+
+
+def _read_private(path: str) -> Optional[bytes]:
+    try:
+        fd = _open_private(path)
+    except FileNotFoundError:
+        return None
     with os.fdopen(fd, 'rb') as fh:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077 or st.st_nlink != 1:
-            raise _bad('a state file is not a private regular file')
         raw = fh.read(MAX_LATCH + 1)
     if len(raw) > MAX_LATCH:                                     # far beyond anything the daemon writes; never sign for a prefix
         raise _bad('a state file is too large')
@@ -151,25 +161,32 @@ def _record_use(path: str, raw: bytes, sig: bytes) -> None:
     _sync_dir(os.path.dirname(path))
 
 
-def _mark_pending(state_dir: str) -> None:
-    """Durably present, whether or not an interrupted recovery left it behind."""
-    fd = os.open(os.path.join(state_dir, l2_session.RECOVERY_PENDING),
-                 os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+def _mark_pending(state_dir: str, exists: bool) -> None:
+    """Durably present before anything is retired. A mark left by an interrupted recovery is reused, never opened for writing."""
+    path = os.path.join(state_dir, l2_session.RECOVERY_PENDING)
     try:
+        fd = _open_private(path) if exists else os.open(
+            path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except (FileExistsError, FileNotFoundError):
+        raise _bad('the pending mark changed during recovery') from None
+    try:
+        if os.fstat(fd).st_size:
+            raise _bad('the pending mark changed during recovery')
         os.fsync(fd)
     finally:
         os.close(fd)
     _sync_dir(state_dir)
 
 
-def _clear_pending(state_dir: str) -> None:
-    """Everything retired is on disk by now. If even this removal cannot be confirmed, the mark goes back and sessions stay refused."""
+def _finish(state_dir: str) -> None:
+    """Confirm everything on disk while the mark still refuses sessions, then remove the mark as the very last act. So a reported
+    failure always leaves the mark in place, and nothing ever has to be put back."""
+    _sync_dir(state_dir)
     os.unlink(os.path.join(state_dir, l2_session.RECOVERY_PENDING))
     try:
         _sync_dir(state_dir)
-    except BaseException:
-        _mark_pending(state_dir)
-        raise
+    except OSError:
+        pass                                                     # a power loss may bring the mark back: refusing again is safe
 
 
 def _archive(state_dir: str, name: str, digest: str, sha256: str) -> None:
@@ -177,7 +194,7 @@ def _archive(state_dir: str, name: str, digest: str, sha256: str) -> None:
     if os.path.lexists(target):
         raise _bad('an archive of this recovery already exists')
     source = os.path.join(state_dir, name)
-    with os.fdopen(open_regular(source), 'rb') as fh:
+    with os.fdopen(_open_private(source), 'rb') as fh:
         if hashlib.sha256(fh.read(MAX_LATCH + 1)).hexdigest() != sha256:
             raise _bad('a state file changed during recovery')
         os.fsync(fh.fileno())                                    # an interrupted save may never have reached the disk
@@ -206,14 +223,14 @@ def recover(doc_path: str, state_dir: str = l2_session.STATE_DIR, *, owner_key_p
             raise _bad('the latched state is not the one the owner signed for')
         _check_live(doc)                                         # again: reading the state can take time, and this is the first write
         _record_use(used, raw, sig)
-        _mark_pending(state_dir)                                 # from here to the end this alone refuses the next session
+        _mark_pending(state_dir, now['recovery_pending'])                                 # from here to the end this alone refuses the next session
         if now['latch_sha256'] is not None:
             _archive(state_dir, LATCH, digest, now['latch_sha256'])
         if now['unsaved_latch'] is not None:
             _archive(state_dir, l2_session.UNSAVED_LATCH, digest, now['unsaved_latch']['sha256'])
         if now['open_marker']:
             _archive(state_dir, l2_session.OPEN_MARKER, digest, hashlib.sha256(b'').hexdigest())
-        _clear_pending(state_dir)
+        _finish(state_dir)
     finally:
         lock.release()
     return digest
