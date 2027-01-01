@@ -14,7 +14,7 @@
 | Daemon integration (#163) | Merged at main c167bc3; combined CI 1,259 passed, 1 skipped. Fake BENCH wire restricted to the raw fixture; normal client/HAL cannot consume synthetic hardware-shaped samples. |
 | Explicit L2 startup rehearsal | L1 candidate: immutable BENCH/telemetry-only/synthetic-only contract; owner-only socket/state; shared synthetic device claim precedes the fake adapter factory; zero and valid raw sample required before exposure. Tests exercise the existing loader with a private synthetic plugin. Candidate CI and independent review pending. **Not a real startup selector.** |
 | Physical L2 startup: signed session, bounded adapter process, HELLO attestation, recorder, unit template | Merged (#166); main CI on b7bbd24: 1,309 passed, 1 skipped. L1 evidence only |
-| Private adapter | **Not written.** Needs the owner's private SDK material; requirements in section 1a, provenance record in `L2_OWNER_ACTIONS.md` section 4. Read-only check: `board/l2_preflight.py` |
+| Private adapter | **Not written.** Needs the owner's private SDK material; requirements in section 1a; required SDK material and provenance record in `L2_OWNER_ACTIONS.md` section 4. Read-only check: `board/l2_preflight.py` |
 | E4.4 OS-level exclusivity checks on the target; E4.9 physical E-stop key mapping *plan* (mapping itself is a hardware-evidence item) | Not started; after daemon integration |
 | E6.1 L2 protocol draft (stand, cutoff procedure, recording method, abort criteria, session time limit) | Drafted in `L2_OWNER_ACTIONS.md` section 5; awaiting owner input and approval |
 
@@ -45,7 +45,7 @@ The L2 mode is BENCH with an immutable telemetry-only policy, not a SIM policy p
 
 **Not established by this software:** that the signed entry records are true, that output is physically zero, that the deadlines suit the real link, or that merely opening the real device node has no side effect (some serial boards react to control lines). The last one must be settled in the device-exclusivity record before the first session.
 
-**Open owner decision, latch recovery (#165):** an E-stop, an unconfirmed zero, a failed adapter start, or a daemon crash or power loss during a session (the `l2-open` marker) persists in the state directory, and P32 forbids clearing latches in telemetry-only mode, so every later L2 session is refused. If operating the cutoff also drops the board link, A5 itself will cause this; the owner has said to treat that as an abort until an approved protocol says otherwise. A reviewed recovery step is needed before A5 (specified in `L2_OWNER_ACTIONS.md` section 2, not implemented); do not delete the latch file or marker by hand.
+**Latch recovery (#165, option B approved 2027-01-01 for L1 implementation only):** an E-stop, an unconfirmed zero, a failed adapter start, or a daemon crash or power loss during a session (the `l2-open` marker) persists in the state directory, and P32 forbids clearing latches in telemetry-only mode, so every later L2 session is refused. If operating the cutoff also drops the board link, A5 itself will cause this; the owner has said to treat that as an abort until an approved protocol says otherwise. A reviewed recovery step is needed before A5 (specified in `L2_OWNER_ACTIONS.md` section 2, not implemented); do not delete the latch file or marker by hand.
 
 ## 2. Owner actions, in order
 | # | Action | Who | Needed for | Evidence / output |
