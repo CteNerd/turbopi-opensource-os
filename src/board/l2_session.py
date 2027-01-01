@@ -16,7 +16,7 @@ import re
 import stat
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from board.backend import BackendError, check_private_ancestors, read_private_plugin
 from board.contract import L2_ATTEST, ProtocolError, decode_frame
@@ -62,7 +62,7 @@ def kernel_boot_id() -> str:
 
 
 def _bad(what: str) -> BackendError:
-    return BackendError('E_AUTH: L2 session refused: ' + what)
+    return BackendError('E_AUTH: L2 authorization refused: ' + what)
 
 
 def _read_owner_key(path: str, owner_uid: int) -> str:
@@ -92,6 +92,21 @@ def _trusted_verifier() -> str:
 def _read_small(path: str) -> bytes:
     with open(path, 'rb') as fh:
         return fh.read(4097)
+
+
+def read_signed_document(doc_path: str, sig_path: str, owner_key_path: str, key_owner_uid: int) -> Tuple[bytes, Dict[str, Any]]:
+    """The exact bytes and the decoded document, only if the pinned owner key signed them. Its meaning is the caller's to check."""
+    try:
+        kid, pub = parse_public_key(_read_owner_key(owner_key_path, key_owner_uid))
+        raw = _read_small(doc_path)
+        verify_minisign(raw, _read_small(sig_path).decode('utf-8'), {kid: pub}, verifier=_trusted_verifier())
+        return raw, decode_frame(raw)
+    except VerifyError as exc:
+        raise _bad(str(exc)) from None
+    except ProtocolError as exc:
+        raise _bad('document: ' + exc.message) from None
+    except (OSError, UnicodeDecodeError):
+        raise _bad('owner key, document or signature is unreadable') from None
 
 
 def _check_document(doc: Dict[str, Any]) -> None:
@@ -164,17 +179,7 @@ class L2Session:
         """Signature first, then the document, then the adapter bytes. Opens no device and runs no adapter code."""
         if state_dir != _pinned_state_dir:
             raise _bad('the state directory must be ' + _pinned_state_dir)
-        try:
-            kid, pub = parse_public_key(_read_owner_key(owner_key_path, _key_owner_uid))
-            raw = _read_small(doc_path)
-            verify_minisign(raw, _read_small(sig_path).decode('utf-8'), {kid: pub}, verifier=_trusted_verifier())
-            doc = decode_frame(raw)
-        except VerifyError as exc:
-            raise _bad(str(exc)) from None
-        except ProtocolError as exc:
-            raise _bad('document: ' + exc.message) from None
-        except (OSError, UnicodeDecodeError):
-            raise _bad('owner key, document or signature is unreadable') from None
+        raw, doc = read_signed_document(doc_path, sig_path, owner_key_path, _key_owner_uid)
         _check_document(doc)
         source = read_private_plugin(adapter_path)
         if hashlib.sha256(source).hexdigest() != doc['adapter_sha256']:
