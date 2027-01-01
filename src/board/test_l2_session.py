@@ -622,6 +622,35 @@ class TestBoundedIo(Base):
         stuck._sock.close()
         self.assertEqual(stuck._proc.wait(3), 4)                               # stuck orphan: released anyway
 
+    def test_daemon_death_during_a_read_still_zeroes_and_closes(self):
+        b = self.backend('    def read_battery_mv(self):\n        time.sleep(0.15)\n        return 7400\n')
+        b._sock.send(json.dumps({'id': 1, 'op': 'read'}).encode())
+        time.sleep(0.05)
+        b._sock.close()                                                        # the reply now has nowhere to go
+        self.assertEqual(b._proc.wait(3), 0)
+        time.sleep(0.05)
+        self.assertEqual(self.device.seen, b'ZC')
+
+    def test_suspend_counts_against_a_pending_deadline(self):
+        real = process_backend._now
+        for delay in (0.4, 0.0):                                               # still pending at resume; reply already waiting
+            with self.subTest(delay=delay):
+                fd = acquire_device(self.device.path)
+                b = ProcessBackend((ADAPTER % ('    def read_battery_mv(self):\n        time.sleep(%s)\n        return 7400\n' % delay)).encode(),
+                                   fd, io_deadline_ms=900, init_deadline_ms=5000)
+                calls = []
+
+                def resumed():
+                    calls.append(1)
+                    return real() + (30 if len(calls) > 2 else 0)              # the machine sleeps 30 s during the first wait
+                started = time.monotonic()
+                with patch.object(process_backend, '_now', resumed):
+                    self.refused('deadline', b.read_battery_mv)
+                self.assertLess(time.monotonic() - started, 0.35)              # killed at once, not after the remaining 900 ms
+                self.assertTrue(b.lost)
+                os.close(fd)
+                self.assert_released()
+
     def _dup(self):
         fd = os.open(os.devnull, os.O_RDWR)
         self.addCleanup(os.close, fd)

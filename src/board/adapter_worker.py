@@ -25,7 +25,10 @@ MAX_MESSAGE = 512
 
 
 def _reply(sock, ident, **fields) -> None:
-    sock.send(json.dumps({'id': ident, **fields}).encode())
+    try:
+        sock.send(json.dumps({'id': ident, **fields}).encode())
+    except OSError:
+        pass                                                    # daemon gone: the reader queues that, and _serve then zeroes and closes
 
 
 def _load(source: bytes, device_fd: int) -> BoardBackend:
