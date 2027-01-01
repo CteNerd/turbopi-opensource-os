@@ -27,7 +27,15 @@ class BackendError(Exception):
 
 
 class BoardBackend(ABC):
-    """What a private adapter must implement. The host decides policy; the adapter only moves values."""
+    """What a private adapter must implement. The host decides policy; the adapter only moves values.
+
+    Future real adapters must acquire the reviewed exclusive device resource before I/O;
+    construction must not actuate, and partial construction must release every resource.
+    Reads must complete within a separately reviewed finite transport deadline, return a
+    fresh integer millivolt observation (or None/error), and never return cached data as
+    fresh. Close must release the resource even on failure. These are obligations of the
+    trusted private adapter, not guarantees established by the in-process fake.
+    """
 
     @abstractmethod
     def write_duty(self, duty: Tuple[float, float, float, float]) -> None: ...
