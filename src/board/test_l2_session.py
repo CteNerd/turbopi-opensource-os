@@ -672,6 +672,41 @@ class TestBoundedIo(Base):
         time.sleep(0.05)
         self.assertEqual(self.device.seen, b'RZC')
 
+    def test_orphan_cleanup_gives_each_operation_its_own_deadline(self):
+        b = self.backend('''
+    def read_battery_mv(self):
+        time.sleep(0.25)
+        return 7400
+    def write_duty(self, duty):
+        time.sleep(0.2)
+        os.write(self.fd, b'Z')
+    def close(self):
+        time.sleep(0.2)
+        os.write(self.fd, b'C')
+''')                                                                    # every operation is within the 300 ms deadline
+        b._sock.send(json.dumps({'id': 1, 'op': 'read'}).encode())
+        b._sock.close()
+        self.assertEqual(b._proc.wait(3), 0)
+        time.sleep(0.05)
+        self.assertEqual(self.device.seen, b'ZC')
+
+    def test_no_adapter_code_runs_after_expiry(self):
+        fd = acquire_device(self.device.path)
+        self.addCleanup(os.close, fd)
+        source = b'import os, sys\nos.write(int(sys.argv[2]), b"X")\n' + (ADAPTER % '').encode()
+        kw = {'io_deadline_ms': 300, 'init_deadline_ms': 5000}
+        real = process_backend._now
+        with patch.object(process_backend.subprocess, 'Popen') as popen:       # expired during the disk work before launch
+            self.refused('ended before', ProcessBackend, source, fd, expires_s=real() - 1, **kw)
+        popen.assert_not_called()
+        with patch.object(process_backend, '_now', lambda: real() - 10):       # launched in time, scheduled too late
+            self.refused('Expired', ProcessBackend, source, fd, expires_s=real() - 1, **kw)
+        time.sleep(0.05)
+        self.assertEqual(self.device.seen, b'')
+        ProcessBackend(source, fd, expires_s=real() + 60, **kw).close()        # the probe itself works
+        time.sleep(0.05)
+        self.assertEqual(self.device.seen, b'XC')
+
     def test_suspend_counts_against_a_pending_deadline(self):
         real = process_backend._now
         for delay in (0.4, 0.0):                                               # still pending at resume; reply already waiting

@@ -52,10 +52,16 @@ class ProcessBackend(BoardBackend):
             with tempfile.TemporaryFile() as src:              # a file, not a pipe: a stuck child can never block this write
                 src.write(source)
                 src.seek(0)
+                if _now() >= expires_s:                        # the disk work before this point may have been slow
+                    raise BackendError('E_BACKEND: the authorization ended before the adapter could start')
                 self._proc = subprocess.Popen(
-                    [sys.executable, '-P', '-s', '-B', WORKER, str(child.fileno()), str(device_fd), str(io_deadline_ms)],
+                    [sys.executable, '-P', '-s', '-B', WORKER, str(child.fileno()), str(device_fd), str(io_deadline_ms),
+                     repr(float(expires_s))],
                     stdin=src, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd='/', env=dict(CHILD_ENV),
                     pass_fds=(child.fileno(), device_fd), start_new_session=True)
+        except BackendError:
+            self._sock.close()
+            raise
         except OSError as exc:
             self._sock.close()
             raise BackendError('E_BACKEND: adapter process could not start') from exc

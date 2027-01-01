@@ -72,7 +72,8 @@ def _serve(sock, backend, requests) -> None:
 
 def main() -> None:
     sock = socket.socket(fileno=int(sys.argv[1]))
-    device_fd, grace_s = int(sys.argv[2]), int(sys.argv[3]) / 1000.0
+    device_fd, expires_s = int(sys.argv[2]), float(sys.argv[4])
+    grace_s = 3 * int(sys.argv[3]) / 1000.0                     # one full deadline each: the pending operation, zero, close
     # The daemon owns shutdown order (zero, then close). A group-wide signal must not kill the adapter first.
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -90,6 +91,9 @@ def main() -> None:
                 os._exit(4)
 
     threading.Thread(target=reader, daemon=True).start()
+    if time.clock_gettime(time.CLOCK_BOOTTIME) >= expires_s:    # scheduled too late: no adapter code after the authorization
+        _reply(sock, 0, ok=False, err='Expired')
+        os._exit(3)
     try:
         backend = _load(sys.stdin.buffer.read(), device_fd)
     except BaseException as exc:
