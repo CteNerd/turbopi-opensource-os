@@ -1,6 +1,7 @@
 """Offline L2 fault recovery (#165 option B). L1: temporary directories and a pty stand-in; no hardware."""
 import json
 import os
+import stat
 import sys
 import time
 from unittest.mock import patch
@@ -179,6 +180,19 @@ class TestRecovery(Base):
             self.assert_untouched('not a private', good)
             (self.root / 'second-link').unlink()
         self.recover(good)
+
+    def test_saving_a_latch_syncs_the_directory_after_the_rename(self):
+        core, log = self.server(self.session()).core, []
+        core.estop = True
+        fsync, replace = os.fsync, os.replace
+
+        def spy_sync(fd):
+            log.append('dir' if stat.S_ISDIR(os.fstat(fd).st_mode) else 'file')
+            return fsync(fd)
+        with patch.object(os, 'fsync', spy_sync), \
+                patch.object(os, 'replace', lambda a, b: (log.append('replace'), replace(a, b))[1]):
+            core._persist()
+        self.assertEqual(log, ['file', 'replace', 'dir'])
 
     def test_daemon_keeps_a_malformed_latch_file(self):
         path = self.state / 'latched'
