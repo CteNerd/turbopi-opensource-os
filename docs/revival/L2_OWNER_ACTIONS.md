@@ -8,7 +8,7 @@
 |---|---|---|---|
 | 1 | ~~Decide #165 option B~~ **Approved 2027-01-01, L1 implementation and simulation only** (section 2) | No | Claude implements recovery at L1 |
 | 2 | Decide **#108 option B** and commit the wording yourself (section 3) | No | Any powered session becomes possible |
-| 3 | Provide the **SDK material** for the private adapter (section 4) | No | The adapter can be written and hashed |
+| 3 | ~~Provide the **SDK material** for the private adapter~~ **Done 2027-01-01** (owner approved the interim private scope; adapter written, reviewed and hashed privately; section 4) | No | Adapter exists; installing it is a separate approval |
 | 4 | **Battery triage** (E1.1a), switch OFF or pack disconnected; record go or no-go | L0 inspection | L2 entry |
 | 5 | Approve the **battery protection plan** and **session protocol** (section 5) after filling in the blanks | No | L2 entry |
 | 6 | Choose the **target**: clean DEV card (minimum plan: `DEV_CARD_PROVISIONING_PLAN.md`, not approved or run) or E1.5 containment on RECOVERY (on hold: P21, P24, P30) | Separate approval | L2 entry |
@@ -47,7 +47,19 @@ Only the owner edits guardrails. In `CLAUDE.md`, replace the "physical battery s
 This makes a session possible; it does not approve one.
 
 ## 4. Private adapter: readiness and provenance
-**State: not written.** P11 (D-A) allows an interim private adapter for BENCH only. It needs the vendor SDK, which stays in private storage. Neither ever enters this repository, its issues or CI.
+**State (2027-01-01): written and reviewed privately at L1; not installed; never run on a serial port.** P11 (D-A) allows an interim private adapter for BENCH only. The vendor SDK and the adapter stay in private storage and never enter this repository, its issues or CI. Provenance: `PROVENANCE.md` (interim entry); private record ID `ADAPTER-REC-20270101-A`.
+
+| Item | Outcome |
+|---|---|
+| M1 to M4, M6 | Provided and recorded privately. No serial package is needed: the adapter supplies a stand-in for the serial module, so M4 reduces to Python 3.11 |
+| M5, M7 | Not available; the protocol facts came from reading the SDK |
+| Blocking question 1 (already-open descriptor) | **Yes, through the stand-in.** The vendor module is loaded unmodified after a SHA-256 check |
+| Blocking question 2 (does open or construction actuate) | **The software sends nothing at import or construction** (read in full; tested). **Unknown on hardware:** whether the kernel's open or the line setup moves the control lines or resets the board. Settle it in the device-exclusivity record before the first session |
+| Zero acknowledgement | None exists. "Confirmed" means the bytes were written and drained from the kernel queue, never that output is zero |
+| Deadlines | The signed session must use `io_deadline_ms` >= 500 and `init_deadline_ms` >= 6000 |
+| Read budget | Each read waits up to 0.3 s for a fresh frame. If the board reports more slowly, reads return `None`. Measure the cadence at A6, then adjust the budget (which changes the adapter hash) |
+| After a failed zero | The adapter latches and refuses everything; a truncated frame may be on the wire. Recovery is the owner's cutoff and a new session |
+| Physical gates | Control-line levels across open and line setup on the real UART; real cadence and staleness after a flush; zero-length reads on the real UART; the meter and cutoff evidence (A5); telemetry against the meter (A6); real start-up time |
 
 **Material needed from the owner.** Copy it from the existing private archive of the reference card, not from the robot:
 | # | Item | Why | Needed? |
