@@ -56,9 +56,9 @@ Image: `2027-01-01-raspios-bookworm-arm64-lite.img.xz` (Raspberry Pi OS Lite, Bo
 `ecabbd78ef1b490e2541b0142abe631f6bd336c4793d4c0a486ceec22cc199ca`
 Checked on 2027-01-01 against both the `.sha256` file and the image's `.os.json` in that folder. Both come from the same site, so they catch a corrupt or partial download but not a compromised mirror. The folder also holds a `.sig` signature; verifying it is optional and needs the publisher's key from an independent source, which this plan does not supply.
 
-**A1. Download into a new empty folder** (network on the Mac only; nothing else):
+**A1. Download into a new empty folder** (network on the Mac only; nothing else). `mkdir` without `-p` refuses a folder that already exists, and the `&&` chain stops if either `mkdir` or `cd` fails. **Stop** in that case: choose another name and never reuse a folder that holds anything else.
 ```sh
-mkdir -p ~/jarvis-dev-card && cd ~/jarvis-dev-card
+mkdir ~/jarvis-dev-card && cd ~/jarvis-dev-card && pwd      # must print the new folder
 B=https://downloads.raspberrypi.com/raspios_oldstable_lite_arm64/images/raspios_oldstable_lite_arm64-2027-01-01
 curl -fLO "$B/2027-01-01-raspios-bookworm-arm64-lite.img.xz"
 curl -fLO "$B/2027-01-01-raspios-bookworm-arm64-lite.img.xz.sha256"
@@ -75,10 +75,11 @@ echo "ecabbd78ef1b490e2541b0142abe631f6bd336c4793d4c0a486ceec22cc199ca  2027-01-
 git -c core.autocrlf=false archive --format=tar --prefix=src-tree/ -o jarvis.tar COMMIT  # COMMIT = full main commit ID, #170 included
 shasum -a 256 jarvis.tar                          # write this down; copy jarvis.tar to the USB stick
 ```
-**A4. Re-identify the card** (Gate G3 approved; REF and RECOVERY out of the room). Insert it, and if macOS offers to initialise it, choose **Ignore**:
+**A4. Re-identify the card** (Gate G3 approved; REF and RECOVERY out of the room). **Take the baseline listing with the DEV card NOT inserted**, then insert it. If macOS offers to initialise it, choose **Ignore**:
 ```sh
-diskutil list external physical                   # before inserting the DEV card
-diskutil list external physical                   # after: exactly one new disk, 61.8 GB, ExFAT, macOS metadata only
+diskutil list external physical                   # 1. baseline: the DEV card is not inserted yet
+                                                  # 2. now insert the DEV card
+diskutil list external physical                   # 3. exactly one new disk versus the baseline: 61.8 GB, ExFAT, macOS metadata only
 diskutil info /dev/diskN                          # N from the listing, read it again now; do not reuse an old number
 ```
 **Stop** if more than one disk is new, the size differs, or the card holds any partition or file you do not recognise.
@@ -91,7 +92,7 @@ diskutil info /dev/diskN                          # N from the listing, read it 
 
 Check the result with `cat /Volumes/bootfs/cmdline.txt` (one line; the serial console entry gone; the mask present). Eject with `diskutil eject /dev/diskN` (N read again), label the card DEV, and stop. **Booting it is Stage B and needs separate approval.**
 
-**Rollback:** reflash or discard the card. Nothing else has changed. The Mac's download folder can simply be deleted.
+**Rollback:** reflash or discard the card. Nothing else has changed. The download folder is the one A1 created and nothing else; check `pwd` and `ls` show only the files from A1 before deleting it.
 
 ### Stage B: first boot, offline (console)
 No Ethernet. Boot and create the local user when asked.
@@ -176,7 +177,7 @@ Each needs its own approval, exact commands and rollback, after the item it wait
 | Later step | Waits for |
 |---|---|
 | Enable the board's serial port, set the device rule and install the L2 unit | Stages A to E passed; device values from the private record. **Enabling the port changes the signal lines to the motor board**, so it is not a harmless setting |
-| Private adapter and the vendor module it wraps (no serial library) | Written privately and reviewed at L1. Install is a separate approval with commands and rollback: private directory, file modes, owner and hash checks. Needs the physical gates in `L2_OWNER_ACTIONS.md` §4 |
+| Private adapter and the vendor module it wraps (no serial library) | Written privately and reviewed at L1. **Installing the files** is its own approval (commands and rollback: private directory, modes, owner, hash checks; no device is opened) and waits only for Stages A to E. It is not held back by the physical gates in `L2_OWNER_ACTIONS.md` §4: the pre-session hardware checks (device-exclusivity record, line behaviour) are entry conditions for a *session* and are settled through preflight, and the A5/A6 evidence is produced *by* sessions that need the adapter installed first |
 | Owner public key at `/etc/jarvis/l2-owner.pub` | The owner creates the key pair. The private key never touches the card |
 | Preflight, then any session | All of the above, #108, battery triage, protection plan and protocol |
 
