@@ -25,7 +25,7 @@ None of these authorizes formatting, installation, robot access or battery activ
 ### 2a. Compatibility checks (before Gate G3)
 | Check | How | Who | Result |
 |---|---|---|---|
-| The image supports this Pi model | The image's published package list includes the Raspberry Pi 5 kernel. Confirm the model printed on the board | Owner | Image side confirmed; board model open |
+| The image supports this Pi model | The image's published package list includes the Raspberry Pi 5 kernel. Confirm the model printed on the board | Owner | **Image side confirmed** (kernel 6.12.x, Raspberry Pi 5 support). **Board model:** every earlier record (discovery and the recovery verification, read-only at L0) gives Raspberry Pi 5 Model B Rev 1.0, 8 GB, the model the reference card booted. Remaining before Gate G3: the owner reads the model printed on the board, with everything unpowered, and records it privately. A different model returns D2 to the owner |
 | The SDK runs on the image's Python (3.11.2, from the same list) | Read the SDK files and their imports; nothing is executed on the robot | Claude | **Done (by reading and in the isolated Python 3.11 container):** the one SDK module needs only the standard library and a serial module; the private adapter and its pseudo-terminal tests run on Python 3.11. Not yet run on the image itself |
 | The serial library version matches | `python3-serial` is not in the image | Claude | **Closed, no longer needed:** the private adapter supplies its own stand-in for the serial module on the daemon's descriptor, so no serial package is installed and no version comparison remains |
 | The SDK works on a descriptor that is already open, and its construction commands nothing | Read it, then test against a pseudo-terminal in the isolated container | Claude | **Done at L1:** works through the stand-in; construction and import send nothing (pseudo-terminal tests, independent review). **Not established:** the real port's control-line behaviour and the board's reaction at open; those stay L2 items (`L2_OWNER_ACTIONS.md` §4) |
@@ -83,13 +83,13 @@ diskutil info /dev/diskN                          # N from the listing, read it 
 ```
 **Stop** if more than one disk is new, the size differs, or the card holds any partition or file you do not recognise.
 
-**A5. Flash with Raspberry Pi Imager:** *Use custom* image (the file from A1), the DEV card only, **no OS customisation**, let it verify. Eject when it finishes.
+**A5. Flash with Raspberry Pi Imager:** *Use custom* image (the file from A1), the DEV card only, **no OS customisation**, let it verify. Imager ejects the card when it finishes. **Reinsert it now** (remove it and insert it again, or unplug and replug the reader): `cmdline.txt` sits on the small boot partition, which macOS mounts only on insertion. If macOS says the disk is not readable (it cannot read the Linux root partition), choose **Ignore**, never Initialize.
 
-**A6. Edit `cmdline.txt` on the boot partition** before the first boot, keeping it on one line:
+**A6. Edit `cmdline.txt` on the boot partition** (the volume that appeared after the reinsertion in A5, normally named `bootfs`) before the first boot. Use a plain-text editor such as `nano` in Terminal, never TextEdit's rich text. Keep it on one line:
 - remove `console=serial0,115200`, so no login prompt is ever sent to a serial port;
 - add `systemd.mask=rpi-eeprom-update.service`, so first boot cannot update the Pi's bootloader. That update is stored on the Pi, and reflashing the card would not undo it.
 
-Eject, label the card DEV, and stop. **Booting it is Stage B and needs separate approval.**
+Check the result with `cat /Volumes/bootfs/cmdline.txt` (one line; the serial console entry gone; the mask present). Eject with `diskutil eject /dev/diskN` (N read again), label the card DEV, and stop. **Booting it is Stage B and needs separate approval.**
 
 **Rollback:** reflash or discard the card. Nothing else has changed. The Mac's download folder can simply be deleted.
 
