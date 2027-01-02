@@ -26,7 +26,7 @@ When approval is needed, stop and present the exact commands, their targets and 
 
 ## Never
 - Modify the archived reference SD card or the verified recovery card.
-- Ask for, or assume, the physical battery switch being ON. It stays OFF until hardware triage (E1.1) and the motion-safety requirements (E6 failsafe gate) are satisfied. No battery activation or charging.
+- Ask for, or assume, the physical battery switch being ON. It is OFF at L0/L1. It may be ON only during an owner-approved, owner-attended ADR-0012 **L2 or L3 bench session** (wheels lifted) whose entry conditions are met and whose physical battery-protection plan (R18) is in place. Each session needs its own approval. L3F, L4 and L5 remain prohibited until their separate evidence exists and the owner makes an explicit guardrail decision for each. No battery charging. Simulation never satisfies battery protection.
 - Remove or weaken existing battery protection without verified physical protection (P24). Simulation never satisfies this.
 - Put private evidence, extracted configuration or calibration in this repository.
 - Publish credentials, private network details (IPs, SSIDs, MACs, listener ports), filesystem IDs, calibration backups, serial numbers or unremediated security findings.
