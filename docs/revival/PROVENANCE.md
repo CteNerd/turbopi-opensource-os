@@ -21,7 +21,7 @@ Everyone who has read the vendor SDK or vendor application source is listed here
 |---|---|---|
 | Project owner | Throughout | SDK and vendor applications |
 | Claude Code (automated assistant) sessions acting for the owner | December 2026 (discovery) and 2027-01-01 | The vendor SDK source and related vendor application code, read from the owner's private archive |
-| Independent Claude review session for the private adapter | When it runs | The private adapter and the vendor SDK it wraps. Recorded here when the review is done |
+| Independent Claude review session for the private adapter (separate from the author) | 2027-01-01 | The private adapter and the vendor SDK it wraps, read from the owner's private storage |
 
 Every reviewer or author added later is appended with the same three fields.
 
