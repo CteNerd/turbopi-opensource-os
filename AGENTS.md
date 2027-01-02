@@ -20,6 +20,11 @@ Bounded review policy (all PRs; see CLAUDE.md, "Review policy"):
 - If a blocker cannot be fixed within the approved scope, stop that PR and report it.
 - Make targeted changes only: run targeted tests plus one full suite run per affected branch.
 - Leave approvals, thread resolution and merges to the maintainer. Never alter rulesets or bypass approval requirements.
+## Hardware and battery guardrails
+
+- All agents must follow the owner-approved hardware and battery restrictions in CLAUDE.md, including the #108 battery-switch rule and separate L2/L3 session approvals.
+- If instructions conflict, follow the more restrictive rule until the owner resolves the conflict.
+- Only the owner may modify these guardrails.
 
 Control/WebSocket safety checklist (manual control work):
 - Enforce same-host UI origin policy for control HTTP endpoints and websocket handshake.
