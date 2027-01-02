@@ -1,6 +1,6 @@
 # Minimum clean DEV card: provisioning plan
 
-- Prepared 2027-01-01. **Plan only. Nothing here has been run, and nothing here is authorized.** Hardware stays L0, software L1.
+- Prepared 2027-01-01; §2a/§2b and Stage A updated the same day after the private adapter was completed (L1, pty-tested only). **Plan only. Nothing here has been run, and nothing here is authorized.** Hardware stays L0, software L1.
 - Purpose: the smallest clean target for the first L2 telemetry-only session (`L2_OWNER_ACTIONS.md` action 6). It is **not** E3: no Ansible, services, UI, network setup or updater, and it meets none of the E3 acceptance criteria.
 - The owner runs every command. Stages are approved separately, and each stops on the first unexpected result.
 
@@ -25,12 +25,12 @@ None of these authorizes formatting, installation, robot access or battery activ
 ### 2a. Compatibility checks (before Gate G3)
 | Check | How | Who | Result |
 |---|---|---|---|
-| The image supports this Pi model | The image's published package list includes the Raspberry Pi 5 kernel. Confirm the model printed on the board | Owner | Image side confirmed; board model open |
-| The SDK runs on the image's Python (3.11.2, from the same list) | Read the SDK files and their imports; nothing is executed on the robot | Claude | Open: waits for the SDK |
-| The serial library version matches | `python3-serial` is not in the image and would be a later, separately approved package. Compare Bookworm's version with the one in the private package baseline | Claude | Open: waits for the baseline |
-| The SDK works on a descriptor that is already open, and its construction commands nothing | Read it, then test against a pseudo-terminal in the isolated container | Claude | Open: waits for the SDK |
+| The image supports this Pi model | The image's published package list includes the Raspberry Pi 5 kernel. Confirm the model printed on the board | Owner | **Image side confirmed** (kernel 6.12.x, Raspberry Pi 5 support). **Board model:** every earlier record (discovery and the recovery verification, read-only at L0) gives Raspberry Pi 5 Model B Rev 1.0, 8 GB, the model the reference card booted. Remaining before Gate G3: the owner reads the model printed on the board, with everything unpowered, and records it privately. A different model returns D2 to the owner |
+| The SDK runs on the image's Python (3.11.2, from the same list) | Read the SDK files and their imports; nothing is executed on the robot | Claude | **Done (by reading and in the isolated Python 3.11 container):** the one SDK module needs only the standard library and a serial module; the private adapter and its pseudo-terminal tests run on Python 3.11. Not yet run on the image itself |
+| The serial library version matches | `python3-serial` is not in the image | Claude | **Closed, no longer needed:** the private adapter supplies its own stand-in for the serial module on the daemon's descriptor, so no serial package is installed and no version comparison remains |
+| The SDK works on a descriptor that is already open, and its construction commands nothing | Read it, then test against a pseudo-terminal in the isolated container | Claude | **Done at L1:** works through the stand-in; construction and import send nothing (pseudo-terminal tests, independent review). **Not established:** the real port's control-line behaviour and the board's reaction at open; those stay L2 items (`L2_OWNER_ACTIONS.md` §4) |
 
-Any failed check returns D2 to the owner. Behaviour on the real board stays unknown until a separately approved L2 step.
+No check failed, so D2 stands. Behaviour on the real board stays unknown until a separately approved L2 step.
 
 ### 2b. Identifying the DEV card (read-only, before Gate G3)
 1. REF and RECOVERY stay in their labelled storage, out of the room.
@@ -38,6 +38,8 @@ Any failed check returns D2 to the owner. Behaviour on the real board stays unkn
 3. Insert it in the Mac. If macOS offers to initialise it, choose **Ignore**. Then run `diskutil list external physical` and `diskutil info /dev/diskN`.
 4. Record the size and partitions. **Stop** if it holds a Linux partition or any data you do not recognise.
 5. Eject it, and label it DEV only once all of this agrees.
+
+**Result (owner, 2027-01-01):** the spare card was identified by removal and reinsertion: 61.8 GB (well over the 16 GB minimum), ExFAT, macOS metadata only, no Linux partition. Device node and card markings are in the owner's private record. That completes §2b. Gate G3 remains **deferred**: it needs this plan merged and the owner's explicit approval, and the node must be re-checked (it can change) immediately before Stage A.
 
 ### 2c. Using the JARVIS Pi
 - Shut down normally and remove USB-C power before changing cards. Return the card that was fitted to its labelled storage.
@@ -48,23 +50,49 @@ Any failed check returns D2 to the owner. Behaviour on the real board stays unkn
 ## 3. Stages
 
 ### Stage A: prepare and flash (Mac)
-Image: `2027-01-01-raspios-bookworm-arm64-lite.img.xz`, from the official `raspios_oldstable_lite_arm64` download folder. Published SHA-256:
+**Not approved.** Steps A1 to A3 only download and verify files. Steps A4 onward overwrite the card and need Gate G3 and approval to install Raspberry Pi Imager. Stop at the first unexpected result.
+
+Image: `2027-01-01-raspios-bookworm-arm64-lite.img.xz` (Raspberry Pi OS Lite, Bookworm, ARM64; kernel 6.12.x, Debian 12), from the official `raspios_oldstable_lite_arm64` download folder. Published download size 438255116 bytes. Published SHA-256:
 `ecabbd78ef1b490e2541b0142abe631f6bd336c4793d4c0a486ceec22cc199ca`
+Checked on 2027-01-01 against both the `.sha256` file and the image's `.os.json` in that folder. Both come from the same site, so they catch a corrupt or partial download but not a compromised mirror. The folder also holds a `.sig` signature; verifying it is optional and needs the publisher's key from an independent source, which this plan does not supply.
 
+**A1. Download into a new empty folder** (network on the Mac only; nothing else). `mkdir` without `-p` refuses a folder that already exists, and the `&&` chain stops if either `mkdir` or `cd` fails. **Stop** in that case: choose another name and never reuse a folder that holds anything else.
 ```sh
-shasum -a 256 2027-01-01-raspios-bookworm-arm64-lite.img.xz      # must equal the value above
-git -c core.autocrlf=false archive --format=tar --prefix=src-tree/ -o jarvis.tar COMMIT  # in a clean clone
-shasum -a 256 jarvis.tar                                          # write this down; copy jarvis.tar to the USB stick
-diskutil list external physical                                   # before inserting the DEV card
-diskutil list external physical                                   # after: exactly one new disk, of the expected size
+mkdir ~/jarvis-dev-card && cd ~/jarvis-dev-card && pwd      # must print the new folder
+B=https://downloads.raspberrypi.com/raspios_oldstable_lite_arm64/images/raspios_oldstable_lite_arm64-2027-01-01
+curl -fLO "$B/2027-01-01-raspios-bookworm-arm64-lite.img.xz"
+curl -fLO "$B/2027-01-01-raspios-bookworm-arm64-lite.img.xz.sha256"
+ls -l 2027-01-01-raspios-bookworm-arm64-lite.img.xz      # 438255116 bytes
 ```
-**Stop** if more than one disk is new, the size is wrong, or the card holds any partition you do not recognise.
+**A2. Verify the checksum** (both must match; a mismatch means delete the file and stop):
+```sh
+shasum -a 256 2027-01-01-raspios-bookworm-arm64-lite.img.xz
+cat 2027-01-01-raspios-bookworm-arm64-lite.img.xz.sha256
+echo "ecabbd78ef1b490e2541b0142abe631f6bd336c4793d4c0a486ceec22cc199ca  2027-01-01-raspios-bookworm-arm64-lite.img.xz" | shasum -a 256 -c -
+```
+**A3. Build the software archive** from a clean clone, so the card gets exactly what was reviewed:
+```sh
+git -c core.autocrlf=false archive --format=tar --prefix=src-tree/ -o jarvis.tar COMMIT  # COMMIT = full main commit ID, #170 included
+shasum -a 256 jarvis.tar                          # write this down; copy jarvis.tar to the USB stick
+```
+**A4. Re-identify the card** (Gate G3 approved; REF and RECOVERY out of the room). **Take the baseline listing with the DEV card NOT inserted**, then insert it. If macOS offers to initialise it, choose **Ignore**:
+```sh
+diskutil list external physical                   # 1. baseline: the DEV card is not inserted yet
+                                                  # 2. now insert the DEV card
+diskutil list external physical                   # 3. exactly one new disk versus the baseline: 61.8 GB, ExFAT, macOS metadata only
+diskutil info /dev/diskN                          # N from the listing, read it again now; do not reuse an old number
+```
+**Stop** if more than one disk is new, the size differs, or the card holds any partition or file you do not recognise.
 
-Flash with Imager: *Use custom* image, the DEV card, **no OS customisation**. Let it verify. Then, before the first boot, edit `cmdline.txt` on the boot partition. Keep it on one line:
+**A5. Flash with Raspberry Pi Imager:** *Use custom* image (the file from A1), the DEV card only, **no OS customisation**, let it verify. Imager ejects the card when it finishes. **Reinsert it now** (remove it and insert it again, or unplug and replug the reader): `cmdline.txt` sits on the small boot partition, which macOS mounts only on insertion. If macOS says the disk is not readable (it cannot read the Linux root partition), choose **Ignore**, never Initialize.
+
+**A6. Edit `cmdline.txt` on the boot partition** (the volume that appeared after the reinsertion in A5, normally named `bootfs`) before the first boot. Use a plain-text editor such as `nano` in Terminal, never TextEdit's rich text. Keep it on one line:
 - remove `console=serial0,115200`, so no login prompt is ever sent to a serial port;
 - add `systemd.mask=rpi-eeprom-update.service`, so first boot cannot update the Pi's bootloader. That update is stored on the Pi, and reflashing the card would not undo it.
 
-**Rollback:** reflash or discard the card. Nothing else has changed.
+Check the result with `cat /Volumes/bootfs/cmdline.txt` (one line; the serial console entry gone; the mask present). Eject with `diskutil eject /dev/diskN` (N read again), label the card DEV, and stop. **Booting it is Stage B and needs separate approval.**
+
+**Rollback:** reflash or discard the card. Nothing else has changed. The download folder is the one A1 created and nothing else; check `pwd` and `ls` show only the files from A1 before deleting it.
 
 ### Stage B: first boot, offline (console)
 No Ethernet. Boot and create the local user when asked.
@@ -149,11 +177,12 @@ Each needs its own approval, exact commands and rollback, after the item it wait
 | Later step | Waits for |
 |---|---|
 | Enable the board's serial port, set the device rule and install the L2 unit | Stages A to E passed; device values from the private record. **Enabling the port changes the signal lines to the motor board**, so it is not a harmless setting |
-| Serial library and private adapter | Vendor SDK material, adapter review and hashes |
+| Private adapter and the vendor module it wraps (no serial library) | Written privately and reviewed at L1. **Installing the files** is its own approval (commands and rollback: private directory, modes, owner, hash checks; no device is opened) and waits only for Stages A to E. It is not held back by the physical gates in `L2_OWNER_ACTIONS.md` §4: the pre-session hardware checks (device-exclusivity record, line behaviour) are entry conditions for a *session* and are settled through preflight, and the A5/A6 evidence is produced *by* sessions that need the adapter installed first |
 | Owner public key at `/etc/jarvis/l2-owner.pub` | The owner creates the key pair. The private key never touches the card |
 | Preflight, then any session | All of the above, #108, battery triage, protection plan and protocol |
 
 ## 5. Not yet verified
+- The private adapter has run only against pseudo-terminals in the isolated container, never on a Raspberry Pi or a real serial port.
 - No command here has run on a Raspberry Pi. The launcher and the simulation checks were rehearsed only in the isolated Python 3.11 test container.
 - The EEPROM service name and its behaviour at first boot come from general documentation. Stage B checks them.
 - A newer Bookworm image may replace this one. If so, update the file name and hash here before approval.
